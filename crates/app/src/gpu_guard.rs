@@ -17,9 +17,17 @@
 //! Only macOS and Windows: there an orderly shutdown either ends graineo cleanly (macOS asks every program to quit) or
 //! is recorded by the system (Windows `ShutdownTime`); on Linux a shutdown simply ends the process.
 //!
+//! **Ended inside the driver:** the marker also notes while the driver opens the card or builds shaders (`card`, from
+//! `pools::ending::watch`). A process that ends in that time can block the card for every program until the computer is
+//! started anew (seen under Direct3D 12). graineo itself never ends there ([`end_card_work`], on every way it ends by
+//! itself); is the note still there at the next start, it was ended from outside or the driver never came back, and under
+//! Windows that one session computes on the processor ([`HELD`], the setting stays as it is) and says so, with the button
+//! back to the card.
+//!
 //! **Warm-ups:** one after another on one thread at background priority, a few seconds after the start and only when
 //! the graphics card may compute; skipped on an integrated Intel GPU under Windows (the device is then created by the
-//! first photo that needs it, 1–2 s once per session).
+//! first photo that needs it, 1–2 s once per session) and with Direct3D 12: its compiler can take minutes for the whole
+//! list, so there each path is built when a photo first needs it, one after another, while the processor computes.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -39,6 +47,14 @@ const SLACK: u64 = 2;
 static NOTICE: AtomicBool = AtomicBool::new(false);
 /// Why: the computer started again (false) or the window lost its graphics device twice within a day (true).
 static NOTICE_LOST: AtomicBool = AtomicBool::new(false);
+/// The previous session ended while the driver was opening the card or building shaders: this one computes on the
+/// processor, until the user switches the card on again.
+static HELD: AtomicBool = AtomicBool::new(false);
+
+/// Does this session leave the card alone although the setting allows it?
+pub fn held() -> bool {
+    HELD.load(Ordering::Relaxed)
+}
 
 /// Who switched "Grafikkarte verwenden" off last (`user`, or `guard: …` with the reason), for the report.
 const OFF_BY_KEY: &str = "gpuOffBy";
@@ -83,6 +99,9 @@ pub struct Marker {
     pub started: u64,
     /// the graphics card was allowed to compute in this session (at the start or later)
     pub gpu: bool,
+    /// the driver is opening the card or building shaders right now
+    #[serde(default)]
+    pub card: bool,
 }
 
 /// Did the computer go down while the session of `marker` computed on the graphics card? `boot`: start of the system
@@ -100,9 +119,29 @@ fn marker_path() -> Option<std::path::PathBuf> {
     crate::app_file(MARKER)
 }
 
-fn write_marker(m: Marker) {
-    if let (Some(p), Ok(json)) = (marker_path(), serde_json::to_vec(&m)) {
+/// The marker of this session and whether graineo is quitting in order.
+static CURRENT: std::sync::Mutex<Option<(Marker, bool)>> = std::sync::Mutex::new(None);
+
+/// Changes the marker of this session and brings the file in line: gone once graineo quits in order and the driver is
+/// empty.
+fn update_marker(change: impl FnOnce(&mut Marker, &mut bool)) {
+    let mut current = CURRENT.lock().unwrap_or_else(|e| e.into_inner());
+    let (Some((m, quitting)), Some(p)) = (current.as_mut(), marker_path()) else { return };
+    change(m, quitting);
+    if *quitting && !m.card {
+        let _ = sysdirs::vfs::remove_file(p);
+    } else if let Ok(json) = serde_json::to_vec(m) {
         let _ = sysdirs::vfs::write(p, json);
+    }
+}
+
+/// Before the process ends, on every way it ends by itself: no new work enters the graphics driver, what is in it comes to
+/// its end (20 s at most, usually at once; the window is gone meanwhile).
+pub fn end_card_work() {
+    if pools::ending::finish(pools::ending::PATIENCE) {
+        crate::crash_log::start_note("graphics driver left in order");
+    } else {
+        crate::crash_log::start_note("the graphics driver did not come back, the process ends inside it");
     }
 }
 
@@ -135,30 +174,37 @@ pub fn at_start() {
         library::settings::set(OFF_BY_KEY, serde_json::json!("guard: the computer started again after a session that computed on the graphics card"));
         NOTICE.store(true, Ordering::Relaxed);
     }
+    // test hook (only with `GRAINEO_DATA_DIR`): `GRAINEO_TEST_CARD_NOTE=1` answers the note also outside Windows
+    let answers = cfg!(windows) || (engine::env::var_os("GRAINEO_DATA_DIR").is_some() && engine::env::var_os("GRAINEO_TEST_CARD_NOTE").is_some());
+    if answers && !NOTICE.load(Ordering::Relaxed) && previous.is_some_and(|m| m.card) && gpu_on() {
+        crate::crash_log::start_note("gpu guard: the previous session ended inside the graphics driver; this session computes on the processor");
+        HELD.store(true, Ordering::Relaxed);
+        NOTICE.store(true, Ordering::Relaxed);
+    }
     if library::settings::value("gpuOffAfterLostDevice").as_bool() == Some(true) {
         library::settings::set("gpuOffAfterLostDevice", serde_json::json!(false));
         NOTICE.store(true, Ordering::Relaxed);
         NOTICE_LOST.store(true, Ordering::Relaxed);
     }
-    write_marker(Marker { started: now(), gpu: gpu_on() });
+    *CURRENT.lock().unwrap_or_else(|e| e.into_inner()) = Some((Marker { started: now(), gpu: gpu_on(), card: false }, false));
+    update_marker(|_, _| ());
+    pools::ending::watch(|inside| update_marker(|m, _| m.card = inside));
 }
 
 /// Clean quit: the session ended in order.
 pub fn at_quit() {
-    if let Some(p) = marker_path().filter(|_| ACTIVE) {
-        let _ = sysdirs::vfs::remove_file(p);
-    }
+    update_marker(|_, quitting| *quitting = true);
 }
 
 /// The setting "Grafikkarte verwenden" changed while running: save, apply, and note in the marker that this session
 /// may compute on the graphics card (a later crash of the computer then counts).
 pub fn set_gpu(on: bool) {
+    HELD.store(false, Ordering::Relaxed);
     library::settings::set("useGpu", serde_json::json!(on));
     library::settings::set(OFF_BY_KEY, serde_json::json!(if on { "" } else { "user" }));
     crate::prefs::apply_gpu_setting();
     if ACTIVE && gpu_on() {
-        let started = marker_path().and_then(|p| sysdirs::vfs::read(p).ok()).and_then(|b| serde_json::from_slice::<Marker>(&b).ok()).map_or_else(now, |m| m.started);
-        write_marker(Marker { started, gpu: true });
+        update_marker(|m, _| m.gpu = true);
     }
 }
 
@@ -180,6 +226,8 @@ pub fn show_notice(ctx: &egui::Context) {
         |ui| {
             if NOTICE_LOST.load(Ordering::Relaxed) {
                 crate::dialog::text(ui, crate::tr("Die Grafikkarte wurde zweimal an einem Tag zurückgesetzt, während graineo lief. Zur Sicherheit rechnet graineo jetzt nur auf dem Prozessor; das Fenster nutzt die Grafikkarte weiter."));
+            } else if held() {
+                crate::dialog::text(ui, crate::tr("Beim letzten Mal wurde graineo beendet, während der Grafiktreiber noch arbeitete. Dieses Mal rechnet graineo deshalb nur auf dem Prozessor. Nach einem Neustart des Rechners ist die Grafikkarte sicher wieder frei."));
             } else {
                 crate::dialog::text(ui, crate::tr("Der Rechner wurde neu gestartet, während graineo lief (z. B. nach einem Bluescreen). Zur Sicherheit rechnet graineo jetzt nur auf dem Prozessor."));
             }
@@ -199,16 +247,16 @@ pub fn show_notice(ctx: &egui::Context) {
 
 /// Name and kind of the window's graphics adapter (from `photo_display::init`). The window and the computing devices
 /// use the same card (the one chosen in the settings, see `gpu_adapter`), so this decides for the warm-ups too.
-static WINDOW_ADAPTER: std::sync::OnceLock<(u32, bool)> = std::sync::OnceLock::new();
+static WINDOW_ADAPTER: std::sync::OnceLock<(u32, bool, bool)> = std::sync::OnceLock::new();
 
-/// Remember the window's adapter: vendor id and whether it is an integrated GPU.
+/// Remember the window's adapter: vendor id, whether it is an integrated GPU, whether it is used through Direct3D 12.
 pub fn note_window_adapter(info: &wgpu::AdapterInfo) {
-    let _ = WINDOW_ADAPTER.set((info.vendor, info.device_type == wgpu::DeviceType::IntegratedGpu));
+    let _ = WINDOW_ADAPTER.set((info.vendor, info.device_type == wgpu::DeviceType::IntegratedGpu, info.backend == wgpu::Backend::Dx12));
 }
 
-/// Skip the warm-ups: integrated Intel GPU (PCI vendor 0x8086) under Windows. Pure for the test.
-fn skip_warm_up(windows: bool, vendor: u32, integrated: bool) -> bool {
-    windows && integrated && vendor == 0x8086
+/// Skip the warm-ups: integrated Intel GPU (PCI vendor 0x8086) under Windows, or Direct3D 12. Pure for the test.
+fn skip_warm_up(windows: bool, vendor: u32, integrated: bool, direct3d: bool) -> bool {
+    windows && (direct3d || integrated && vendor == 0x8086)
 }
 
 /// Format of the first photo opened in this session: its GPU paths are warmed first ([`pools::gpu_warm`]).
@@ -242,9 +290,9 @@ pub fn warm_up_later() {
         pools::platform::background_priority();
         // its test jobs on the card go after every job a view or an export waits for (`pools::card`)
         pools::set_intent(pools::Intent::Idle);
-        if let Some(&(vendor, integrated)) = WINDOW_ADAPTER.get() {
-            if skip_warm_up(cfg!(windows), vendor, integrated) {
-                engine::log("gpu warm-up: skipped (integrated Intel GPU under Windows; devices are created by the first photo)");
+        if let Some(&(vendor, integrated, direct3d)) = WINDOW_ADAPTER.get() {
+            if skip_warm_up(cfg!(windows), vendor, integrated, direct3d) {
+                engine::log("gpu warm-up: skipped (integrated Intel GPU under Windows, or Direct3D 12; each path is built by the first photo that needs it)");
                 return;
             }
         }
@@ -291,7 +339,7 @@ mod tests {
     use super::*;
 
     fn m(started: u64, gpu: bool) -> Option<Marker> {
-        Some(Marker { started, gpu })
+        Some(Marker { started, gpu, card: false })
     }
 
     /// Only a restart of the whole computer after a session that computed on the graphics card counts.
@@ -322,18 +370,20 @@ mod tests {
 
     #[test]
     fn marker_round_trip() {
-        let a = Marker { started: 1_795_564_800, gpu: true };
+        let a = Marker { started: 1_795_564_800, gpu: true, card: true };
         let b: Marker = serde_json::from_slice(&serde_json::to_vec(&a).unwrap()).unwrap();
         assert_eq!(a, b);
         assert!(serde_json::from_slice::<Marker>(b"{").is_err(), "a damaged marker counts as none");
+        assert!(!serde_json::from_slice::<Marker>(br#"{"started":1,"gpu":true}"#).unwrap().card, "the marker of an earlier version");
     }
 
     #[test]
-    fn warm_up_skipped_only_on_integrated_intel_under_windows() {
-        assert!(skip_warm_up(true, 0x8086, true));
-        assert!(!skip_warm_up(true, 0x8086, false), "Intel Arc (discrete)");
-        assert!(!skip_warm_up(true, 0x10de, false), "NVIDIA");
-        assert!(!skip_warm_up(true, 0x1002, true), "AMD integrated");
-        assert!(!skip_warm_up(false, 0x8086, true), "Intel Mac");
+    fn warm_up_skipped_on_integrated_intel_and_direct3d() {
+        assert!(skip_warm_up(true, 0x8086, true, false));
+        assert!(!skip_warm_up(true, 0x8086, false, false), "Intel Arc (discrete)");
+        assert!(!skip_warm_up(true, 0x10de, false, false), "NVIDIA");
+        assert!(!skip_warm_up(true, 0x1002, true, false), "AMD integrated");
+        assert!(!skip_warm_up(false, 0x8086, true, false), "Intel Mac");
+        assert!(skip_warm_up(true, 0x10de, false, true), "Direct3D 12 compiles for minutes");
     }
 }

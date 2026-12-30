@@ -46,6 +46,25 @@ fn store(ctx: &egui::Context, s: State) {
     ctx.data_mut(|d| d.insert_temp(id(), s));
 }
 
+/// Was Alt pressed and let go on its own? Not when anything else happened meanwhile: a key, a click, or a drag that Alt
+/// was pressed for.
+fn alt_alone(i: &egui::InputState, s: &mut State) -> bool {
+    let m = i.modifiers;
+    let alone = m.alt && !m.ctrl && !m.shift && !m.command && !m.mac_cmd;
+    let other = crate::drag_keys::dragging(i) || i.pointer.any_pressed() || i.events.iter().any(|e| matches!(e, egui::Event::Key { .. } | egui::Event::Text(_)));
+    let mut toggle = false;
+    if alone && !s.alt_down {
+        s.alt_armed = !other;
+    } else if m.alt && (other || !alone) {
+        s.alt_armed = false;
+    } else if !m.alt && s.alt_down && s.alt_armed {
+        toggle = true;
+        s.alt_armed = false;
+    }
+    s.alt_down = m.alt;
+    toggle
+}
+
 /// Called at the start of every frame, before any other key handler: Alt alone / F10 toggle the menu, and while it
 /// is open the navigation keys are taken out of the input, so that the arrows do not also move through the photos
 /// and Esc does not also leave a view.
@@ -54,18 +73,7 @@ pub(super) fn take_keys(ctx: &egui::Context) {
     let toggle = ctx.input_mut(|i| {
         let mut toggle = i.consume_key(egui::Modifiers::NONE, egui::Key::F10);
         if !cfg!(target_os = "macos") {
-            let m = i.modifiers;
-            let alone = m.alt && !m.ctrl && !m.shift && !m.command && !m.mac_cmd;
-            let other = i.pointer.any_pressed() || i.events.iter().any(|e| matches!(e, egui::Event::Key { .. } | egui::Event::Text(_)));
-            if alone && !s.alt_down {
-                s.alt_armed = !other;
-            } else if m.alt && (other || !alone) {
-                s.alt_armed = false;
-            } else if !m.alt && s.alt_down && s.alt_armed {
-                toggle = true;
-                s.alt_armed = false;
-            }
-            s.alt_down = m.alt;
+            toggle |= alt_alone(i, &mut s);
         }
         toggle
     });
@@ -523,6 +531,25 @@ fn activate_entry(ctx: &egui::Context, e: &Entry, clicked: &mut Vec<Cmd>) {
 #[cfg(test)]
 mod row_tests {
     use super::*;
+
+    /// Alt alone opens the menu; Alt held for a drag does not, pressed before it, in the middle or let go after it.
+    #[test]
+    fn alt_during_a_drag_opens_no_menu() {
+        let toggled = |frames: Vec<Vec<egui::Event>>| {
+            let (ctx, mut s, mut any) = (egui::Context::default(), State::default(), false);
+            for events in frames {
+                let _ = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| any |= ui.input(|i| alt_alone(i, &mut s)));
+            }
+            any
+        };
+        let alt = |alt| egui::Event::ModifiersChanged(egui::Modifiers { alt, ..Default::default() });
+        let button = |pressed| egui::Event::PointerButton { pos: egui::pos2(5.0, 5.0), button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        let to = |x| egui::Event::PointerMoved(egui::pos2(x, 5.0));
+        assert!(toggled(vec![vec![alt(true)], vec![], vec![alt(false)]]));
+        assert!(!toggled(vec![vec![to(5.0), button(true)], vec![to(20.0)], vec![alt(true)], vec![to(30.0)], vec![alt(false)], vec![button(false)]]), "in the middle");
+        assert!(!toggled(vec![vec![to(5.0)], vec![alt(true)], vec![button(true)], vec![to(30.0)], vec![button(false)], vec![alt(false)]]), "around it");
+        assert!(!toggled(vec![vec![to(5.0), button(true)], vec![alt(true)], vec![button(false)], vec![], vec![alt(false)]]), "let go after it");
+    }
 
     /// On the desktop every main menu shows, no separator stands at an end or next to another one, and the rows of a
     /// submenu are found through the shown rows of the columns before it.

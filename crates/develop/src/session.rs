@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 use x3f::{PropList, RawImage, X3fFile};
 
 use crate::denoise::{self, DenoiseSliders};
-use crate::{defects, filllight, linearize, linearize_scaled, render, Calibration, Linear, Rgb16, Settings, View};
+use crate::sigma_out_gpu::{settled, OnCard};
+use crate::{defects, linearize, linearize_scaled, render, Calibration, Linear, Rgb16, Settings, View};
 
 pub struct Session {
     pub path: PathBuf,
@@ -36,6 +37,10 @@ pub struct Session {
     view_fill: std::sync::OnceLock<std::sync::Arc<ViewFill>>,
     /// Damaged file: what was rescued and how the rest was filled (see [`crate::damaged`]); `None` when intact
     pub damage: Option<(x3f::Rescue, crate::damaged::Damage)>,
+    /// Quattro: the photo's reconstructed clipped highlights ([`Self::with_highlights`])
+    rescue: Option<std::sync::Arc<crate::quattro_highlights::Rescue>>,
+    /// what they change in the preview, with its factor ([`Self::with_highlights`])
+    lights: std::sync::Mutex<Option<(usize, crate::highlight_preview::Lights)>>,
 }
 
 /// Sigma's exact base: preprocessing + noise reduction + colour matrix + ColorDQ. Shared between threads; its
@@ -47,7 +52,7 @@ pub struct SppBase {
     /// The photo the base belongs to: [`Self::fits`] resolves its default lens rule like [`Settings::spp_key`]
     path: PathBuf,
     /// Fill Light map, dehaze and tone equalizer analyses of the whole base
-    companions: crate::companions::Companions,
+    pub(crate) companions: crate::companions::Companions,
     /// `None`: the whole base. Otherwise only a part of it ([`crate::spp::window_key`]): `counts` is the rectangle at
     /// this position (x, y) of the whole base, bit-identical to the same part of the whole base.
     window: Option<[usize; 2]>,
@@ -93,13 +98,16 @@ impl ViewFill {
 }
 
 impl SppBase {
-    pub fn new(key: crate::SppKey, counts: Linear, path: &Path) -> Self {
+    pub fn new(key: crate::SppKey, counts: Linear, path: &Path) -> std::sync::Arc<Self> {
         // the whole base carries the slot of its fog field; crops and previews of it share it
         let mut counts = counts;
         if counts.fog.is_none() {
             counts.fog = Some(crate::fog::FogRef::whole(counts.width, counts.height));
         }
-        Self { key, counts, path: path.to_path_buf(), companions: crate::companions::Companions::new(), window: None, view_fill: None, window_fill: std::sync::OnceLock::new() }
+        std::sync::Arc::new_cyclic(|base| {
+            counts.highlights = Some(crate::highlight_return::Carried::of_base(path, key.lens.clone(), [counts.width, counts.height], base.clone()));
+            Self { key, counts, path: path.to_path_buf(), companions: crate::companions::Companions::new(), window: None, view_fill: None, window_fill: std::sync::OnceLock::new() }
+        })
     }
 
     /// A part with the Fill Light map of the whole image from the preview ([`ViewFill`]): it serves crops with Fill
@@ -143,7 +151,7 @@ impl SppBase {
         match (self.window, need) {
             (None, _) => true,
             (Some(_), None) => false,
-            (Some(_), Some(r)) => !needs_whole_base_for_parts(s) && (s.fill_light == 0.0 || self.view_fill.is_some()) && crate::region::contains(self.extent(), r),
+            (Some(_), Some(r)) => !needs_whole_base_for_parts(s, &self.path) && (s.fill_light == 0.0 || self.view_fill.is_some()) && crate::region::contains(self.extent(), r),
         }
     }
 
@@ -199,22 +207,24 @@ impl SppBase {
 /// the interface, which learns of it from the computing core)?
 pub fn window_serves(key: &crate::SppKey, extent: [usize; 4], path: &Path, s: &Settings, size: [usize; 2], region: [usize; 4]) -> bool {
     let e = s.effective();
-    *key == e.spp_key_at(path, key.prepared) && !needs_whole_base_for_parts(&e) && crate::region::contains(extent, region_input(&e, size, region))
+    *key == e.spp_key_at(path, key.prepared) && !needs_whole_base_for_parts(&e, path) && crate::region::contains(extent, region_input(&e, size, region))
 }
 
 /// Do these (effective) settings need something computed from the whole of Sigma's base – the Fill Light map, the
 /// dehaze analysis, the tone equalizer mask, the sharpening statistics – or a rendering a part of the base does not
 /// cover (film, local adjustments, another view)? Then a crop waits for the whole base.
-pub fn needs_whole_base(s: &Settings) -> bool {
-    s.fill_light != 0.0 || needs_whole_base_for_parts(s)
+pub fn needs_whole_base(s: &Settings, path: &Path) -> bool {
+    s.fill_light != 0.0 || needs_whole_base_for_parts(s, path)
 }
 
 /// [`needs_whole_base`] for a part of the base that carries the Fill Light map of the whole image from the preview
 /// ([`SppBase::with_view_fill`], the view of weak computers): everything but Fill Light. Dehaze and the tone equalizer
 /// stay with the whole base: their analyses work in the values of Sigma's counts (haze colour, zone luminances), which
-/// the own preview does not have (another colour space and scale), so they are not taken from it.
-pub fn needs_whole_base_for_parts(s: &Settings) -> bool {
+/// the own preview does not have (another colour space and scale), so they are not taken from it. So does the return of too
+/// bright highlights, unless the photo at `path` is known to have none.
+pub fn needs_whole_base_for_parts(s: &Settings, path: &Path) -> bool {
     s.dehaze != 0.0
+        || crate::highlight_return::acts(s, path)
         || crate::atmosphere::active(s)
         || crate::tone_eq::wanted(s)
         || crate::detail_stats::needed(s)
@@ -316,6 +326,8 @@ impl Session {
                 windows: std::sync::Mutex::new(Vec::new()),
                 view_fill: std::sync::OnceLock::new(),
                 damage: None,
+                rescue: q.rescue.clone().filter(|_| q.classic.is_none()),
+                lights: Default::default(),
             });
         }
         let (mut raw, cal, props, rescue) = {
@@ -337,7 +349,7 @@ impl Session {
         if damage.is_none() {
             crate::merrill_source::offer_raw(path.as_ref(), &raw, before);
         }
-        Ok(Self { path: path.as_ref().to_path_buf(), cal: std::sync::Arc::new(cal), props, raw, base: None, current: None, fill_map: None, spp: std::sync::Mutex::new(None), spp_key: Default::default(), windows: std::sync::Mutex::new(Vec::new()), view_fill: std::sync::OnceLock::new(), damage })
+        Ok(Self { path: path.as_ref().to_path_buf(), cal: std::sync::Arc::new(cal), props, raw, base: None, current: None, fill_map: None, spp: std::sync::Mutex::new(None), spp_key: Default::default(), windows: std::sync::Mutex::new(Vec::new()), view_fill: std::sync::OnceLock::new(), damage, rescue: None, lights: Default::default() })
     }
 
     /// Discard large intermediate results (full resolution), keep raw data and calibration;
@@ -358,6 +370,7 @@ impl Session {
         self.fill_map = None;
         *self.spp.lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.spp_key.store(0, std::sync::atomic::Ordering::Release);
+        *self.lights.lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.windows.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
 
@@ -379,7 +392,8 @@ impl Session {
     pub fn view_fill(&self) -> std::sync::Arc<ViewFill> {
         self.view_fill
             .get_or_init(|| {
-                let (lin, _) = self.preview_linear(crate::detail_stats::MEASURE_EDGE);
+                let (lin, factor) = self.preview_linear(crate::detail_stats::MEASURE_EDGE);
+                let lin = self.with_highlights(lin, factor);
                 let map = crate::companions::fill_map_own(&lin, &self.cal);
                 std::sync::Arc::new(ViewFill { map, w: lin.width, h: lin.height, full: self.size() })
             })
@@ -390,6 +404,30 @@ impl Session {
         let [w, h] = self.size();
         let factor = w.max(h).div_ceil(max_edge).max(1);
         (linearize_scaled(&self.raw, &self.cal, factor), factor)
+    }
+
+    /// The layers `lin` of this photo, reduced by `factor` ([`Self::preview_linear`]), with the reconstructed highlights of
+    /// the exact development ([`crate::highlight_preview`]) for a developed picture; the sensor views keep what was
+    /// measured. Unchanged when nothing is clipped.
+    pub fn with_highlights(&self, mut lin: Linear, factor: usize) -> Linear {
+        // the older cameras have theirs from the preparation
+        if self.damage.is_some() || self.cal.is_classic() {
+            return lin;
+        }
+        let of = |lin: &Linear| crate::highlight_preview::Lights::of(lin, &self.path, &self.raw, &self.cal, factor, self.rescue.as_deref());
+        // the full picture is kept as a whole ([`Self::linear`])
+        if factor <= 1 {
+            of(&lin).put(&mut lin, &self.path);
+            return lin;
+        }
+        let mut kept = self.lights.lock().unwrap_or_else(|e| e.into_inner());
+        if kept.as_ref().is_none_or(|(f, _)| *f != factor) {
+            *kept = Some((factor, of(&lin)));
+        }
+        if let Some((_, l)) = &*kept {
+            l.put(&mut lin, &self.path);
+        }
+        lin
     }
 
     /// Full linear image without noise reduction.
@@ -405,13 +443,15 @@ impl Session {
         if self.current.as_ref().map(|c| &c.0) != Some(&key) {
             self.current = None;
             self.fill_map = None;
-            let mut lin = linearize(&self.raw, &self.cal);
+            let mut lin = self.with_highlights(linearize(&self.raw, &self.cal), 1);
+            let first = lin.highlights.take();
             if s.denoise {
                 denoise::denoise(&mut lin, &self.cal, DenoiseSliders::new(s.nr_luma, s.nr_chroma));
             }
             if let Some(g) = &key.lens {
                 lin = crate::lens::correct_base(&self.path, g, lin);
             }
+            lin.highlights = Some(crate::highlight_return::Carried::of_own(&self.path, key.lens.clone(), [lin.width, lin.height], !s.denoise).made_of(first));
             self.current = Some((key, lin));
         }
         &self.current.as_ref().unwrap().1
@@ -449,7 +489,7 @@ impl Session {
         }
         // the way of computing of the key (graphics card where usable for the fast way)
         let counts = crate::diskcache::working_key(&self.path, &key, cancel)?;
-        let base = std::sync::Arc::new(SppBase::new(key, counts, &self.path));
+        let base = SppBase::new(key, counts, &self.path);
         self.install_spp_base(base.clone());
         Ok(base)
     }
@@ -457,7 +497,7 @@ impl Session {
     /// Insert a fully computed SPP base (computed outside any lock via
     /// [`crate::diskcache::working_key`]).
     pub fn install_spp(&self, key: crate::SppKey, counts: Linear) {
-        self.install_spp_base(std::sync::Arc::new(SppBase::new(key, counts, &self.path)));
+        self.install_spp_base(SppBase::new(key, counts, &self.path));
     }
 
     /// Insert a shared base (lock held only for the swap; the key hash follows after the base is in place).
@@ -622,9 +662,7 @@ impl Session {
             let geo = crate::look::Geo { camera: self.cal.orientation, detail: detail_spp(&self.cal, b, s), ..crate::look::Geo::full(w, h) };
             return spp_with_look_then(&self.cal, b, s, None, fine, geo, tail);
         }
-        let mut img = self.render_full_own_base(s, fine);
-        crate::look::apply(&mut img, s, crate::look::Geo { camera: self.cal.orientation, detail: self.detail_own(s), ..crate::look::Geo::full(w, h) });
-        (img, false)
+        self.own_with_look(s, None, fine, tail)
     }
 
     /// Sharpening statistics of this photo for a rendering with the own pipeline ([`crate::detail_stats`]): measured
@@ -633,30 +671,92 @@ impl Session {
         let src = crate::detail_stats::source_id(&self.path, DETAIL_OWN);
         if !crate::detail_stats::wait_ready(src, s, std::time::Duration::from_secs(10)) {
             let (lin, factor) = self.preview_linear(crate::detail_stats::MEASURE_EDGE);
-            drop(Preview::developed_at(lin, factor, &self.cal, s, &self.path).render(&self.cal, s));
+            drop(Preview::developed_at(self.with_highlights(lin, factor), factor, &self.cal, s, &self.path).render(&self.cal, s));
         }
         crate::detail_stats::DetailRef::read(src)
+    }
+
+    /// Output stage on the layers of the own pipeline plus the look stage, for the whole image or a crop, on the card when it
+    /// can (as [`spp_with_look_then`] on Sigma's base).
+    fn own_with_look(&mut self, s: &Settings, region: Option<[usize; 4]>, fine: bool, tail: Option<&dyn pools::GpuStage>) -> (Rgb16, bool) {
+        let geo = self.own_geo(s, region);
+        let cal = self.cal.clone();
+        let card = one_rendering(&cal, s).and_then(|()| {
+            let (lin, map) = self.own_layers(s);
+            let out = crate::own_output(lin, region, &cal, s, map, fine)?;
+            crate::look::apply_resident_then(&out, s, geo, tail).ok_or(NOT_READ)
+        });
+        if let Some(done) = settled(card) {
+            return done;
+        }
+        let mut img = match region {
+            None => self.render_full_own_base(s, fine),
+            Some(r) => {
+                let n = crate::profile::neutral(&self.cal, s);
+                crate::profile::mix(s, n.as_ref(), |t| self.render_region_own(t, r))
+            }
+        };
+        crate::look::apply(&mut img, s, geo);
+        (img, false)
+    }
+
+    /// [`Self::own_with_look`] with the wide-gamut output.
+    fn own_wide_with_look(&mut self, s: &Settings, region: Option<[usize; 4]>, fine: bool) -> Result<Linear, String> {
+        let geo = self.own_geo(s, region);
+        let cal = self.cal.clone();
+        let card = one_rendering(&cal, s).and_then(|()| {
+            let (lin, map) = self.own_layers(s);
+            wide_look(&crate::own_output_wide(lin, region, &cal, s, map, fine)?, s, geo)
+        });
+        if let Some(img) = settled(card) {
+            return Ok(img);
+        }
+        let n = crate::profile::neutral(&cal, s);
+        let mut img = crate::profile::mix_f32(s, n.as_ref(), |t| {
+            let (lin, map) = self.own_layers(t);
+            match region {
+                None => crate::render_wide(lin, &cal, t, map, fine),
+                Some(r) => {
+                    let (crop, map) = crop_with_map(lin, map, r);
+                    crate::render_wide(&crop, &cal, t, map.as_deref(), fine)
+                }
+            }
+        });
+        crate::look::wide::apply(&mut img.data, img.width, img.height, s, geo)?;
+        Ok(img)
+    }
+
+    /// Where a picture of the own pipeline lies in the whole one, with its sharpening statistics.
+    fn own_geo(&self, s: &Settings, region: Option<[usize; 4]>) -> crate::look::Geo {
+        let [w, h] = self.size();
+        let [x, y, ..] = region.unwrap_or_default();
+        crate::look::Geo { full_w: w, full_h: h, off_x: x, off_y: y, scale: 1.0, camera: self.cal.orientation, detail: self.detail_own(s) }
+    }
+
+    /// The layers of the own pipeline for `s` with the analyses it needs, and their Fill Light map.
+    fn own_layers(&mut self, s: &Settings) -> (&Linear, Option<&[f32]>) {
+        if s.fill_light != 0.0 {
+            self.fill_map(s);
+        } else {
+            self.linear(s);
+        }
+        let lin = &mut self.current.as_mut().unwrap().1;
+        attach_haze(lin, s);
+        attach_toneq(lin, s);
+        (lin, self.fill_map.as_deref())
     }
 
     /// Full resolution with our own (fast) pipeline.
     pub fn render_full_own(&mut self, s: &Settings) -> Rgb16 {
         let s = &*s.effective();
-        let mut img = self.render_full_own_base(s, false);
-        let [w, h] = self.size();
-        let detail = self.detail_own(s);
-        crate::look::apply(&mut img, s, crate::look::Geo { camera: self.cal.orientation, detail, ..crate::look::Geo::full(w, h) });
-        img
+        self.own_with_look(s, None, false, None).0
     }
 
     /// Like [`Self::render_full_own`], but with true 16-bit gradations (see [`crate::render_fine`]);
     /// for TIFF/PNG export. The film simulation keeps its own output.
     pub fn render_full_own_fine(&mut self, s: &Settings) -> Rgb16 {
         let s = &*s.effective();
-        let mut img = self.render_full_own_base(s, true);
-        let [w, h] = self.size();
-        let detail = self.detail_own(s);
-        crate::look::apply(&mut img, s, crate::look::Geo { camera: self.cal.orientation, detail, ..crate::look::Geo::full(w, h) });
-        img
+        self.own_with_look(s, None, true, None).0
     }
 
     /// Wide-gamut export: the whole image as extended sRGB-encoded floats (colours outside sRGB
@@ -668,30 +768,26 @@ impl Session {
         if s.view != View::Developed || s.film.is_active() || self.cal.is_classic() {
             return Ok(None);
         }
-        let n = crate::profile::neutral(&self.cal, s);
-        let mut detail = None;
-        let mut img = if spp && Self::uses_spp(s) {
-            let base = self.ensure_spp(s)?;
-            let cal = self.cal.clone();
-            detail = detail_spp(&cal, &base, s);
-            let [w, h] = size_of(&cal);
-            let geo = crate::look::Geo { camera: cal.orientation, detail, ..crate::look::Geo::full(w, h) };
-            if let Some(img) = wide_on_card(&cal, &base, s, None, true, geo) {
-                return Ok(Some(img));
-            }
-            let m = base.matrix(&cal);
-            let fill = (s.fill_light != 0.0).then(|| base.fill_map());
-            base.ensure_fog(s);
-            let haze = (s.dehaze != 0.0).then(|| base.haze());
-            let toneq = base.toneq(&cal, s);
-            crate::profile::mix_f32(s, n.as_ref(), |t| crate::render_counts_wide_fine_with_haze(&base.counts, &cal, t, &m, fill, haze.map(|h| &**h), toneq.as_ref()))
-        } else {
-            detail = self.detail_own(s);
-            crate::profile::mix_f32(s, n.as_ref(), |t| self.render_own_wide(t))
-        };
+        if !(spp && Self::uses_spp(s)) {
+            return self.own_wide_with_look(s, None, true).map(Some);
+        }
+        let base = self.ensure_spp(s)?;
+        let cal = self.cal.clone();
+        let [w, h] = size_of(&cal);
+        let geo = crate::look::Geo { camera: cal.orientation, detail: detail_spp(&cal, &base, s), ..crate::look::Geo::full(w, h) };
+        if let Some(img) = settled(wide_on_card(&cal, &base, s, None, true, geo)) {
+            return Ok(Some(img));
+        }
+        let m = base.matrix(&cal);
+        let fill = (s.fill_light != 0.0).then(|| base.fill_map());
+        base.ensure_fog(s);
+        let haze = (s.dehaze != 0.0).then(|| base.haze());
+        let toneq = base.toneq(&cal, s);
+        let n = crate::profile::neutral(&cal, s);
+        let mut img = crate::profile::mix_f32(s, n.as_ref(), |t| crate::render_counts_wide_fine_with_haze(&base.counts, &cal, t, &m, fill, haze.map(|h| &**h), toneq.as_ref()));
         // whole image: its own size (a binned base is smaller than the image area)
         let (w, h) = (img.width, img.height);
-        crate::look::wide::apply(&mut img.data, img.width, img.height, s, crate::look::Geo { camera: self.cal.orientation, detail, ..crate::look::Geo::full(w, h) })?;
+        crate::look::wide::apply(&mut img.data, w, h, s, crate::look::Geo { full_w: w, full_h: h, ..geo })?;
         Ok(Some(img))
     }
 
@@ -719,37 +815,7 @@ impl Session {
                 return Ok(wide_from_base(&self.cal, &base, s, Some(region)));
             }
         }
-        let n = crate::profile::neutral(&self.cal, s);
-        let mut img = crate::profile::mix_f32(s, n.as_ref(), |t| self.render_region_own_wide(t, region));
-        let [w, h] = self.size();
-        let geo = crate::look::Geo { full_w: w, full_h: h, off_x: region[0], off_y: region[1], scale: 1.0, camera: self.cal.orientation, detail: self.detail_own(s) };
-        crate::look::wide::apply(&mut img.data, img.width, img.height, s, geo)?;
-        Ok(Some(img))
-    }
-
-    fn render_region_own_wide(&mut self, s: &Settings, region: [usize; 4]) -> Linear {
-        if s.fill_light != 0.0 {
-            self.fill_map(s);
-        } else {
-            self.linear(s);
-        }
-        attach_haze(&mut self.current.as_mut().unwrap().1, s);
-        attach_toneq(&mut self.current.as_mut().unwrap().1, s);
-        let lin = &self.current.as_ref().unwrap().1;
-        let (crop, map) = crop_with_map(lin, self.fill_map.as_deref(), region);
-        crate::render_wide(&crop, &self.cal, s, map.as_deref(), false)
-    }
-
-    fn render_own_wide(&mut self, s: &Settings) -> Linear {
-        if s.fill_light != 0.0 {
-            self.fill_map(s);
-        } else {
-            self.linear(s);
-        }
-        attach_haze(&mut self.current.as_mut().unwrap().1, s);
-        attach_toneq(&mut self.current.as_mut().unwrap().1, s);
-        let lin = &self.current.as_ref().unwrap().1;
-        crate::render_wide(lin, &self.cal, s, self.fill_map.as_deref(), true)
+        self.own_wide_with_look(s, Some(region), false).map(Some)
     }
 
     /// Scene-linear image for floating-point exports: linear sRGB primaries, middle grey 0.184,
@@ -835,7 +901,7 @@ impl Session {
         if s.profile_amount<1.0 {
             let mut n=s.clone();n.film.active=false;n.profile_amount=1.0;
             let base=self.render_region_base(&n,r);
-            let linear=Linear{ mono: false, haze: None, toneq: None, fog: None,width:base.width,height:base.height,data:base.data.iter().map(|&v|v as f32).collect(),detail:None};
+            let linear=Linear{ mono: false, haze: None, toneq: None, fog: None, highlights: None,width:base.width,height:base.height,data:base.data.iter().map(|&v|v as f32).collect(),detail:None};
             let up=crate::grain_detail::upscale(&linear,factor)?;
             let base=Rgb16{width:up.width,height:up.height,data:up.data.iter().map(|&v|v.round() as u16).collect()};
             crate::profile::blend(&mut img,&base,s.profile_amount.clamp(0.0,1.0));
@@ -871,10 +937,7 @@ impl Session {
         if let Some(b) = self.fitting_base(s) {
             return spp_with_look(&self.cal, &b, s, Some(region), false, crate::look::Geo { detail: detail_spp(&self.cal, &b, s), ..geo });
         }
-        let n = crate::profile::neutral(&self.cal, s);
-        let mut img = crate::profile::mix(s, n.as_ref(), |t| self.render_region_own(t, region));
-        crate::look::apply(&mut img, s, crate::look::Geo { detail: self.detail_own(s), ..geo });
-        img
+        self.own_with_look(s, Some(region), false, None).0
     }
 
     fn render_region_base(&mut self, s: &Settings, region: [usize; 4]) -> Rgb16 {
@@ -1004,9 +1067,31 @@ fn region_plain_from_base(cal: &Calibration, base: &SppBase, s: &Settings, regio
     Some(spp_with_look(cal, base, s, Some(region), false, geo))
 }
 
+/// The picture was computed on the card but did not come back.
+const NOT_READ: &str = "read back failed";
+
+/// Is the picture one rendering of the output stage? Not under a film (it is exposed on the processor), not in the
+/// inspection views, not where the profile amount mixes two renderings.
+fn one_rendering(cal: &Calibration, s: &Settings) -> OnCard<()> {
+    if s.film.is_active() {
+        return Err("film");
+    }
+    if s.view != View::Developed {
+        return Err("view");
+    }
+    if crate::profile::neutral(cal, s).is_some() { Err("profile amount") } else { Ok(()) }
+}
+
+/// The wide output `out` through the look stage and back from the card.
+fn wide_look(out: &crate::sigma_out_gpu::Output, s: &Settings, geo: crate::look::Geo) -> OnCard<Linear> {
+    let (width, height) = (out.width(), out.height());
+    let data = crate::look::wide::apply_resident(out, s, geo).ok_or(NOT_READ)?;
+    Ok(Linear { width, height, data, detail: None, haze: None, toneq: None, fog: None, highlights: None, mono: false })
+}
+
 /// Output stage on Sigma's base plus the look stage, for the whole image or a crop (`fine` as in
 /// [`render_from_spp_with`]). On the graphics card when it can: the base stays resident there, the output goes into the
-/// look chain on the card and comes back once ([`crate::gpu_output`], [`crate::look::apply_resident`]); otherwise the
+/// look chain on the card and comes back once ([`crate::counts_output`], [`crate::look::apply_resident`]); otherwise the
 /// processor path. Film and the profile amount always take the processor path.
 fn spp_with_look(cal: &Calibration, base: &SppBase, s: &Settings, region: Option<[usize; 4]>, fine: bool, geo: crate::look::Geo) -> Rgb16 {
     spp_with_look_then(cal, base, s, region, fine, geo, None).0
@@ -1015,12 +1100,14 @@ fn spp_with_look(cal: &Calibration, base: &SppBase, s: &Settings, region: Option
 /// [`spp_with_look`] followed by `tail` (the crop) on the card before the single read back; the flag says whether
 /// `tail` was applied (otherwise the caller applies it on the processor).
 fn spp_with_look_then(cal: &Calibration, base: &SppBase, s: &Settings, region: Option<[usize; 4]>, fine: bool, geo: crate::look::Geo, tail: Option<&dyn pools::GpuStage>) -> (Rgb16, bool) {
-    if !s.film.is_active() && crate::profile::neutral(cal, s).is_none() {
+    let card = one_rendering(cal, s).and_then(|()| {
         let fill = (s.fill_light != 0.0).then(|| base.fill_map());
         // a part of the base is not kept on the card (the whole base follows or another part replaces it)
-        if let Some(done) = crate::gpu_output(&base.counts, region.map(|r| base.local(r)), cal, s, &base.matrix(cal), fill, fine, base.is_whole()).and_then(|out| crate::look::apply_resident_then(&out, s, geo, tail)) {
-            return done;
-        }
+        let out = crate::counts_output(&base.counts, region.map(|r| base.local(r)), cal, s, &base.matrix(cal), fill, fine, base.is_whole())?;
+        crate::look::apply_resident_then(&out, s, geo, tail).ok_or(NOT_READ)
+    });
+    if let Some(done) = settled(card) {
+        return done;
     }
     let mut img = render_from_spp_with(cal, base, s, region, fine);
     crate::look::apply(&mut img, s, geo);
@@ -1060,7 +1147,7 @@ pub fn wide_from_base(cal: &Calibration, base: &SppBase, s: &Settings, region: O
         (Some(o), Some(r)) => crop_margin(img, o, r),
         _ => img,
     };
-    if let Some(img) = wide_on_card(cal, base, s, outer, false, geo) {
+    if let Some(img) = settled(wide_on_card(cal, base, s, outer, false, geo)) {
         return Some(crop(img));
     }
     let mut img = crate::profile::mix_f32(s, n.as_ref(), |t| match outer {
@@ -1075,21 +1162,16 @@ pub fn wide_from_base(cal: &Calibration, base: &SppBase, s: &Settings, region: O
 }
 
 /// The wide-gamut output on Sigma's base plus the look stage on the card, for the whole image or `region`
-/// ([`crate::gpu_output_wide`], [`crate::look::wide::apply_resident`]): the base stays resident, the output goes into the
-/// look chain on the card and comes back once. `None` when the card cannot or the profile amount mixes two renderings
-/// (the processor path then computes it).
-fn wide_on_card(cal: &Calibration, base: &SppBase, s: &Settings, region: Option<[usize; 4]>, fine: bool, geo: crate::look::Geo) -> Option<Linear> {
-    if crate::profile::neutral(cal, s).is_some() {
-        return None;
-    }
+/// ([`crate::counts_output_wide`], [`crate::look::wide::apply_resident`]): the base stays resident, the output goes into the
+/// look chain on the card and comes back once. An error when the card cannot (the processor path then computes it).
+fn wide_on_card(cal: &Calibration, base: &SppBase, s: &Settings, region: Option<[usize; 4]>, fine: bool, geo: crate::look::Geo) -> OnCard<Linear> {
+    one_rendering(cal, s)?;
     let fill = (s.fill_light != 0.0).then(|| base.fill_map());
     base.ensure_fog(s);
     let haze = (s.dehaze != 0.0).then(|| base.haze());
     let toneq = base.toneq(cal, s);
-    let out = crate::gpu_output_wide(&base.counts, region.map(|r| base.local(r)), cal, s, &base.matrix(cal), fill, haze.map(|h| &**h), toneq.as_ref(), fine, base.is_whole())?;
-    let (width, height) = (out.width(), out.height());
-    let data = crate::look::wide::apply_resident(&out, s, geo)?;
-    Some(Linear { width, height, data, detail: None, haze: None, toneq: None, fog: None, mono: false })
+    let out = crate::counts_output_wide(&base.counts, region.map(|r| base.local(r)), cal, s, &base.matrix(cal), fill, haze.map(|h| &**h), toneq.as_ref(), fine, base.is_whole())?;
+    wide_look(&out, s, geo)
 }
 
 /// The crop `region` of an image computed for the larger crop `outer` (`region` plus its margin, see
@@ -1140,7 +1222,7 @@ pub fn grain_region_from_base(cal: &Calibration, base: &SppBase, s: &Settings, r
         n.film.active = false;
         n.profile_amount = 1.0;
         let plain = render_from_spp(cal, base, &n, Some(r));
-        let linear = Linear { mono: false, haze: None, toneq: None, fog: None, width: plain.width, height: plain.height, data: plain.data.iter().map(|&v| v as f32).collect(), detail: None };
+        let linear = Linear { mono: false, haze: None, toneq: None, fog: None, highlights: None, width: plain.width, height: plain.height, data: plain.data.iter().map(|&v| v as f32).collect(), detail: None };
         let up = crate::grain_detail::upscale(&linear, factor)?;
         let plain = Rgb16 { width: up.width, height: up.height, data: up.data.iter().map(|&v| v.round() as u16).collect() };
         crate::profile::blend(&mut img, &plain, s.profile_amount.clamp(0.0, 1.0));
@@ -1150,8 +1232,12 @@ pub fn grain_region_from_base(cal: &Calibration, base: &SppBase, s: &Settings, r
 }
 
 /// Tone equalizer analysis of the whole image, computed once per mask setting and kept with the image (crops take their
-/// part of it). The own pipeline's data are normalised to sensor saturation (white = 1).
+/// part of it). The own pipeline's data are normalised to sensor saturation (white = 1). The same for the surroundings the
+/// return of too bright highlights decides by.
 fn attach_toneq(lin: &mut Linear, s: &Settings) {
+    if let Some(c) = lin.highlights.as_ref().filter(|_| crate::highlight_return::asked(s).is_some()) {
+        c.analyse(lin, 1.0);
+    }
     if crate::tone_eq::wanted(s) && !lin.toneq.as_ref().is_some_and(|m| m.grid().fits(&s.tone_eq) && (m.width, m.height) == (lin.width, lin.height)) {
         let grid = crate::companions::toneq(crate::companions::Picture::of(lin), 1.0, &s.tone_eq);
         lin.toneq = Some(crate::tone_eq::Mask::full(std::sync::Arc::new(grid)));
@@ -1361,12 +1447,15 @@ impl Preview {
     /// geometry (crop, masks and focus frame do not move when the base arrives).
     pub fn developed_at(mut lin: Linear, factor: usize, cal: &Calibration, s: &Settings, path: &Path) -> Self {
         let s = &*s.effective();
+        let first = lin.highlights.take();
         if s.denoise {
             crate::denoise_gpu::denoise_scaled(&mut lin, cal, DenoiseSliders::new(s.nr_luma, s.nr_chroma), factor);
         }
-        if let Some(g) = s.lens_geo_key_at(path) {
-            lin = crate::lens::correct_base(path, &g, lin);
+        let lens = s.lens_geo_key_at(path);
+        if let Some(g) = &lens {
+            lin = crate::lens::correct_base(path, g, lin);
         }
+        lin.highlights = Some(crate::highlight_return::Carried::of_own(path, lens, [lin.width, lin.height], false).made_of(first));
         let detail = crate::detail_stats::DetailRef::measure(crate::detail_stats::source_id(path, DETAIL_OWN));
         Self { lin, fill_map: FillMap::new(FillKind::Own), factor, spp: None, rescue_rows: None, detail }
     }
@@ -1422,7 +1511,7 @@ impl Preview {
         if let Some(r) = self.detail.filter(|r| r.canonical) {
             crate::detail_stats::begin(r.source, s);
         }
-        if let Some(img) = self.render_resident(cal, s) {
+        if let Some(img) = settled(self.render_resident(cal, s)) {
             return img;
         }
         let mut img = self.render_base_effective(cal, s);
@@ -1435,16 +1524,12 @@ impl Preview {
         img
     }
 
-    /// [`Self::render`] of a preview from Sigma's base on the graphics card: the preview's counts stay on the card, a
+    /// [`Self::render`] on the graphics card, exact and fast preview alike: the preview's counts (layers) stay on the card, a
     /// slider move uploads only the parameters and the tone table, output and look chain run there and the image comes
-    /// back once ([`crate::gpu_output`]). `None`: the processor path (film, profile amount, a step the card does not
+    /// back once ([`crate::counts_output`]). `None`: the processor path (film, profile amount, a step the card does not
     /// have).
-    fn render_resident(&self, cal: &Calibration, s: &Settings) -> Option<Rgb16> {
-        let (_, matrix) = self.spp.as_ref()?;
-        if s.view != View::Developed || s.film.is_active() || crate::profile::neutral(cal, s).is_some() {
-            crate::sigma_out_gpu::note_processor(if s.film.is_active() { "film" } else if s.view != View::Developed { "view" } else { "profile amount" });
-            return None;
-        }
+    fn render_resident(&self, cal: &Calibration, s: &Settings) -> OnCard<Rgb16> {
+        one_rendering(cal, s)?;
         // noise brake only at full resolution, as in [`Self::render_base_core`]
         let no_brake;
         let s = if self.factor > 1 && s.noise_brake != crate::NoiseBrake::Off {
@@ -1454,8 +1539,11 @@ impl Preview {
             s
         };
         let map = self.fill_map.for_settings(&self.lin, cal, s);
-        let out = crate::gpu_output(&self.lin, None, cal, s, matrix, map, false, true)?;
-        crate::look::apply_resident(&out, s, self.geo(cal))
+        let out = match &self.spp {
+            Some((_, matrix)) => crate::counts_output(&self.lin, None, cal, s, matrix, map, false, true),
+            None => crate::own_output(&self.lin, None, cal, s, map, false),
+        }?;
+        crate::look::apply_resident(&out, s, self.geo(cal)).ok_or(NOT_READ)
     }
 
     /// Like [`Self::render`], but as extended (unclipped) sRGB-encoded floats for a wide-gamut display:
@@ -1468,7 +1556,7 @@ impl Preview {
         if s.view != View::Developed || s.film.is_active() || s.monochrome || cal.is_classic() {
             return Ok(None);
         }
-        if let Some(img) = self.render_wide_resident(cal, s) {
+        if let Some(img) = settled(self.render_wide_resident(cal, s)) {
             return Ok(Some(img));
         }
         let n = crate::profile::neutral(cal, s);
@@ -1478,12 +1566,9 @@ impl Preview {
     }
 
     /// [`Self::render_wide`] on the graphics card as [`Self::render_resident`]: the wide output of the preview's counts
-    /// ([`crate::gpu_output_wide`]) goes into the look chain on floats and comes back once. `None`: the processor path.
-    fn render_wide_resident(&self, cal: &Calibration, s: &Settings) -> Option<Linear> {
-        let (_, matrix) = self.spp.as_ref()?;
-        if crate::profile::neutral(cal, s).is_some() {
-            return None;
-        }
+    /// ([`crate::counts_output_wide`]) goes into the look chain on floats and comes back once. `None`: the processor path.
+    fn render_wide_resident(&self, cal: &Calibration, s: &Settings) -> OnCard<Linear> {
+        one_rendering(cal, s)?;
         let no_brake;
         let s = if self.factor > 1 && s.noise_brake != crate::NoiseBrake::Off {
             no_brake = Settings { noise_brake: crate::NoiseBrake::Off, ..s.clone() };
@@ -1492,10 +1577,11 @@ impl Preview {
             s
         };
         let map = self.fill_map.for_settings(&self.lin, cal, s);
-        let out = crate::gpu_output_wide(&self.lin, None, cal, s, matrix, map, None, None, false, true)?;
-        let (width, height) = (out.width(), out.height());
-        let data = crate::look::wide::apply_resident(&out, s, self.geo(cal))?;
-        Some(Linear { width, height, data, detail: None, haze: None, toneq: None, fog: None, mono: false })
+        let out = match &self.spp {
+            Some((_, matrix)) => crate::counts_output_wide(&self.lin, None, cal, s, matrix, map, None, None, false, true),
+            None => crate::own_output_wide(&self.lin, None, cal, s, map, false),
+        }?;
+        wide_look(&out, s, self.geo(cal))
     }
 
     fn render_wide_core(&self, cal: &Calibration, s: &Settings) -> Linear {
@@ -1640,11 +1726,11 @@ mod fill_map_tests {
         let own = Preview::developed_at(small, factor, &session.cal, &s, &path);
         own.compute_fill_map(&session.cal);
         assert!(own.fill_map.is_computed());
-        assert!(own.fill_map.get(&own.lin, &session.cal).unwrap() == filllight::log_gain_map(&own.lin, &session.cal).as_slice());
+        assert!(own.fill_map.get(&own.lin, &session.cal).unwrap() == crate::filllight::log_gain_map(&own.lin, &session.cal).as_slice());
         let base = session.ensure_spp(&s).unwrap();
         let spp = Preview::from_spp(&base, base.matrix(&session.cal), 2400);
         spp.compute_fill_map(&session.cal);
-        assert!(spp.fill_map.get(&spp.lin, &session.cal).unwrap() == filllight::log_gain_map_counts(&spp.lin).as_slice());
+        assert!(spp.fill_map.get(&spp.lin, &session.cal).unwrap() == crate::filllight::log_gain_map_counts(&spp.lin).as_slice());
         // the render with Fill Light is the same whether the map was there before or not
         let mut lit = s.clone();
         lit.fill_light = 0.5;
@@ -1788,7 +1874,7 @@ mod session_shared_tests {
         let s = Settings::default();
         let key = s.spp_key(path);
         assert_eq!(key.lens.as_ref().and_then(|g| g.pin.as_deref()), Some("lensfun:Audit17"), "rule resolved");
-        let counts = Linear { mono: false, haze: None, toneq: None, fog: None, width: 8, height: 8, data: vec![0.5; 8 * 8 * 3], detail: None };
+        let counts = Linear { mono: false, haze: None, toneq: None, fog: None, highlights: None, width: 8, height: 8, data: vec![0.5; 8 * 8 * 3], detail: None };
         let base = SppBase::new(key, counts, path);
         assert!(base.fits(&s), "base built for the rule fits");
         let mut off = s.clone();
@@ -1803,7 +1889,7 @@ mod session_shared_tests {
     /// Fill Light map and dehaze analysis of a base are computed once (same address on the second call).
     #[test]
     fn fill_map_and_haze_computed_once() {
-        let counts = Linear { mono: false, haze: None, toneq: None, fog: None, width: 8, height: 8, data: vec![0.5; 8 * 8 * 3], detail: None };
+        let counts = Linear { mono: false, haze: None, toneq: None, fog: None, highlights: None, width: 8, height: 8, data: vec![0.5; 8 * 8 * 3], detail: None };
         let base = SppBase::new(Settings::default().spp_key_class(false), counts, Path::new("/test.X3F"));
         assert_eq!(base.fill_map().as_ptr(), base.fill_map().as_ptr());
         assert!(Arc::ptr_eq(base.haze(), base.haze()));

@@ -700,6 +700,8 @@ pub struct Row {
     pub jpeg_for: Option<i64>,
     /// place name of the GPS position ("City, Region, Country"), see [`crate::places`]
     pub place: Option<String>,
+    /// where the photo was taken: its location fields, else the GPS place ([`crate::geo`])
+    pub geo: Option<std::sync::Arc<crate::geo::Geo>>,
 }
 
 pub use crate::pair_version::mark_pairs;
@@ -1428,18 +1430,20 @@ impl Db {
     /// All images for grid and filters, sorted by capture time (like the default "capture time" in common
     /// photo apps), images without a date at the end, then by file name.
     pub fn rows(&self) -> Result<Vec<Row>> {
+        let mut geo = crate::geo::Reader::new(&self.conn)?;
         let mut st = self.conn.prepare(
             "SELECT b.id, d.id, d.folder, d.name, d.format, b.copy, b.stars, b.flag, b.label, d.status,
                     d.camera, d.capture_time, b.run, d.size, d.mtime, d.width, d.height, d.orientation,
                     d.lens, d.aperture, d.focal_length, d.iso, d.time, k.quality,
                     max(coalesce(b.changed, 0), coalesce(b.keywords_changed, 0), coalesce(b.lr_touch, 0)), l.started,
-                    d.lr_id IS NOT NULL, p.name
+                    d.lr_id IS NOT NULL, p.name, p.country, p.region, p.city, p.country_code
              FROM image b JOIN file d ON d.id = b.file
              LEFT JOIN ai k ON k.file = d.id AND k.source = 'imported' LEFT JOIN run l ON l.id = b.run
              LEFT JOIN place p ON p.file = d.id
              WHERE d.status <> 4",
         )?;
         let rows = st.query_map([], |r| {
+            let gps = |i: usize| r.get_ref(i).map(|v| v.as_str().unwrap_or(""));
             Ok(Row {
                 image: r.get(0)?,
                 file: r.get(1)?,
@@ -1473,6 +1477,7 @@ impl Db {
                 sidecar_jpeg: None,
                 jpeg_for: None,
                 place: r.get(27)?,
+                geo: geo.of(r.get(0)?, r.get(1)?, [gps(28)?, gps(29)?, gps(30)?, "", gps(31)?]),
             })
         })?;
         let mut v: Vec<Row> = rows.collect::<Result<_>>()?;
@@ -1483,6 +1488,7 @@ impl Db {
             a.capture.is_none().cmp(&b.capture.is_none()).then_with(|| a.capture.cmp(&b.capture)).then_with(|| a.name.cmp(&b.name)).then_with(|| a.copy.cmp(&b.copy))
         });
         mark_pairs(&mut v);
+        crate::geo::share_in_pairs(&mut v);
         crate::aesthetic::store::fill_ranks(self, &mut v);
         Ok(v)
     }

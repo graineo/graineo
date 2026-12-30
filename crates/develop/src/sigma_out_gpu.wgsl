@@ -1,4 +1,6 @@
-// Sigma's output stage on the card (`sigma_out_gpu.rs`): counts (f32 RGB) → dehaze → tone equalizer and Fill Light
+// Sigma's output stage on the card (`sigma_out_gpu.rs`), what its kernels share. Each kernel is this text plus its own
+// `pixel` (`sigma_out_gpu/counts.wgsl`, `classic.wgsl`, `own.wgsl`) and an entry (`entry.wgsl`, `entry_wide.wgsl`), compiled
+// on its own: one kernel for everything takes the compiler of Direct3D a minute. For the counts of Sigma's base: counts (f32 RGB) → dehaze → tone equalizer and Fill Light
 // factor → colour remap or monochrome luminance → saturation/vibrance → highlight neutralisation → highlight gamut →
 // tone table → optional Q12 output matrix → gamma table, 16 bit per channel, two values per u32 word. Each step follows
 // `render_counts_impl` / `RowOut` in lib.rs.
@@ -31,164 +33,8 @@ const F_CLASSIC: u32 = 2048u;
 const F_WIDE: u32 = 4096u;
 const F_FOVEON_2003: u32 = 8192u;
 const F_FOG: u32 = 16384u;
-
-// ---- Classic output step (`classic_new::output`): constant tables after Sigma's gamma table (offsets of
-// `classic_new::output::gpu`), its three tone tables after Sigma's tone table ----
-const C_ROOT: u32 = 65536u;
-const C_EXPONENT: u32 = 131072u;
-const C_RUNS: u32 = 196608u;
-const C_GAMMA: u32 = 229504u;
-const C_INPUT: u32 = 295040u;
-const C_CURVE: u32 = 360576u;
-const C_BUCKETS: u32 = 361600u;
-const C_ENC2003: u32 = 365696u;
-
-fn c_root(i: i32) -> i32 { return bitcast<i32>(gamma[C_ROOT + (u32(i) & 0xffffu)]); }
-fn c_exponent(i: i32) -> i32 { return bitcast<i32>(gamma[C_EXPONENT + (u32(i) & 0xffffu)]); }
-// Rust's `f32::round` (half away from zero)
-fn round_away(v: f32) -> f32 { return sign(v) * floor(abs(v) + 0.5); }
-
-// `output::index_from_position`
-fn c_index(lin: f32) -> i32 {
-    let code = min(i32(round_away(lin)), 0x7fff);
-    if (code >= -128) {
-        let run = gamma[C_RUNS + u32(code + 128)];
-        let start = i32(run & 0xffffu);
-        let n = i32(run >> 16u);
-        if (n > 1 && n <= 64) {
-            let pos = i32(clamp(floor(((lin - f32(code)) + 0.5) * f32(n)), 0.0, f32(n - 1)));
-            return start + pos;
-        }
-        if (n == 1) { return start; }
-    }
-    return c_root(code);
-}
-
-// `ColorSpace::encode_px`: the sampled sRGB curve inverted piecewise linearly, or Adobe's gamma
-fn c_encode(y0: f32) -> u32 {
-    let y = clamp(y0, 0.0, 1.0);
-    var x: f32;
-    if ((pu(102u) & 2u) != 0u) {
-        x = pow(y, p[103]);
-    } else {
-        let v = y * 65535.0;
-        let bucket = min(u32(y * 4096.0), 4095u);
-        // `segment_end`
-        var hi = clamp(gamma[C_BUCKETS + bucket], 1u, 1023u);
-        loop {
-            if (hi <= 1u || bitcast<f32>(gamma[C_CURVE + hi - 1u]) < v) { break; }
-            hi -= 1u;
-        }
-        loop {
-            if (hi >= 1023u || !(bitcast<f32>(gamma[C_CURVE + hi]) < v)) { break; }
-            hi += 1u;
-        }
-        let a = bitcast<f32>(gamma[C_CURVE + hi - 1u]);
-        let b = bitcast<f32>(gamma[C_CURVE + hi]);
-        var f = 0.0;
-        if (b > a) { f = (v - a) / (b - a); }
-        x = (f32(hi - 1u) + f) / 1023.0;
-    }
-    return u32(min(x * 65535.0 + 0.5, 65535.0));
-}
-
-// `output::finish_2003`: the linear 13-bit matrix, the soft toe, the output curve table
-fn c_finish_2003(t: vec3<i32>) -> vec3<u32> {
-    var v: vec3<i32>;
-    for (var r = 0u; r < 3u; r++) {
-        v[r] = (bitcast<i32>(pu(83u + 3u * r + 2u)) * t.z + bitcast<i32>(pu(83u + 3u * r + 1u)) * t.y + bitcast<i32>(pu(83u + 3u * r)) * t.x + 0x1000) >> 13u;
-    }
-    if ((pu(102u) & 8u) != 0u) {
-        // the colour separation of the look on the linear output values (`classic_separate_pixel`)
-        let x = vec3<f32>(v) / 4096.0;
-        if (min(x.x, min(x.y, x.z)) >= 0.0) {
-            let g = vec3<f32>(p[114], p[115], p[116]);
-            var y: vec3<f32>;
-            if ((pu(102u) & 2u) != 0u) { y = l_separate_in(x, g, L_TO_XYZ_ADOBE, L_FROM_XYZ_ADOBE); } else { y = l_separate_in(x, g, L_TO_XYZ, L_FROM_XYZ); }
-            v = vec3<i32>(floor(y * 4096.0 + 0.5));
-        }
-    }
-    let top = max(v.x, max(v.y, v.z));
-    let width = max(512 - (top >> 1u), 32);
-    let limit = 512 - width;
-    var o: vec3<u32>;
-    for (var r = 0u; r < 3u; r++) {
-        var c = v[r];
-        if (c < limit) {
-            let q = c + 512 + width;
-            if (q < 0) { c = -width; } else { c = ((q * q) >> 11u) - width; }
-        }
-        o[r] = gamma[C_ENC2003 + u32(clamp(c, 0, 0x7fff))];
-    }
-    return o;
-}
-
-// `Output::pixel`: linear codes → 16-bit output
-fn c_pixel(lin: vec3<i32>) -> vec3<u32> {
-    var t: vec3<i32>;
-    for (var c = 0u; c < 3u; c++) {
-        let w = c_root(min(lin[c], 0x7fff));
-        t[c] = i32(tone[65536u * (c + 1u) + (u32(w) & 0xffffu)]);
-    }
-    if ((pu(102u) & 4u) != 0u) { return c_finish_2003(t); }
-    var l: vec3<f32>;
-    for (var r = 0u; r < 3u; r++) {
-        let row = (bitcast<i32>(pu(83u + 3u * r + 2u)) * t.z + bitcast<i32>(pu(83u + 3u * r + 1u)) * t.y + bitcast<i32>(pu(83u + 3u * r)) * t.x + 0x800) >> 12u;
-        l[r] = bitcast<f32>(gamma[C_INPUT + gamma[C_GAMMA + (u32(row) & 0xffffu)]]);
-    }
-    let y = mat(92u, l);
-    return vec3<u32>(c_encode(y.x), c_encode(y.y), c_encode(y.z));
-}
-
-fn c_high_pass(s: u32) -> i32 {
-    let word = hp[s >> 1u];
-    return bitcast<i32>(word << (16u * (1u - (s & 1u)))) >> 16u;
-}
-
-// A product rounded on its own, as the processor computes it: the card's compiler fuses `a * b + c` into one
-// multiply-add (one rounding less), which moves values that sit on a rounding edge of the later integer codes by a
-// whole code (Classic: visible in dark saturated colours). ORing a zero the compiler cannot know (p[104] = 0) keeps
-// the product a separate, rounded value (`kept` likewise keeps partial sums from being regrouped).
-fn kept(v: f32) -> f32 { return bitcast<f32>(bitcast<u32>(v) | pu(104u)); }
-fn rounded_mul(a: f32, b: f32) -> f32 { return kept(a * b); }
-
-// `mat` with the processor's rounding: ((m0·x + m1·y) + m2·z), each product rounded
-fn mat_exact(o: u32, v: vec3<f32>) -> vec3<f32> {
-    var r: vec3<f32>;
-    for (var i = 0u; i < 3u; i++) {
-        let k = o + 3u * i;
-        r[i] = kept(rounded_mul(p[k], v.x) + rounded_mul(p[k + 1u], v.y)) + rounded_mul(p[k + 2u], v.z);
-    }
-    return r;
-}
-
-// `apply_presence` with the processor's rounding (the Classic codes are rounded to integers right after)
-fn presence_exact(rgb: vec3<f32>, saturation: f32, vibrance: f32) -> vec3<f32> {
-    let y = kept(rounded_mul(0.2126, rgb.x) + rounded_mul(0.7152, rgb.y)) + rounded_mul(0.0722, rgb.z);
-    let mx = max(rgb.x, max(rgb.y, rgb.z));
-    let mn = min(rgb.x, min(rgb.y, rgb.z));
-    var current = 0.0;
-    if (mx > 1e-6) { current = clamp(div_exact(mx - mn, mx), 0.0, 1.0); }
-    var v: f32;
-    if (vibrance > 0.0) { v = rounded_mul(vibrance, rounded_mul(1.0 - current, 1.0 - current)); } else { v = rounded_mul(vibrance, current); }
-    let k = max(rounded_mul(1.0 + saturation, 1.0 + v), 0.0);
-    return vec3<f32>(y + rounded_mul(rgb.x - y, k), y + rounded_mul(rgb.y - y, k), y + rounded_mul(rgb.z - y, k));
-}
-
-// the Classic branch of `render_counts_impl`: back to the camera, vibrance, the chain's linear codes, output step
-fn classic(rgb: vec3<f32>, s: u32) -> vec3<u32> {
-    let c = mat_exact(23u, rgb);
-    var v = vec3<f32>(rounded_mul(c.x, p[32]), rounded_mul(c.y, p[33]), rounded_mul(c.z, p[34]));
-    if (p[10] != 0.0) { v = presence_exact(v, 0.0, p[10]); }
-    let lin = mat_exact(74u, v);
-    let rounded = vec3<i32>(i32(round_away(lin.x)), i32(round_away(lin.y)), i32(round_away(lin.z)));
-    if ((pu(102u) & 1u) == 0u) { return c_pixel(rounded); }
-    // `pixel_with_sharpness`
-    let h = c_high_pass(s);
-    let d = ((h * bitcast<i32>(pu(101u))) >> 14u) - h;
-    if (d == 0) { return c_pixel(rounded); }
-    return c_pixel(vec3<i32>(c_exponent(c_index(lin.x) + d), c_exponent(c_index(lin.y) + d), c_exponent(c_index(lin.z) + d)));
-}
+const F_RETURN: u32 = 32768u;
+const F_VIEW: u32 = 65536u;
 
 fn pu(i: u32) -> u32 { return bitcast<u32>(p[i]); }
 fn mat(o: u32, v: vec3<f32>) -> vec3<f32> {
@@ -354,41 +200,6 @@ fn dehaze(px: vec3<f32>) -> vec3<f32> {
     return c / nm;
 }
 
-// The counts of output pixel `i` through dehaze, tone equalizer and Fill Light: the scaled colour (`rgb`), the
-// colour before the Fill Light factor (`q`), the factor (`f`) and the index of the counts (`s`).
-struct Head {
-    rgb: vec3<f32>,
-    q: vec3<f32>,
-    f: f32,
-    s: u32,
-}
-
-// the fog pack sits behind the tone equalizer packs in b (develop/src/fog_medium.wgsl), p[117] = its offset
-fn fgv(i: u32) -> f32 { return b[i]; }
-
-fn head(i: u32) -> Head {
-    let flags = pu(5u);
-    let w = pu(0u);
-    let x = i % w;
-    let yy = i / w;
-    let s = (pu(4u) + yy) * pu(2u) + pu(3u) + x;
-    var q = vec3<f32>(src[s * 3u], src[s * 3u + 1u], src[s * 3u + 2u]);
-    if ((flags & F_FOG) != 0u) {
-        // fog of the scene: first, before dehaze, the equalizer and Fill Light (render_counts_impl)
-        let fo = pu(117u);
-        let fl = vec3<f32>(fgv(fo + 21u), fgv(fo + 22u), fgv(fo + 23u));
-        q = fog_shade(fo, q, max(dot(fl, q), 0.0), f32(pu(3u) + x), f32(pu(4u) + yy));
-    }
-    if ((flags & F_DEHAZE) != 0u) { q = dehaze(q); }
-    var f = 1.0;
-    if ((flags & F_TEQ) != 0u) { f = teq_gain(i32(pu(3u) + x), i32(pu(4u) + yy), q); }
-    if ((flags & F_FILL) != 0u) {
-        // `FillLightCurve::factor`
-        f = f * exp(p[12] * tanh(p[13] * fill[s]));
-    }
-    return Head(q * f, q, f, s);
-}
-
 // ---- The look "Foveon 2003" of Merrill and Quattro (`foveon_2003.rs`): parameters p[105..112] = gains (3), chroma gains of
 // the red, violet and green windows (3), weight of the green correction ----
 const L_TO_XYZ = mat3x3<f32>(vec3<f32>(0.4124564, 0.2126729, 0.0193339), vec3<f32>(0.3575761, 0.7151522, 0.119192), vec3<f32>(0.1804375, 0.072175, 0.9503041));
@@ -459,66 +270,92 @@ fn foveon_2003_px(rgb: vec3<f32>) -> vec3<f32> {
     return x * white;
 }
 
-// The colour steps between the Fill Light factor and the tone curve: remap, presence, highlight neutralisation,
-// highlight gamut (counts in, counts out).
-fn colour_steps(rgb0: vec3<f32>, q: vec3<f32>, f: f32) -> vec3<f32> {
-    let flags = pu(5u);
-    var rgb = rgb0;
-    if ((flags & F_REMAP) != 0u) { rgb = mat(14u, rgb); }
-    if ((flags & F_FOVEON_2003) != 0u) { rgb = foveon_2003_px(rgb); }
-    if ((flags & F_PRESENCE) != 0u) { rgb = presence(rgb, p[9], p[10]); }
-    if ((flags & F_NEUTRALIZE) != 0u) {
-        // highlight neutralisation: sensor level from the counts back in camera space
-        let cam = mat(23u, q * f);
-        let lv = cam * vec3<f32>(p[71], p[72], p[73]);
-        let level = 0.03125 * lv.x + 0.03125 * lv.y + 0.9375 * lv.z;
-        let t = clamp((level - 0.62) / 0.24, 0.0, 1.0) * p[70];
-        if (t > 0.0) {
-            let v = cam * vec3<f32>(p[32], p[33], p[34]);
-            let gray = 0.25 * v.x + 0.5 * v.y + 0.25 * v.z;
-            rgb = rgb + t * (vec3<f32>(gray) - rgb);
-        }
-    }
-    if ((flags & F_GAMUT) != 0u) { rgb = highlight_gamut(rgb, p[8]); }
-    return rgb;
+// ---- too bright highlights brought back (`highlight_return::Return`): pack at p[118] in `b`, header 0 strength, 1 knee,
+// 2 top, 3 slope, 4 log2 of the end of the curve, 5 brightest count, 6/7 grid of the trust (0 = everything measured),
+// 8/9 cell of the first pixel, 10/11 cells per pixel, 12 offset of the mask pack, 13 less darkening of a guess (0 = one top everywhere), 14 at the end of the slider; the trust cells, the
+// share of the return and (13 set) the tops on the same grid follow the header ----
+// brightness of the surroundings relative to the pixel's own (EV); `q`: the pixel as the mask knows it
+fn back_around(o: u32, x: u32, y: u32, q: vec3<f32>) -> f32 {
+    let t = o + u32(b[o + 12u]);
+    let own = log2(max(sqrt((q.x * q.x + q.y * q.y + q.z * q.z) * (1.0 / 3.0)), b[t + 4u])) - b[t + 3u];
+    return teq_parts(t, i32(x), i32(y), q).y - own;
+}
+// `sh_zones::SH_MAX_FALL`
+const BACK_FALL: f32 = 0.7;
+// `Return::shoulder`: knee, top, slope
+fn back_curve(o: u32, x: u32, y: u32) -> vec3<f32> {
+    if (b[o + 13u] == 0.0) { return vec3<f32>(b[o + 1u], b[o + 2u], b[o + 3u]); }
+    let top = back_cells(o, o + 15u + 2u * u32(b[o + 6u]) * u32(b[o + 7u]), x, y);
+    let knee = min(-0.3 - 0.35 * top, top * (1.0 - 1.0 / BACK_FALL) - 0.15);
+    return vec3<f32>(knee, top, top / (top - knee - 0.15));
+}
+// `Shoulder::ev`
+fn back_ev(c: vec3<f32>, z: f32) -> f32 {
+    var t = max(min(z, c.y) - c.x, 0.0);
+    if (t < 0.3) { t = t * t / 0.6; } else { t = t - 0.15; }
+    return -c.z * t;
+}
+// `Shoulder::pixel`
+fn back_shoulder(o: u32, c: vec3<f32>, v: vec3<f32>, around: f32, strength: f32) -> vec3<f32> {
+    let z = log2(max(v, vec3<f32>(1.0))) + vec3<f32>(around - b[o + 4u]);
+    let ev = vec3<f32>(back_ev(c, z.x), back_ev(c, z.y), back_ev(c, z.z));
+    let least = min(ev.x, min(ev.y, ev.z));
+    if (least == 0.0) { return v; }
+    let second = min(max(z.x, z.y), min(max(z.x, z.z), max(z.y, z.z)));
+    let along = sm(-2.2, 0.0, second);
+    return v * exp2(strength * (ev + along * (vec3<f32>(least) - ev)));
+}
+// `Places::at`; `c`: first of the cells
+fn back_cells(o: u32, c: u32, x: u32, y: u32) -> f32 {
+    let gw = u32(b[o + 6u]);
+    let gh = u32(b[o + 7u]);
+    let u = clamp(b[o + 8u] + f32(x) * b[o + 10u], 0.0, f32(gw - 1u));
+    let v = clamp(b[o + 9u] + f32(y) * b[o + 11u], 0.0, f32(gh - 1u));
+    let x0 = u32(u);
+    let y0 = u32(v);
+    let x1 = min(x0 + 1u, gw - 1u);
+    let y1 = min(y0 + 1u, gh - 1u);
+    let top = mix(b[c + y0 * gw + x0], b[c + y0 * gw + x1], u - f32(x0));
+    let bottom = mix(b[c + y1 * gw + x0], b[c + y1 * gw + x1], u - f32(x0));
+    return mix(top, bottom, v - f32(y0));
+}
+// `Return::strength`
+fn back_strength(o: u32, x: u32, y: u32) -> f32 {
+    if (b[o + 6u] == 0.0) { return b[o]; }
+    return b[o] * back_cells(o, o + 15u + u32(b[o + 6u]) * u32(b[o + 7u]), x, y);
+}
+// `Return::pixel`; `s`: index of the counts
+fn back_pixel(rgb: vec3<f32>, q: vec3<f32>, s: u32) -> vec3<f32> {
+    let o = pu(118u);
+    let x = s % pu(2u);
+    let y = s / pu(2u);
+    let back = back_shoulder(o, back_curve(o, x, y), rgb, back_around(o, x, y, q), back_strength(o, x, y));
+    if (b[o + 6u] == 0.0 || all(back == rgb)) { return back; }
+    let sure = back_cells(o, o + 15u, x, y);
+    if (sure >= 1.0) { return back; }
+    let tint = min(rgb, vec3<f32>(b[o + 5u]));
+    let k = min(sqrt(dot(back, back) / 3.0) / max(sqrt(dot(tint, tint) / 3.0), 1.0), 1.0);
+    let k_up = k + (1.0 - k) * b[o + 13u];
+    let guess = (1.0 - sure) * clamp((1.0 - sqrt(dot(back, back) / 3.0) / sqrt(dot(rgb, rgb) / 3.0)) * 30.0, 0.0, 1.0);
+    return back * (1.0 - guess) + tint * k_up * guess;
 }
 
-// one output pixel as three 16-bit values
-fn pixel(i: u32) -> vec3<u32> {
-    let flags = pu(5u);
-    let hd = head(i);
-    var rgb = hd.rgb;
-    if ((flags & F_CLASSIC) != 0u) { return classic(rgb, hd.s); }
-    let fine = (flags & F_FINE) != 0u;
-    if ((flags & F_MONO) != 0u) {
-        // `mono_luma` on the camera values
-        let v = mat(23u, rgb) * vec3<f32>(p[32], p[33], p[34]);
-        let l = clamp((p[35] * max(v.x, 0.0) + p[36] * max(v.y, 0.0) + p[37] * max(v.z, 0.0)) * p[11], 0.0, p[7]);
-        var o: u32;
-        if (fine) { o = gamma_fine(tone_fine(l)); } else { o = gamma[tone_at(l)]; }
-        return vec3<u32>(o);
+// `highlight_return::view::colour` for the colours before and with the return, as 16-bit values
+fn back_view(was_rgb: vec3<f32>, now_rgb: vec3<f32>, s: u32) -> vec3<u32> {
+    let o = pu(118u);
+    let was = log2(max(max(was_rgb.x, max(was_rgb.y, was_rgb.z)), 1.0)) - b[o + 4u];
+    let now = log2(max(max(now_rgb.x, max(now_rgb.y, now_rgb.z)), 1.0)) - b[o + 4u];
+    let ground = vec3<f32>(0.3 * exp2(min(was, 0.0) / 2.2));
+    let over = sm(0.0, 0.05, was);
+    var c = ground;
+    if (over > 0.0) {
+        var sure = 1.0;
+        if (b[o + 6u] != 0.0) { sure = back_cells(o, o + 15u, s % pu(2u), s / pu(2u)); }
+        let still = sm(0.0, 1.0, max(now, 0.0) / min(was, 0.15));
+        let measured = mix(vec3<f32>(0.16, 0.5, 1.0), mix(vec3<f32>(1.0, 0.55, 0.08), vec3<f32>(1.0), b[o + 14u]), still);
+        c = mix(ground, mix(measured, vec3<f32>(1.0), 1.0 - sm(0.35, 0.65, sure)), over);
     }
-    rgb = colour_steps(rgb, hd.q, hd.f);
-    let mc = p[6];
-    if (fine) {
-        var t = vec3<f32>(tone_fine(clamp(rgb.x, 0.0, mc)), tone_fine(clamp(rgb.y, 0.0, mc)), tone_fine(clamp(rgb.z, 0.0, mc)));
-        if ((flags & F_ADOBE) != 0u) { t = mat(47u, t); }
-        return vec3<u32>(gamma_fine(t.x), gamma_fine(t.y), gamma_fine(t.z));
-    }
-    let t = vec3<u32>(tone_at(clamp(rgb.x, 0.0, mc)), tone_at(clamp(rgb.y, 0.0, mc)), tone_at(clamp(rgb.z, 0.0, mc)));
-    if ((flags & F_Q12) == 0u) {
-        return vec3<u32>(gamma[t.x], gamma[t.y], gamma[t.z]);
-    }
-    // `write_px` with the Q12 matrix: wrapping i32 sums, arithmetic shift
-    var o: vec3<u32>;
-    for (var r = 0u; r < 3u; r++) {
-        var sum = 2048;
-        for (var c = 0u; c < 3u; c++) {
-            sum = sum + bitcast<i32>(pu(38u + 3u * r + c)) * i32(t[c]);
-        }
-        o[r] = gamma[u32(clamp(sum >> 12u, 0, 65535))];
-    }
-    return o;
+    return vec3<u32>(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)) * 65535.0 + 0.5);
 }
 
 // `tone_wide`: the tone curve over the whole real axis (inside 0 … max as the 16-bit output, above continued
@@ -538,45 +375,114 @@ fn encode_ext(x: f32) -> f32 {
     return 1.055 * pow(x, 1.0 / 2.4) - 0.055;
 }
 
-// one output pixel of the wide-gamut output (`RowOut::Wide`): extended sRGB-encoded floats, unclipped (no Classic
-// step, no monochrome, no Q12 matrix: they have no wide output)
-fn pixel_wide(i: u32) -> vec3<f32> {
+// ---- the steps every kernel of this stage takes the same way ----
+
+// A pixel on its way: the scaled colour (`rgb`), the colour before the factor (`q`, as the masks know it), the factor of
+// tone equalizer and Fill Light (`f`) and the index of the pixel in the source (`s`).
+struct Head {
+    rgb: vec3<f32>,
+    q: vec3<f32>,
+    f: f32,
+    s: u32,
+}
+
+// index of output pixel `i` in the source
+fn source_index(i: u32) -> u32 { return (pu(4u) + i / pu(0u)) * pu(2u) + pu(3u) + i % pu(0u); }
+fn source(s: u32) -> vec3<f32> { return vec3<f32>(src[s * 3u], src[s * 3u + 1u], src[s * 3u + 2u]); }
+
+// dehaze, tone equalizer and Fill Light on the source pixel `s` of the value `q0`
+fn adjusted(q0: vec3<f32>, s: u32) -> Head {
     let flags = pu(5u);
-    let hd = head(i);
-    let rgb = colour_steps(hd.rgb, hd.q, hd.f);
+    var q = q0;
+    if ((flags & F_DEHAZE) != 0u) { q = dehaze(q); }
+    var f = 1.0;
+    if ((flags & F_TEQ) != 0u) { f = teq_gain(i32(s % pu(2u)), i32(s / pu(2u)), q); }
+    if ((flags & F_FILL) != 0u) {
+        // `FillLightCurve::factor`
+        f = f * exp(p[12] * tanh(p[13] * fill[s]));
+    }
+    return Head(q * f, q, f, s);
+}
+
+// the look "Foveon 2003" and saturation/vibrance
+fn looks(rgb0: vec3<f32>) -> vec3<f32> {
+    let flags = pu(5u);
+    var rgb = rgb0;
+    if ((flags & F_FOVEON_2003) != 0u) { rgb = foveon_2003_px(rgb); }
+    if ((flags & F_PRESENCE) != 0u) { rgb = presence(rgb, p[9], p[10]); }
+    return rgb;
+}
+
+// highlight neutralisation; `lv`: sensor levels of the pixel, `v`: its white-balanced layers
+fn neutralised(rgb: vec3<f32>, lv: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
+    let level = 0.03125 * lv.x + 0.03125 * lv.y + 0.9375 * lv.z;
+    let t = clamp((level - 0.62) / 0.24, 0.0, 1.0) * p[70];
+    if (t <= 0.0) { return rgb; }
+    let gray = 0.25 * v.x + 0.5 * v.y + 0.25 * v.z;
+    return rgb + t * (vec3<f32>(gray) - rgb);
+}
+
+// the picture of what is brought back instead of the photo (F_VIEW)
+fn shown(rgb: vec3<f32>, hd: Head) -> vec3<u32> { return back_view(rgb, back_pixel(rgb, hd.q, hd.s), hd.s); }
+fn shown_wide(rgb: vec3<f32>, hd: Head) -> vec3<f32> { return vec3<f32>(shown(rgb, hd)) / 65535.0; }
+
+// highlights brought back, highlight gamut
+fn fitted(rgb0: vec3<f32>, hd: Head) -> vec3<f32> {
+    let flags = pu(5u);
+    var rgb = rgb0;
+    if ((flags & F_RETURN) != 0u) { rgb = back_pixel(rgb, hd.q, hd.s); }
+    if ((flags & F_GAMUT) != 0u) { rgb = highlight_gamut(rgb, p[8]); }
+    return rgb;
+}
+
+// `mono_luma` of the white-balanced layers `v`, highlights brought back, tone curve and gamma
+fn mono(v: vec3<f32>, hd: Head) -> vec3<u32> {
+    let flags = pu(5u);
+    var l = clamp((p[35] * max(v.x, 0.0) + p[36] * max(v.y, 0.0) + p[37] * max(v.z, 0.0)) * p[11], 0.0, p[7]);
+    if ((flags & F_RETURN) != 0u) {
+        let ro = pu(118u);
+        let x = hd.s % pu(2u);
+        let y = hd.s / pu(2u);
+        let was = l;
+        l = back_shoulder(ro, back_curve(ro, x, y), vec3<f32>(l), back_around(ro, x, y, hd.q), back_strength(ro, x, y)).x;
+        if ((flags & F_VIEW) != 0u) { return back_view(vec3<f32>(was), vec3<f32>(l), hd.s); }
+    }
+    var o: u32;
+    if ((flags & F_FINE) != 0u) { o = gamma_fine(tone_fine(l)); } else { o = gamma[tone_at(l)]; }
+    return vec3<u32>(o);
+}
+
+// one row of the Q12 matrix on the toned values: the place in the gamma table
+fn q12_row(r: u32, t: vec3<u32>) -> u32 {
+    let m = vec3<i32>(bitcast<i32>(pu(38u + 3u * r)), bitcast<i32>(pu(39u + 3u * r)), bitcast<i32>(pu(40u + 3u * r)));
+    let sum = 2048 + m.x * i32(t.x) + m.y * i32(t.y) + m.z * i32(t.z);
+    return u32(clamp(sum >> 12u, 0, 65535));
+}
+
+// tone curve, output matrix and gamma: three 16-bit values
+fn encoded(rgb: vec3<f32>) -> vec3<u32> {
+    let flags = pu(5u);
+    let mc = p[6];
+    if ((flags & F_FINE) != 0u) {
+        var t = vec3<f32>(tone_fine(clamp(rgb.x, 0.0, mc)), tone_fine(clamp(rgb.y, 0.0, mc)), tone_fine(clamp(rgb.z, 0.0, mc)));
+        if ((flags & F_ADOBE) != 0u) { t = mat(47u, t); }
+        return vec3<u32>(gamma_fine(t.x), gamma_fine(t.y), gamma_fine(t.z));
+    }
+    let t = vec3<u32>(tone_at(clamp(rgb.x, 0.0, mc)), tone_at(clamp(rgb.y, 0.0, mc)), tone_at(clamp(rgb.z, 0.0, mc)));
+    if ((flags & F_Q12) == 0u) {
+        return vec3<u32>(gamma[t.x], gamma[t.y], gamma[t.z]);
+    }
+    // `write_px` with the Q12 matrix: wrapping i32 sums, arithmetic shift
+    // (each row by itself: see `hue_axes` in quattro_axes.wgsl)
+    return vec3<u32>(gamma[q12_row(0u, t)], gamma[q12_row(1u, t)], gamma[q12_row(2u, t)]);
+}
+
+// the same for the wide-gamut output (`RowOut::Wide`): extended sRGB-encoded floats, unclipped
+fn encoded_wide(rgb: vec3<f32>) -> vec3<f32> {
+    let flags = pu(5u);
     let mc = p[6];
     let fine = (flags & F_FINE) != 0u;
     var t = vec3<f32>(tone_wide(rgb.x, mc, fine), tone_wide(rgb.y, mc, fine), tone_wide(rgb.z, mc, fine));
     if ((flags & F_ADOBE) != 0u) { t = mat(47u, t); }
     return vec3<f32>(encode_ext(t.x / 65536.0), encode_ext(t.y / 65536.0), encode_ext(t.z / 65536.0));
-}
-
-// the wide-gamut output: one thread per pair of pixels, three floats (as bits) per pixel
-@compute @workgroup_size(256)
-fn main_wide(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
-    let pair = id.x + id.y * groups.x * 256u;
-    let n = pu(0u) * pu(1u);
-    for (var k = 0u; k < 2u; k++) {
-        let i = pair * 2u + k;
-        if (i >= n) { return; }
-        let c = pixel_wide(i);
-        dst[3u * i] = bitcast<u32>(c.x);
-        dst[3u * i + 1u] = bitcast<u32>(c.y);
-        dst[3u * i + 2u] = bitcast<u32>(c.z);
-    }
-}
-
-// one thread per pair of pixels: six values, three words
-@compute @workgroup_size(256)
-fn main(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
-    let pair = id.x + id.y * groups.x * 256u;
-    let n = pu(0u) * pu(1u);
-    let i = pair * 2u;
-    if (i >= n) { return; }
-    let a = pixel(i);
-    var b = vec3<u32>(0u);
-    if (i + 1u < n) { b = pixel(i + 1u); }
-    dst[pair * 3u] = a.x | (a.y << 16u);
-    dst[pair * 3u + 1u] = a.z | (b.x << 16u);
-    if (i + 1u < n) { dst[pair * 3u + 2u] = b.y | (b.z << 16u); }
 }

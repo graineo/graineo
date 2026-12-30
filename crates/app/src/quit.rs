@@ -396,6 +396,7 @@ pub fn start_guard() {
             sysdirs::thread::sleep(Duration::from_millis(50));
         }
         engine::log(&format!("quit: not finished after {} ms – ending the process", limit.as_millis()));
+        crate::gpu_guard::end_card_work();
         extern "C" {
             fn _exit(code: i32) -> !;
         }

@@ -52,14 +52,14 @@ pub fn run(args: &[String]) -> Result<()> {
         let (w, h) = (img.width() as usize, img.height() as usize);
         let dec = |v: u8| { let c = v as f32 / 255.0; if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) } };
         let data: Vec<f32> = img.pixels().flat_map(|p| p.0.map(dec)).collect();
-        let scene = Linear { mono: false, haze: None, toneq: None, fog: None, width: w, height: h, data, detail: None };
+        let scene = Linear { mono: false, haze: None, toneq: None, fog: None, highlights: None, width: w, height: h, data, detail: None };
         let out = film::develop(&scene, &fs, Geo::full(w, h)).map_err(anyhow::Error::msg)?;
         let rgb8 = out.to_rgb8();
         let target = text("--out").context("--out missing")?;
         image::RgbImage::from_raw(w as u32, h as u32, rgb8).context("image size")?.save(target)?;
         return Ok(());
     }
-    let scene = Linear { mono: false, haze: None, toneq: None, fog: None, width: edge, height: edge, data: (0..edge * edge).flat_map(|_| rgb).collect(), detail: None };
+    let scene = Linear { mono: false, haze: None, toneq: None, fog: None, highlights: None, width: edge, height: edge, data: (0..edge * edge).flat_map(|_| rgb).collect(), detail: None };
     let out = film::develop(&scene, &fs, Geo::full(edge, edge)).map_err(anyhow::Error::msg)?;
     let pix_um = format * 1000.0 / edge as f32;
     // green channel, sRGB-encoded → linear

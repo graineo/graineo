@@ -70,7 +70,8 @@ impl SortOrder {
 
 impl ViewState {
     pub fn to_json(&self) -> Value {
-        let pairs = |v: &[(usize, String)]| -> Value { Value::Array(v.iter().map(|(k, n)| json!([k, n])).collect()) };
+        let pairs = |v: &[(usize, String)], columns: std::ops::Range<usize>| -> Value { Value::Array(v.iter().filter(|(k, _)| columns.contains(k)).map(|(k, n)| json!([k, n])).collect()) };
+        const KNOWN: usize = crate::library_filter::COLUMNS_BEFORE_1_12_3;
         json!({
             "sort": self.sort.key(),
             "reversed": self.reversed,
@@ -80,8 +81,10 @@ impl ViewState {
             "starsMin": self.stars_min,
             "labels": self.labels,
             "hdrOnly": self.hdr,
-            "columnValues": pairs(&self.columns.0),
-            "columnRanges": pairs(&self.columns.1),
+            "columnValues": pairs(&self.columns.0, 0..KNOWN),
+            // apart: a version before 1.12.3 stops at a column it does not know
+            "newColumnValues": pairs(&self.columns.0, KNOWN..usize::MAX),
+            "columnRanges": pairs(&self.columns.1, 0..usize::MAX),
             "timelineOn": self.timeline,
             "monthDividers": self.dividers,
             "narrativeBand": self.band,
@@ -113,7 +116,7 @@ impl ViewState {
             stars_min: small("starsMin", 5, self.stars_min),
             labels: small("labels", 0xff, self.labels),
             hdr: v.get("hdrOnly").and_then(Value::as_bool).unwrap_or(self.hdr),
-            columns: (pairs("columnValues", &self.columns.0), pairs("columnRanges", &self.columns.1)),
+            columns: ([pairs("columnValues", &self.columns.0), pairs("newColumnValues", &[])].concat(), pairs("columnRanges", &self.columns.1)),
             timeline: v.get("timelineOn").and_then(Value::as_bool).unwrap_or(self.timeline),
             dividers: v.get("monthDividers").and_then(Value::as_bool).unwrap_or(self.dividers),
             band: v.get("narrativeBand").and_then(Value::as_bool).unwrap_or(self.band),
@@ -217,7 +220,7 @@ mod tests {
         let s = ViewState { sort: SortOrder::Name, reversed: true, cell_size: 290.0, columns_open: true, ..DEFAULT };
         assert_eq!(DEFAULT.merged(&s.to_json()), s);
         // the active filters too (flags, stars, labels, merged only, column values and ranges)
-        let s = ViewState { flags: 5, stars_min: 3, labels: 0b10010, hdr: true, columns: (vec![(0, "Canon EOS RP".into()), (2, "\u{0}ohne".into())], vec![(1, "f2.8".into())]), ..DEFAULT };
+        let s = ViewState { flags: 5, stars_min: 3, labels: 0b10010, hdr: true, columns: (vec![(0, "Canon EOS RP".into()), (2, "\u{0}ohne".into()), (14, "FR\u{1}France".into())], vec![(1, "f2.8".into())]), ..DEFAULT };
         assert_eq!(DEFAULT.merged(&s.to_json()), s);
         let s = ViewState { sort: SortOrder::Stars, timeline: true, dividers: false, band: true, ..DEFAULT };
         assert_eq!(DEFAULT.merged(&s.to_json()), s);

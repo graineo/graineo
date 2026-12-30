@@ -253,6 +253,18 @@ impl Shape<'_> {
         self.heads.filter(|h| self.sem_from.is_none() && h.groups.iter().map(|g| g.count).sum::<usize>() == self.total)
     }
 
+    /// Height of the content in `columns` columns, as [`RowTable::height`] gives it, without building the table (to
+    /// decide about the scroll bar before the columns are known). `gap`: space below each row, part of every pitch.
+    pub fn height(&self, columns: usize, pitch: f32, sep_pitch: f32, head_pitch: f32, gap: f32) -> f32 {
+        let rows = |n: usize| n.div_ceil(columns.max(1)) as f32 * pitch;
+        let end = match (self.heads(), self.sem_from) {
+            (Some(h), _) => h.groups.iter().map(|g| head_pitch + rows(g.count)).sum(),
+            (None, Some(n1)) => rows(n1.min(self.total)) + sep_pitch + rows(self.total - n1.min(self.total)),
+            (None, None) => rows(self.total),
+        };
+        (end - gap).max(0.0)
+    }
+
     fn table(&self, columns: usize, pitch: f32, sep_pitch: f32, head_pitch: f32) -> RowTable {
         match self.heads() {
             Some(h) => RowTable::for_groups(h.groups, columns, pitch, head_pitch),

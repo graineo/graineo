@@ -159,7 +159,7 @@ impl Card {
             .collect();
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some(NAME), entries: &entries });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
-        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let scope = pools::gpu_scope::ErrorScope::open(&device);
         // SAFETY (loops of `window.wgsl`): window loops `−r ≤ d ≤ r` with `r` clamped to `MAX_RADIUS` in the shader.
         let module = unsafe { pools::trusted_shader(&device, NAME, include_str!("window.wgsl")) };
         let [range_mean, region_mean, edge_map] = ["range_mean", "region_mean", "edge_map"].map(|entry| {
@@ -271,7 +271,7 @@ impl Card {
         let tint_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&tint_layout)], immediate_size: 0 });
         // SAFETY (`tint.wgsl`): fixed loops (7 hues, 3 channels, the 7 × 7 window with clamped coordinates), table
         // indices clamped to the table sizes, every cell access guarded by the grid size.
-        let tint_module = unsafe { pools::trusted_shader(&device, "tint", include_str!("tint.wgsl")) };
+        let tint_module = unsafe { pools::trusted_shader(&device, "tint", &[include_str!("tint.wgsl"), crate::quattro_color::AXES_WGSL].join("\n")) };
         let tint = ["blend", "clamp_chroma"].map(|entry| {
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some(entry),
@@ -305,7 +305,7 @@ impl Card {
                 cache: pools::pipeline_cache(),
             })
         });
-        if let Some(e) = pollster::block_on(scope.pop()) {
+        if let Some(e) = scope.pop() {
             return Err(pools::NoDevice::Failed(format!("{NAME}: shader not usable: {e}")));
         }
         let largest_buffer = dev.max_buffer;
@@ -314,7 +314,7 @@ impl Card {
 
     /// Waits for this chain's own submission `index` (not for other work on the shared queue) and the mapping of
     /// `slice`, at most [`PATIENCE`]. `None` on any failure.
-    fn wait_for(&self, slice: &wgpu::BufferSlice, index: wgpu::SubmissionIndex, scope: wgpu::ErrorScopeGuard, errors_before: u64) -> Option<()> {
+    fn wait_for(&self, slice: &wgpu::BufferSlice, index: wgpu::SubmissionIndex, scope: pools::gpu_scope::ErrorScope, errors_before: u64) -> Option<()> {
         wait_for(&self.device, slice, index, scope, errors_before)
     }
 
@@ -338,7 +338,7 @@ impl Card {
         let result = job.buffer("range result", bytes, storage | wgpu::BufferUsages::COPY_SRC);
         let readback = job.buffer("range readback", bytes, wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
         let bind = bind_exact(&self.device, &self.layout, &[&job_buffer, &image_buffer, &factor_buffer, &curve_buffer, &result], &[16, bytes, bytes, (curve.len() * 4) as u64, bytes]);
-        let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let scope = pools::gpu_scope::ErrorScope::open(&self.device);
         // bands of rows, one submit each: no single job may outlast the driver's watchdog on a slow card
         let band = range_band_rows(w, radius);
         let timed = std::env::var_os("GRAINEO_QUATTRO_TIMING").is_some();
@@ -404,7 +404,7 @@ impl Card {
         let counter = job.filled(&self.queue, "singles count", bytemuck::cast_slice(&[0u32; 4]), storage | wgpu::BufferUsages::COPY_SRC);
         let readback = job.buffer("singles readback", bytes + 16, wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
         let bind = bind_exact(&self.device, &self.singles_layout, &[&job_buffer, &source, &result, &counter], &[32, bytes, bytes, 16]);
-        let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let scope = pools::gpu_scope::ErrorScope::open(&self.device);
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: None, timestamp_writes: None });
@@ -479,7 +479,7 @@ impl Card {
         let sharp = own("quattro top layer clamped");
         let read_bytes = 16 + cell_bytes * if lattice.is_some() { 2 } else { 1 };
         let readback = job.buffer("top readback", read_bytes, wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
-        let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let scope = pools::gpu_scope::ErrorScope::open(&self.device);
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
         let image = ((w as u32).div_ceil(GROUP), (h as u32).div_ceil(GROUP));
         let grid = (((w / 2) as u32).div_ceil(GROUP), ((h / 2) as u32).div_ceil(GROUP));
@@ -539,7 +539,7 @@ pub(super) fn read_floats(exec: Exec, buffer: &wgpu::Buffer, floats: usize) -> O
     let c = card(exec)?;
     let bytes = (floats * 4) as u64;
     let errors_before = pools::gpu_errors();
-    let scope = c.device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let scope = pools::gpu_scope::ErrorScope::open(&c.device);
     let readback = c.device.create_buffer(&wgpu::BufferDescriptor { label: Some("quattro readback"), size: bytes, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
     let mut encoder = c.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
     encoder.copy_buffer_to_buffer(buffer, 0, &readback, 0, bytes);
@@ -563,7 +563,7 @@ pub(super) fn top_singles(exec: Exec, top: &mut [f32], w: usize, h: usize, numbe
 
 /// Waits for the chain's own submission `index` on `device` (not for other work on the shared queue) and the mapping
 /// of `slice`, at most [`PATIENCE`]. `None` on any failure; a card that does not answer is given up for this run.
-pub(super) fn wait_for(device: &wgpu::Device, slice: &wgpu::BufferSlice, index: wgpu::SubmissionIndex, scope: wgpu::ErrorScopeGuard, errors_before: u64) -> Option<()> {
+pub(super) fn wait_for(device: &wgpu::Device, slice: &wgpu::BufferSlice, index: wgpu::SubmissionIndex, scope: pools::gpu_scope::ErrorScope, errors_before: u64) -> Option<()> {
     let (done, mapped) = std::sync::mpsc::channel();
     slice.map_async(wgpu::MapMode::Read, move |r| {
         let _ = done.send(r);
@@ -574,7 +574,7 @@ pub(super) fn wait_for(device: &wgpu::Device, slice: &wgpu::BufferSlice, index: 
         eprintln!("Quattro high-ISO chain: the graphics card did not answer within {PATIENCE:?}, the processor computes");
         return None;
     }
-    if let Some(e) = pollster::block_on(scope.pop()) {
+    if let Some(e) = scope.pop() {
         eprintln!("Quattro high-ISO chain: job on the graphics card failed, the processor computes: {e}");
         return None;
     }
@@ -584,7 +584,7 @@ pub(super) fn wait_for(device: &wgpu::Device, slice: &wgpu::BufferSlice, index: 
 
 /// Waits for the chain's own submission `index` without reading anything back (work whose result stays on the card),
 /// at most [`PATIENCE`]; `None` on any failure as [`wait_for`].
-pub(super) fn wait_done(device: &wgpu::Device, index: wgpu::SubmissionIndex, scope: wgpu::ErrorScopeGuard, errors_before: u64) -> Option<()> {
+pub(super) fn wait_done(device: &wgpu::Device, index: wgpu::SubmissionIndex, scope: pools::gpu_scope::ErrorScope, errors_before: u64) -> Option<()> {
     match pools::gpu_queue::poll_until(device, &index, PATIENCE, "quattro high-ISO chain") {
         Ok(_) => {}
         Err(wgpu::PollError::Timeout) => {
@@ -594,12 +594,12 @@ pub(super) fn wait_done(device: &wgpu::Device, index: wgpu::SubmissionIndex, sco
         }
         // the submission itself failed (its error is in the scope): this job only
         Err(e) => {
-            let _ = pollster::block_on(scope.pop());
+            let _ = scope.pop();
             eprintln!("Quattro high-ISO chain: job on the graphics card failed, the processor computes: {e}");
             return None;
         }
     }
-    if let Some(e) = pollster::block_on(scope.pop()) {
+    if let Some(e) = scope.pop() {
         eprintln!("Quattro high-ISO chain: job on the graphics card failed, the processor computes: {e}");
         return None;
     }
@@ -756,7 +756,7 @@ pub(super) fn upscale(exec: Exec, denoised: Data<Px>, plain: Data<Px>, colour: C
     let finish_bind = bind_exact(&c.device, &c.finish_layout, &[&finish_numbers, buffers[6], &luma, buffers[5]], &[(settings.len() * 4) as u64, image_bytes, (pixels * 4) as u64, (pixels * 4) as u64]);
     clock.lap("upscale on the card: inputs sent");
 
-    let scope = c.device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let scope = pools::gpu_scope::ErrorScope::open(&c.device);
     let groups = |rows: usize| ((w as u32).div_ceil(GROUP), (rows as u32).div_ceil(GROUP));
     let dispatch = |encoder: &mut wgpu::CommandEncoder, bind: &wgpu::BindGroup, pipeline: &wgpu::ComputePipeline, rows: usize| {
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: None, timestamp_writes: None });
@@ -862,7 +862,7 @@ pub(super) fn upscale(exec: Exec, denoised: Data<Px>, plain: Data<Px>, colour: C
         // the error scope covers all the work above; it is checked with the first band
         match scope.take() {
             Some(s) => c.wait_for(&slice, index, s, errors_before)?,
-            None => c.wait_for(&slice, index, c.device.push_error_scope(wgpu::ErrorFilter::Validation), errors_before)?,
+            None => c.wait_for(&slice, index, pools::gpu_scope::ErrorScope::open(&c.device), errors_before)?,
         }
         {
             let view = slice.get_mapped_range().ok()?;
@@ -1009,7 +1009,7 @@ pub(super) fn tint_for_test(grid: &[Px], w: usize, h: usize, numbers: &[f32]) ->
     let readback = job.buffer("tint readback", bytes, wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
     let bind = bind_exact(&c.device, &c.tint_layout, &[&settings, &input, &yuv, &balanced, &out], &[(numbers.len() * 4) as u64, bytes, bytes, bytes, bytes]);
     let errors_before = pools::gpu_errors();
-    let scope = c.device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let scope = pools::gpu_scope::ErrorScope::open(&c.device);
     let mut encoder = c.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
     for pipeline in &c.tint {
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: None, timestamp_writes: None });

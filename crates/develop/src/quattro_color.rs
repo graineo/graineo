@@ -218,10 +218,14 @@ impl Axes {
         }
     }
 
-    /// Hue shifts (degrees) and saturation factors at the 21 hue nodes, and the inverse of the YCbCr matrix: the
-    /// tables of [`Axes::apply`] for the graphics card.
-    pub fn tables(&self) -> ([f32; 21], [f32; 21], [f32; 9]) {
-        (self.shift, self.sat, *ycc_inverse())
+    /// Hue shifts (degrees) and saturation factors at the 21 hue nodes, then the inverse of the YCbCr matrix: the
+    /// numbers of [`Axes::apply`] for the graphics card (`quattro_axes.wgsl`).
+    pub fn numbers(&self) -> [f32; 51] {
+        let mut n = [0.0; 51];
+        n[..21].copy_from_slice(&self.shift);
+        n[21..42].copy_from_slice(&self.sat);
+        n[42..].copy_from_slice(ycc_inverse());
+        n
     }
 
     /// Apply to gamma-encoded 16-bit pixels (interleaved RGB).
@@ -271,6 +275,9 @@ pub const MIX_SD_BINNED: Mix = Mix { q50: 0.000539, s0: 0.1877, e: 1.383, n: 1.6
 pub const KERN_A: f32 = 9.07;
 pub const KERN_B: f32 = 8.09;
 pub const KERN_U: f32 = 53.7;
+
+/// [`Axes::apply`] on the card, appended to the kernels that take it.
+pub const AXES_WGSL: &str = include_str!("quattro_axes.wgsl");
 
 /// Own colour stage of one image (see module).
 #[derive(Clone, Debug)]

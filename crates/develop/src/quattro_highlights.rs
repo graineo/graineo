@@ -45,6 +45,8 @@ const EDGE_FULL_MAX: f32 = 25.0;
 const HALF_ONE: f32 = 3e-6;
 const HALF_TWO: f32 = 1e-5;
 const HALF_ALL: f32 = 1e-3;
+/// All clipped, with [`Doubt::Measured`]: more is asked for there, since the frame of a window would tint a white wall.
+const HALF_ALL_MEASURED: f32 = 1e-2;
 /// The same for the brightness of an entirely clipped area, and how far (logarithm) it may lie above the clip level.
 const HALF_LEVEL: f32 = 1e-5;
 const HIGHEST: f32 = 1.5;
@@ -54,6 +56,8 @@ const REACH: f32 = 0.8;
 /// the cell itself tells the colour then, and a doubtful one becomes blotches on an even surface.
 const SCATTER: f32 = 0.02;
 const SCATTER_TWO: f32 = 0.005;
+/// The same where the measured layer decides in doubt ([`Doubt::Measured`]): doubt costs less there.
+const SCATTER_MEASURED: f32 = 0.002;
 /// Difference to the relation measured in the cell at which the colour around it is another one.
 const OTHER_COLOUR: f32 = 0.25;
 /// How much stronger than the colour around it a cell may be, and the excess beyond at which it counts as unknown.
@@ -63,6 +67,24 @@ const TOO_STRONG: f32 = 0.3;
 const SLACK: f32 = 0.05;
 /// Difference (logarithm) to the layer still measuring at which a colour begins to count as confirmed by it.
 const CONFIRMS: f32 = 0.2;
+/// How far (logarithm) the layer still measuring must lie below the clip level of the others to confirm it fully
+/// ([`Doubt::Measured`]).
+const APART: f32 = 0.05;
+/// Fall (logarithm, over two cells) of the layer still measuring from which it confirms a colour less, and the further
+/// fall at which it no longer does: the last cell of white letters on blue also has just that layer below its clip level.
+const FALL: (f32, f32) = (0.2, 0.3);
+/// How far (logarithm) that layer may lie below its clip level for white to be possible at all, and the further distance
+/// over which that ends: a petal has it far below.
+const NEAR_WHITE: (f32, f32) = (0.15, 0.2);
+/// Share of [`State::alike`] up to which the cell lies on a narrow border, and the further share at which it does not.
+const NARROW: (f32, f32) = (0.4, 0.2);
+/// How far (logarithm) below the clip level each layer of a cell beside may lie for a mixture with white: the dark green
+/// around a petal is none.
+const BESIDE: f32 = 0.7;
+/// Missing share of the expected colour from which such a cell contradicts it, and the further share at which it does fully.
+const LOST: (f32, f32) = (0.5, 0.3);
+/// As [`FALL`], for the sum of the steps around an estimated cell as evidence for an entirely clipped area.
+const STEEP: (f32, f32) = (0.3, 0.3);
 /// Radius (cells) over which [`State::follow_doubt`] looks, the mean confidence there from which it begins to and does
 /// leave a cell alone, and the strength of a colour (logarithm) that is half exempt.
 const DOUBT_REACH: usize = 20;
@@ -169,6 +191,10 @@ const ALL_ROUND: (f32, f32) = (0.6, 0.85);
 const TILE: (usize, usize) = (512, 256);
 const MARGIN: usize = 32;
 const GROUP: usize = 4;
+/// Pictures up to this many pixels are done in one go.
+const PREVIEW: usize = 5_000_000;
+/// Pixels of a tile one thread takes at a time.
+const SHARED_OUT: usize = 2048;
 /// Codes per full layer of the kept top layer.
 const CODE: f32 = 16384.0;
 
@@ -411,6 +437,45 @@ struct Tile<'a> {
     bin: usize,
 }
 
+/// What the reconstruction knows of a photo beside its stored values. The quick and the full preparation go through the
+/// same three steps: marks, repair of the defects, reconstruction.
+pub(crate) struct Source<'a> {
+    pub(crate) on: bool,
+    /// level at which each layer clips, in the units of the grid
+    pub(crate) clip: [f32; 3],
+    /// value of a full layer in the units of the grid
+    pub(crate) unit: [f32; 3],
+    /// highlight pixels of the dp Quattro, and whether their cells are calibrated
+    pub(crate) lattice: Option<&'a crate::quattro_hi::lattice::Lattice>,
+    pub(crate) calibrated: bool,
+    /// layer values of grey per value of the top layer
+    pub(crate) neutral: [f32; 3],
+}
+
+impl Source<'_> {
+    /// The clipped values of the stored grid, before [`Self::repair`]. `None`: nothing clipped (or switched off).
+    pub(crate) fn marks(&self, r: &RawGrid) -> Option<Marks> {
+        let mut marks = Marks::of(r, self.clip).filter(|_| self.on)?;
+        if let Some(l) = self.lattice {
+            marks.follow(r, l, self.clip);
+        }
+        Some(marks)
+    }
+
+    /// Repairs the defects of `r` against the prepared layers (`grid`, `top`), then calibrates the highlight pixels
+    /// (the outlier repair of the chain would take them for outliers).
+    pub(crate) fn repair(&self, r: &mut RawGrid, grid: &[Px], top: &[f32]) {
+        crate::quattro_grid::repair(r, grid, top);
+        if let Some(l) = self.lattice.filter(|_| self.calibrated && r.tw == 2 * r.gw && r.th == 2 * r.gh) {
+            crate::quattro_hi::lattice::calibrate_cells(&mut r.grid, &mut r.top, r.gw, r.gh, l);
+        }
+    }
+
+    pub(crate) fn rescue(&self, r: &RawGrid, marks: Marks) -> Option<std::sync::Arc<Rescue>> {
+        Rescue::new(r, marks, self.clip, self.unit, self.neutral).map(std::sync::Arc::new)
+    }
+}
+
 /// The reconstructed layers of a photo.
 pub struct Rescue {
     gw: usize,
@@ -454,13 +519,13 @@ impl Rescue {
             s.fill(&mut layers, &mut marks.cells, gw, gh, clip, even.map(|e| e * FULL));
         }
         clock.lap("clipped highlights: layers");
-        let (mut cells, sure) = estimate(&layers, gw, gh, &marks.cells, least.map(|v| v * FULL));
+        let (mut cells, sure) = estimate(&layers, gw, gh, &marks.cells, Least::Even(least.map(|v| v * FULL)), Doubt::Neutral);
         clock.lap("clipped highlights: estimate");
         cells.par_iter_mut().zip(&seen).zip(&sure).filter(|((_, m), s)| **m != 0 && !**s).for_each(|((p, m), _)| p[1] *= between(p, *m));
         let inside = wide(&cells, gw, gh, least.map(|v| v * FULL));
         cells = without_specks(&cells, gw, gh, 0.6 * BRIGHT.0 * FULL * least.into_iter().fold(f32::MAX, f32::min));
         clock.lap("clipped highlights: specks");
-        cells = softened(&cells, &seen, gw, gh, least.map(|v| v * FULL));
+        cells = softened(&cells, &seen, gw, gh, Least::Even(least.map(|v| v * FULL)));
         clock.lap("clipped highlights: softened");
         domed(&mut cells, &seen, gw, gh, least.map(|v| v * FULL));
         clock.lap("clipped highlights: domed");
@@ -576,8 +641,10 @@ impl Rescue {
         // a tile looks at the development around it: each group of rows is written once the next one is finished
         let rows = h.div_ceil(TILE.1);
         let mut waiting = None;
-        for first in (0..rows).step_by(GROUP) {
-            let last = (first + GROUP).min(rows);
+        // (groups only bound the memory; a preview is one)
+        let group = if w * h <= PREVIEW { rows } else { GROUP };
+        for first in (0..rows).step_by(group.max(1)) {
+            let last = (first + group).min(rows);
             let shown: &[f32] = rgb;
             let tiles: Vec<_> = (first * columns..last * columns).into_par_iter().map(|i| self.tile(shown, w, h, bin, (i % columns * TILE.0, i / columns * TILE.1), bright, grey, &shift)).collect();
             if let Some((tiles, first)) = waiting.replace((tiles, first)) {
@@ -597,8 +664,11 @@ impl Rescue {
         let end = ((at.0 + TILE.0).min(iw), (at.1 + TILE.1).min(ih));
         let (w, h) = ((end.0 + MARGIN).min(iw) - x0, (end.1 + MARGIN).min(ih) - y0);
         // developed here: colour and share; shares below 1 are filled up with the development
-        let mut some = false;
+        // (a preview has few tiles: the pixels of each are shared out too, or the last one keeps everything waiting)
+        let some = std::sync::atomic::AtomicBool::new(false);
         let mut own: Vec<[f32; 4]> = (0..w * h)
+            .into_par_iter()
+            .with_min_len(SHARED_OUT)
             .map(|i| {
                 let (px, py) = (x0 + i % w, y0 + i / w);
                 let (mut sum, mut share) = ([0f32; 3], 0f32);
@@ -610,11 +680,13 @@ impl Rescue {
                         }
                     }
                 }
-                some |= share > 0.0 && (at.0..end.0).contains(&px) && (at.1..end.1).contains(&py);
+                if share > 0.0 && (at.0..end.0).contains(&px) && (at.1..end.1).contains(&py) {
+                    some.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
                 [sum[0], sum[1], sum[2], share].map(|v| v / (bin * bin) as f32)
             })
             .collect();
-        if !some {
+        if !some.into_inner() {
             return None;
         }
         let rgb: Vec<f32> = (y0..y0 + h).flat_map(|y| &rgb[3 * (y * iw + x0)..3 * (y * iw + x0 + w)]).copied().collect();
@@ -672,6 +744,8 @@ impl Rescue {
             [0, 2].map(|c| (p[c].max(least) / p[1].max(least)).ln().clamp(-HUE, HUE))
         };
         let shown: Vec<[f32; 2]> = (0..cw * ch)
+            .into_par_iter()
+            .with_min_len(SHARED_OUT)
             .map(|i| {
                 let mut sum = [0f32; 3];
                 for y in (i / cw * n..(i / cw + 1) * n).filter(|y| *y < h) {
@@ -683,9 +757,10 @@ impl Rescue {
                 if marks[i] > 0.0 && !self.sure[cell(i)] || sum[0].max(sum[1]).max(sum[2]) < from { [f32::NAN; 2] } else { hue(sum) }
             })
             .collect();
-        let mut found = [Vec::new(), Vec::new()];
         let limits: Vec<[f32; 4]> = (0..cw * ch)
-            .map(|i| {
+            .into_par_iter()
+            .with_min_len(SHARED_OUT)
+            .map_init(|| [Vec::new(), Vec::new()], |found, i| {
                 const FREE: [f32; 4] = [-HUE, HUE, -HUE, HUE];
                 if near[i] == 0.0 {
                     return FREE;
@@ -715,7 +790,7 @@ impl Rescue {
                 o
             })
             .collect();
-        own.iter_mut().enumerate().for_each(|(i, p)| {
+        own.par_iter_mut().with_min_len(SHARED_OUT).enumerate().for_each(|(i, p)| {
             let (x, y) = (i % w, i / w);
             if p[3] <= 0.0 || near[y / n * cw + x / n] == 0.0 {
                 return;
@@ -770,6 +845,15 @@ impl Rescue {
     }
 }
 
+impl Rescue {
+    /// Trust in the colour for [`crate::highlight_return`]: 1 where nothing was clipped or the colour is sure, 0 where it is
+    /// a guess. For an image of `bin × bin` pixels each.
+    pub(crate) fn trust(&self, w: usize, h: usize, bin: usize) -> Vec<f32> {
+        let cell = |i: usize| (i / w * bin / 2).min(self.gh - 1) * self.gw + (i % w * bin / 2).min(self.gw - 1);
+        (0..w * h).into_par_iter().map(|i| if self.clipped[cell(i)] && !self.sure[cell(i)] { 0.0 } else { 1.0 }).collect()
+    }
+}
+
 /// `value(i)` of an image `w × h`, or the mean of its four neighbours at distance `d` where these agree and it lies
 /// clearly below them (less sensitive pixels, whose defect repair leaves small steps).
 fn even_out(i: usize, w: usize, h: usize, d: usize, value: impl Fn(usize) -> f32) -> f32 {
@@ -796,11 +880,16 @@ fn distinct(strength: f32, half: f32) -> f32 {
     q / (1.0 + q)
 }
 
+/// 1 up to a step of `limit.0`, falling to 0 over a further `limit.1`.
+fn gentle(step: f32, limit: (f32, f32)) -> f32 {
+    1.0 - ((step - limit.0) / limit.1).clamp(0.0, 1.0)
+}
+
 /// Factor for the middle layer of a cell with clipped layers `mark`. Warm and cool light have it between the two others;
 /// below that it makes pink, above that green, which hardly any bright light is but which small errors of the estimate
 /// give. Pale colours go to the middle, strong ones (a red petal) only to the nearer of the others; measured values
 /// move only when little is missing.
-fn between(p: &Px, mark: u8) -> f32 {
+pub(crate) fn between(p: &Px, mark: u8) -> f32 {
     let [b, m, t] = p.map(|v| v.max(1.0).ln());
     let apart = (b - t).abs();
     let strong = ((apart - STRONG.0) / (STRONG.1 - STRONG.0)).clamp(0.0, 1.0);
@@ -825,7 +914,7 @@ fn wide(cells: &[Px], w: usize, h: usize, least: [f32; 3]) -> Vec<bool> {
 /// The cells brighter than `from` with a colour that neighbours of similar brightness have too: tiny glints give the
 /// estimate little to go by, some pixels of the sensors measure less than others, and a single cell of another colour
 /// shows as a green or purple dot.
-fn without_specks(cells: &[Px], w: usize, h: usize, from: f32) -> Vec<Px> {
+pub(crate) fn without_specks(cells: &[Px], w: usize, h: usize, from: f32) -> Vec<Px> {
     let most = |p: &Px| p[0].max(p[1]).max(p[2]).max(1.0);
     (0..w * h)
         .into_par_iter()
@@ -864,9 +953,12 @@ fn without_specks(cells: &[Px], w: usize, h: usize, from: f32) -> Vec<Px> {
 /// The cells with a soft change of colour at the borders of entirely clipped areas: their colour is known on one side
 /// only, and a step there would draw a line around every light. Brightness stays. Only
 /// neighbours whose lowest layer comes near its clip level count: the glow of the light, not another surface beside it.
-fn softened(cells: &[Px], marks: &[u8], w: usize, h: usize, least: [f32; 3]) -> Vec<Px> {
+pub(crate) fn softened(cells: &[Px], marks: &[u8], w: usize, h: usize, least: Least<'_>) -> Vec<Px> {
     let full = |i: usize| marks[i] == BOTTOM | MIDDLE | TOP;
-    let share = |p: &Px| (0..3).map(|c| p[c] / least[c]).fold(f32::MAX, f32::min);
+    let share = |i: usize| {
+        let l = least.at(i);
+        (0..3).map(|c| cells[i][c] / l[c]).fold(f32::MAX, f32::min)
+    };
     let edge: Vec<bool> = (0..w * h)
         .into_par_iter()
         .map(|i| full(i) && (i % w > 0 && !full(i - 1) || i % w + 1 < w && !full(i + 1) || i >= w && !full(i - w) || i + w < w * h && !full(i + w)))
@@ -875,7 +967,7 @@ fn softened(cells: &[Px], marks: &[u8], w: usize, h: usize, least: [f32; 3]) -> 
         .into_par_iter()
         .map(|i| {
             let (x, y) = (i % w, i / w);
-            let own = share(&cells[i]);
+            let own = share(i);
             if own < SOFT_FROM {
                 return cells[i];
             }
@@ -884,7 +976,7 @@ fn softened(cells: &[Px], marks: &[u8], w: usize, h: usize, least: [f32; 3]) -> 
             let amount = (1.0 - near / (SOFT + 1) as f32).clamp(0.0, 1.0);
             let (mut sum, mut total) = ([0f32; 3], 0f32);
             for (j, d) in block(SOFT) {
-                let k = ((share(&cells[j]) - SOFT_FROM) / (1.0 - SOFT_FROM)).clamp(0.0, 1.0) * (-d / (SOFT * SOFT) as f32 * 1.5).exp();
+                let k = ((share(j) - SOFT_FROM) / (1.0 - SOFT_FROM)).clamp(0.0, 1.0) * (-d / (SOFT * SOFT) as f32 * 1.5).exp();
                 if k <= 0.0 {
                     continue;
                 }
@@ -1023,15 +1115,50 @@ fn around(x: usize, y: usize, gw: usize, gh: usize) -> ([(usize, f32); 4], usize
     ([(y0 * gw + x0, (1.0 - ty) * (1.0 - tx)), (y0 * gw + x1, (1.0 - ty) * tx), (y1 * gw + x0, ty * (1.0 - tx)), (y1 * gw + x1, ty * tx)], y / 2 * gw + x / 2)
 }
 
-/// Estimates the cells marked in `marks`; `least`: last measured value of each layer. The others stay as they are.
-fn estimate(layers: &[Px], w: usize, h: usize, marks: &[u8], least: [f32; 3]) -> (Vec<Px>, Vec<bool>) {
+/// Last measured value of each layer: the same for every cell, or one per cell (where a gain that varies over the image
+/// has moved the clip levels).
+#[derive(Clone, Copy)]
+pub(crate) enum Least<'a> {
+    Even([f32; 3]),
+    Each(&'a [[f32; 3]]),
+}
+
+impl Least<'_> {
+    #[inline]
+    pub(crate) fn at(&self, i: usize) -> [f32; 3] {
+        match self {
+            Least::Even(l) => *l,
+            Least::Each(l) => l[i],
+        }
+    }
+}
+
+/// What a cell with one or two clipped layers becomes where the evidence is too weak for a colour.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Doubt {
+    /// neutral at the level of its highest layer
+    Neutral,
+    /// the least colourful one that agrees with what it measures: the clipped layers at the level of the highest
+    /// measured one, or at the end of their range where that lies above; stronger where the hue around it fits
+    Measured,
+}
+
+/// Estimates the cells marked in `marks`; `least`: last measured value of each layer. The others stay as they are. Second
+/// result: the clipped cells with a trustworthy colour.
+pub(crate) fn estimate(layers: &[Px], w: usize, h: usize, marks: &[u8], least: Least<'_>, doubt: Doubt) -> (Vec<Px>, Vec<bool>) {
     if w < 8 || h < 8 {
         return (layers.to_vec(), vec![false; w * h]);
     }
     let ln = crate::highlight_spread::ln;
-    let least = least.map(ln);
+    // logarithms, and one level of the middle layer that brightness is told relative to
+    let each: Vec<[f32; 3]> = if let Least::Each(l) = least { l.par_iter().map(|l| l.map(ln)).collect() } else { Vec::new() };
+    let least = match least {
+        Least::Even(l) => Least::Even(l.map(ln)),
+        Least::Each(_) => Least::Each(&each),
+    };
+    let middle = least.at(h / 2 * w + w / 2)[1];
     let grid = |layers: &[Px]| {
-        let frame = Frame { data: layers.as_flattened(), stride: 3 * w, offset: 0, width: w, height: h };
+        let frame = Frame { data: layers.as_flattened(), stride: 3 * w, offset: 0, width: w, height: h, scale: 1 };
         let (gw, gh) = (w.div_ceil(CELL), h.div_ceil(CELL));
         let full: Vec<bool> = (0..gw * gh)
             .into_par_iter()
@@ -1051,7 +1178,7 @@ fn estimate(layers: &[Px], w: usize, h: usize, marks: &[u8], least: [f32; 3]) ->
     };
     let mut clock = crate::quattro_hi::Clock::start();
     let logs = layers.par_iter().map(|p| p.map(ln)).collect();
-    let mut state = State { w, h, marks, least, logs, layers: layers.to_vec(), seen: None, sure: vec![0.0; w * h], share: marks.par_iter().map(|m| f32::from(u8::from(*m == 0))).collect() };
+    let mut state = State { w, h, marks, least, middle, doubt, logs, measured: layers, layers: layers.to_vec(), seen: false, sure: vec![0.0; w * h], share: marks.par_iter().map(|m| f32::from(u8::from(*m == 0))).collect() };
     let mut cells = grid(&state.layers);
     let mut field = spread(state.collect(&cells, |s, x, y| s.bright(x, y)), &cells);
     state.step(1, &cells, &field);
@@ -1065,8 +1192,16 @@ fn estimate(layers: &[Px], w: usize, h: usize, marks: &[u8], least: [f32; 3]) ->
     state.follow_doubt();
     clock.lap("estimate: two layers clipped");
     // a border counts by what the layers measure there: an estimated layer is as good as clipped
-    state.seen = Some(least);
-    let known: Vec<Px> = state.layers.par_iter().map(|p| std::array::from_fn(|c| p[c].min(least[c].exp()))).collect();
+    state.seen = true;
+    let known: Vec<Px> = state
+        .layers
+        .par_iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let l = least.at(i);
+            std::array::from_fn(|c| p[c].min(l[c].exp()))
+        })
+        .collect();
     cells = grid(&known);
     drop(known);
     field = spread(state.collect(&cells, |s, x, y| s.rising(x, y)), &cells);
@@ -1084,23 +1219,28 @@ struct State<'a> {
     h: usize,
     marks: &'a [u8],
     /// last measured value of each layer (logarithm)
-    least: [f32; 3],
+    least: Least<'a>,
+    /// level the brightness of the evidence is kept relative to (logarithm)
+    middle: f32,
+    doubt: Doubt,
+    /// the cells as measured: only they show a steep border, since an estimate beside it may have closed the step
+    measured: &'a [Px],
     layers: Vec<Px>,
     /// their logarithms, which every step reads many times
     logs: Vec<[f32; 3]>,
-    /// limit of the values compared with a grid of cells
-    seen: Option<[f32; 3]>,
+    /// the values compared with a grid of cells end at `least`
+    seen: bool,
     /// share of a cell as evidence: 1 measured, less estimated, 0 not yet known
     share: Vec<f32>,
     /// confidence of the estimated colour of a cell with one or two clipped layers
     sure: Vec<f32>,
 }
 
-/// The estimate of a cell: layers (logarithm), the level it has as neutral white, share of the colour, share as
+/// The estimate of a cell: layers (logarithm), the layers it has without evidence, share of the colour, share as
 /// evidence for the next step.
 struct Estimate {
     colour: [f32; 3],
-    high: f32,
+    high: [f32; 3],
     sure: f32,
     share: f32,
 }
@@ -1110,6 +1250,10 @@ impl State<'_> {
         self.logs[y * self.w + x]
     }
 
+    fn measured(&self, x: usize, y: usize) -> [f32; 3] {
+        self.measured[y * self.w + x].map(crate::highlight_spread::ln)
+    }
+
     fn flat(steps: f32) -> f32 {
         1.0 / (1.0 + (steps / FLAT).powi(4))
     }
@@ -1117,7 +1261,8 @@ impl State<'_> {
     /// Steps 1 and 2: weight of a cell by its brightness, on flat places.
     fn bright(&self, x: usize, y: usize) -> f32 {
         let q = self.logs(x, y);
-        let floor = (self.least[0] + self.least[1] + self.least[2]) / 3.0 + DARK.ln();
+        let least = self.least.at(y * self.w + x);
+        let floor = (least[0] + least[1] + least[2]) / 3.0 + DARK.ln();
         if q.iter().any(|v| *v < floor) {
             return 0.0;
         }
@@ -1126,8 +1271,42 @@ impl State<'_> {
             (0..3).map(|c| (v[c] - q[c]).abs()).fold(0.0, f32::max)
         };
         let steps = step(x - 2, y) + step(x + 2, y) + step(x, y - 2) + step(x, y + 2);
-        let below = (0..3).map(|c| q[c] - self.least[c]).fold(f32::MIN, f32::max).min(0.0);
+        let below = (0..3).map(|c| q[c] - least[c]).fold(f32::MIN, f32::max).min(0.0);
         self.share[y * self.w + x] * (BRIGHT_POWER * below).exp() * Self::flat(steps)
+    }
+
+    /// Share of the cells around (x, y) with the same layers clipped: small on a border, large within a coloured area.
+    fn alike(&self, x: usize, y: usize) -> f32 {
+        let m = self.marks[y * self.w + x];
+        let (x0, x1, y0, y1) = (x.saturating_sub(2), (x + 3).min(self.w), y.saturating_sub(2), (y + 3).min(self.h));
+        let n: usize = (y0..y1).map(|y| self.marks[y * self.w + x0..y * self.w + x1].iter().filter(|v| **v == m).count()).sum();
+        n as f32 / ((x1 - x0) * (y1 - y0)) as f32
+    }
+
+    /// How far the cells beside (x, y), where only layer `c0` still measures, do not contradict the colour `o` expected
+    /// for it: beside a bright blue light they measure blue as well, beside white letters on blue the pale mixture.
+    fn same_beside(&self, x: usize, y: usize, c0: usize, o: &[f32; 3]) -> f32 {
+        let mut same = 1f32;
+        for yy in y.saturating_sub(2)..(y + 3).min(self.h) {
+            for xx in x.saturating_sub(2)..(x + 3).min(self.w) {
+                let i = yy * self.w + xx;
+                let (mark, least) = (self.marks[i], self.least.at(i));
+                if mark >> c0 & 1 == 1 {
+                    continue;
+                }
+                let v = self.measured(xx, yy);
+                if (0..3).any(|c| v[c] < least[c] - BESIDE) {
+                    continue;
+                }
+                for c in (0..3).filter(|c| *c != c0 && mark >> c & 1 == 0) {
+                    let (wanted, seen) = (o[c] - o[c0], v[c] - v[c0]);
+                    if wanted > CONFIRMS {
+                        same = same.min(gentle(1.0 - seen / wanted, LOST));
+                    }
+                }
+            }
+        }
+        same
     }
 
     /// Step 3: only cells whose *lowest* layer is near its clip level and gets there gradually tell the colour of an
@@ -1138,8 +1317,8 @@ impl State<'_> {
             return 0.0;
         }
         let under = |x: usize, y: usize| {
-            let v = self.logs(x, y);
-            [0, 1, 2].map(|c| (v[c] - self.least[c]).min(0.0))
+            let (v, least) = (self.measured(x, y), self.least.at(y * self.w + x));
+            [0, 1, 2].map(|c| (v[c] - least[c]).min(0.0))
         };
         let q = under(x, y);
         let lowest = q[0].min(q[1]).min(q[2]);
@@ -1151,8 +1330,9 @@ impl State<'_> {
             (0..3).map(|c| (v[c] - q[c]).abs()).fold(0.0, f32::max)
         };
         let steps = step(x - 2, y) + step(x + 2, y) + step(x, y - 2) + step(x, y + 2);
-        // an estimated cell counts by its confidence alone
-        let sure = if self.marks[i] == 0 { 1.0 } else { (self.share[i] / ESTIMATED).min(1.0) };
+        // an estimated cell counts by its confidence, and not at all at a steep border: a single such cell would colour
+        // and brighten the whole area
+        let sure = if self.marks[i] == 0 { 1.0 } else { (self.share[i] / ESTIMATED).min(1.0) * gentle(steps, STEEP) };
         sure * (RISE_POWER * lowest).exp() * Self::flat(steps)
     }
 
@@ -1165,11 +1345,12 @@ impl State<'_> {
                         continue;
                     }
                     let q = self.logs(x, y);
-                    let k = weight(self, x, y) * passes(self.seen.map_or(q, |s| [0, 1, 2].map(|c| q[c].min(s[c]))), cells.mean[cy * cells.width + x / CELL]) / (CELL * CELL) as f32;
+                    let least = self.least.at(y * self.w + x);
+                    let k = weight(self, x, y) * passes(if self.seen { [0, 1, 2].map(|c| q[c].min(least[c])) } else { q }, cells.mean[cy * cells.width + x / CELL]) / (CELL * CELL) as f32;
                     if k <= 0.0 {
                         continue;
                     }
-                    let (a, b, l) = (q[1] - q[0], q[2] - q[1], (q[0] + q[1] + q[2]) / 3.0 - self.least[1]);
+                    let (a, b, l) = (q[1] - q[0], q[2] - q[1], (q[0] + q[1] + q[2]) / 3.0 - self.middle);
                     row[x / CELL].iter_mut().zip([k, k * a, k * b, k * l, k * a * a, k * b * b]).for_each(|(o, v)| *o += v);
                 }
             }
@@ -1191,7 +1372,7 @@ impl State<'_> {
         let [sure, some] = [sure, some].map(|v| crate::quattro::box_blur(&crate::quattro::box_blur(&v, s.w, s.h, SOFT), s.w, s.h, SOFT));
         for (i, e) in done {
             let k = sure[i] / some[i].max(1e-6);
-            self.layers[i] = e.colour.map(|v| (e.high + k * (v - e.high)).exp());
+            self.layers[i] = std::array::from_fn(|c| (e.high[c] + k * (e.colour[c] - e.high[c])).exp());
             self.logs[i] = self.layers[i].map(crate::highlight_spread::ln);
             self.share[i] = e.share;
             self.sure[i] = if count < 3 { k } else { 0.0 };
@@ -1222,6 +1403,7 @@ impl State<'_> {
                 return;
             }
             // neutral at the brightest known level, as where nothing is known
+            let least = least.at(i);
             let high = (0..3).map(|c| if marks[i] >> c & 1 == 1 { least[c] } else { q[c] }).fold(f32::MIN, f32::max);
             *p = q.map(|v| (high + k * (v - high)).exp());
             *q = p.map(crate::highlight_spread::ln);
@@ -1232,17 +1414,21 @@ impl State<'_> {
 
     fn cell(&self, i: usize, count: u32, cells: &Cells, field: &Sums<6>) -> Estimate {
         let (x, y) = (i % self.w, i / self.w);
-        let (m, q, least) = (self.marks[i], self.logs(x, y), self.least);
+        let (m, q, least) = (self.marks[i], self.logs(x, y), self.least.at(i));
         let clipped = |c: usize| m >> c & 1 == 1;
         let s = blend(field, &cells.around(x, y, q));
         let t = s[0].max(1e-30);
-        let (a, b, light) = (s[1] / t, s[2] / t, s[3] / t + least[1]);
+        let (a, b, light) = (s[1] / t, s[2] / t, s[3] / t + self.middle);
         let scatter = (s[4] / t - a * a).max(0.0) + (s[5] / t - b * b).max(0.0);
         let v = self.calm(x, y);
         // brightest known level
         let high = (0..3).map(|c| if clipped(c) { least[c] } else { v[c] }).fold(f32::MIN, f32::max);
         let far = within(high - light - 0.1, REACH);
-        let agree = 1.0 / (1.0 + (scatter / if count == 2 { SCATTER_TWO } else { SCATTER }).powi(2));
+        let agree = 1.0 / (1.0 + (scatter / match (count, self.doubt) {
+            (2, Doubt::Neutral) => SCATTER_TWO,
+            (2, Doubt::Measured) => SCATTER_MEASURED,
+            _ => SCATTER,
+        }).powi(2));
         // logarithms relative to the bottom layer, the level of the bottom layer, confidence, share as evidence
         let (r, base, sure, share) = match count {
             1 => {
@@ -1270,9 +1456,24 @@ impl State<'_> {
                 // little or mixed evidence is enough for a strong colour that the layer still measuring confirms
                 let gap = (0..3).filter(|c| clipped(*c)).map(|c| o[c] - o[c0]).fold(0.0, f32::max);
                 let confirmed = distinct(gap, CONFIRMS) * within(needed - 1.0, TOO_STRONG);
+                // white that just clips measures no difference: beside a strong colour it must not take that one
+                let confirmed = if self.doubt == Doubt::Measured {
+                    let apart = (0..3).filter(|c| clipped(*c)).map(|c| least[c] - q[c0]).fold(0.0, f32::max);
+                    confirmed * (apart / APART).min(1.0)
+                } else {
+                    confirmed
+                };
+                let last = |v: usize, n: usize| (v + 2).min(n - 1);
+                let beside = [(x.saturating_sub(2), y), (last(x, self.w), y), (x, y.saturating_sub(2)), (x, last(y, self.h))];
+                let fall = beside.iter().map(|(x, y)| q[c0] - self.measured(*x, *y)[c0]).fold(0.0, f32::max);
+                // only near its clip level and on a narrow border could the cell be white as well
+                let white = gentle(least[c0] - q[c0], NEAR_WHITE);
+                let white = if white > 0.0 { white * gentle(self.alike(x, y), NARROW) } else { white };
+                let confirmed = confirmed * (1.0 - white * (1.0 - gentle(fall, FALL)));
                 let trust = enough(s[0], HALF_TWO);
                 let either = |k: f32| k + (1.0 - k) * confirmed;
                 let sure = sure(either(trust) * either(agree) * within(needed - STRONGER, TOO_STRONG));
+                let sure = if white > 0.0 { sure * (1.0 - white * (1.0 - self.same_beside(x, y, c0, &o))) } else { sure };
                 let r = o.map(|v| v * needed.min(STRONGER));
                 (r, q[c0] - r[c0], sure, ESTIMATED * sure)
             }
@@ -1282,8 +1483,37 @@ impl State<'_> {
                 let most = o[0].max(o[1]).max(o[2]);
                 let around = light + most - (o[0] + o[1] + o[2]) / 3.0;
                 let level = high + s[0] / (s[0] + HALF_LEVEL) * (around - high).clamp(0.0, HIGHEST);
-                let k = s[0] / (s[0] + HALF_ALL) * agree;
-                return Estimate { colour: std::array::from_fn(|c| least[c].max(level + k * (o[c] - most))), high, sure: 1.0, share: 0.0 };
+                let half = if self.doubt == Doubt::Measured { HALF_ALL_MEASURED } else { HALF_ALL };
+                let k = s[0] / (s[0] + half) * agree;
+                return Estimate { colour: std::array::from_fn(|c| least[c].max(level + k * (o[c] - most))), high: [high; 3], sure: 1.0, share: 0.0 };
+            }
+        };
+        let high = match self.doubt {
+            Doubt::Neutral => [high; 3],
+            Doubt::Measured => {
+                let measured = (0..3).filter(|c| !clipped(*c)).map(|c| v[c]).fold(f32::MIN, f32::max);
+                let bound = q.map(|v| v.max(measured));
+                let c0 = (0..3).find(|c| !clipped(*c)).unwrap_or(0);
+                // the hue around it, only as strong as the clipped layers demand
+                let (mut strength, mut fits) = (0f32, if count == 2 { 1f32 } else { 0.0 });
+                let o = [0.0, a, a + b];
+                for c in (0..3).filter(|c| clipped(*c)) {
+                    let (needed, there) = (q[c].max(least[c]) - q[c0], o[c] - o[c0]);
+                    if needed > 0.0 && there > 0.02 {
+                        strength = strength.max(needed / there);
+                    } else if needed > 0.0 {
+                        fits = 0.0;
+                    }
+                }
+                fits *= enough(s[0], HALF_TWO) * within((strength - 1.0).max(0.0), STRONGER - 1.0);
+                let strength = strength.min(STRONGER);
+                std::array::from_fn(|c| {
+                    if !clipped(c) {
+                        return q[c];
+                    }
+                    let bound = bound[c].max(least[c]);
+                    bound + fits * (q[c0] + strength * (o[c] - o[c0]) - bound).max(0.0)
+                })
             }
         };
         Estimate { colour: std::array::from_fn(|c| if clipped(c) { least[c].max(base + r[c]) } else { q[c] }), high, sure, share }
@@ -1293,8 +1523,8 @@ impl State<'_> {
     /// number of clipped layers changes, no patches where the confidence does. Similar are cells that measure nearly
     /// the same, a clipped layer counting as its clip level. The brightest layer of a cell keeps its value.
     fn settled(&self) -> Vec<Px> {
-        let (w, h, least) = (self.w, self.h, self.least);
-        let seen = |q: &[f32; 3]| [0, 1, 2].map(|c| q[c].min(least[c]));
+        let (w, h) = (self.w, self.h);
+        let seen = |q: &[f32; 3], least: [f32; 3]| [0, 1, 2].map(|c| q[c].min(least[c]));
         (0..w * h)
             .into_par_iter()
             .map(|i| {
@@ -1302,15 +1532,15 @@ impl State<'_> {
                     return self.layers[i];
                 }
                 let (x, y) = (i % w, i / w);
-                let q = self.logs(x, y);
-                let own = seen(&q);
+                let (q, least) = (self.logs(x, y), self.least.at(i));
+                let own = seen(&q, least);
                 // an entirely clipped cell measures nothing itself: it takes the colour of a border that rises gradually
                 let similar = (if self.marks[i] == 7 { SIMILAR_FULL } else { SIMILAR }).powi(2);
                 let (mut sum, mut total) = ([0f32; 3], 0f32);
                 for yy in (y.saturating_sub(SETTLE)..(y + SETTLE + 1).min(h)).step_by(2) {
                     for xx in (x.saturating_sub(SETTLE)..(x + SETTLE + 1).min(w)).step_by(2) {
                         let p = self.logs(xx, yy);
-                        let v = seen(&p);
+                        let v = seen(&p, self.least.at(yy * w + xx));
                         let d = (0..3).map(|c| (v[c] - own[c]).powi(2)).sum::<f32>() / similar;
                         if d > 1.0 {
                             continue;
@@ -1582,5 +1812,22 @@ mod tests {
         let r = rescue(&photo(f, [FULL; 3]), [FULL; 3]).unwrap();
         let v = at(&r, 62, 40);
         assert!((v[0] / v[1]).ln() > 0.2 && (v[1] / v[2]).ln() > 0.2, "{v:?}");
+    }
+
+    #[test]
+    fn white_letters_on_blue_do_not_glow() {
+        // the stroke is clipped in all layers. In a few cells of its border the bottom layer just still measures, which
+        // looks like a very bright blue; the mixed cells beside them are taken for white and hide how steep the border is
+        let f = |x: usize, y: usize| match x {
+            45 if (38..=42).contains(&y) => [0.99, 1.3, 1.3],
+            40..=45 => [1.3; 3],
+            46..=49 => [0.8, 0.86, 1.3],
+            _ => [0.28, 0.6, 1.1].map(|v| v * (0.5 + 0.004 * x as f32)),
+        };
+        let r = rescue(&photo(f, [FULL; 3]), [FULL; 3]).unwrap();
+        for y in 30..=50 {
+            let v = at(&r, 43, y);
+            assert!(v.iter().all(|q| *q < 1.05), "{y}: {v:?}");
+        }
     }
 }

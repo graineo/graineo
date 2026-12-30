@@ -200,6 +200,7 @@ pub(super) fn viewed_rows(dir: &Path, names: &[String], ids: &HashMap<PathBuf, i
             sidecar_jpeg: None,
             jpeg_for: None,
             place: None,
+            geo: None,
         };
         let file = ids.get(&path).copied().unwrap_or_else(view_id);
         rows.push(Row { image: file, file, ..basis.clone() });

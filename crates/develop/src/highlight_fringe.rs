@@ -41,7 +41,8 @@ pub(crate) type Relation = [f32; 2];
 /// they are changed in place, and the measured pixels that change are appended. `level`: last measured values of the
 /// layers. `light(x, y, logs)`: the light at a pixel according to the evidence around it.
 pub(crate) fn settle(frame: &Frame<'_>, marks: &[u8], level: [f32; 3], estimated: &mut Vec<(u32, [f32; 3])>, light: impl Fn(usize, usize, [f32; 3]) -> Relation + Sync) {
-    if frame.width <= 2 * DARK_REACH || frame.height <= 2 * DARK_REACH {
+    let dark_reach = frame.scaled(DARK_REACH);
+    if frame.width <= 2 * dark_reach || frame.height <= 2 * dark_reach {
         return;
     }
     let changed = Rims::new(frame, marks, level, estimated).settled(light);
@@ -60,6 +61,11 @@ struct Rims<'a> {
     marks: &'a [u8],
     level: [f32; 3],
     estimated: &'a [(u32, [f32; 3])],
+    /// edge length of a cell, reach of the rims, of the step and of the dark side in pixels of the frame
+    cell: usize,
+    rim: usize,
+    step_reach: usize,
+    dark_reach: usize,
     /// width of the grid of cells
     cells: usize,
     /// per cell: share of clipped pixels in its surround
@@ -73,7 +79,8 @@ struct Rims<'a> {
 impl<'a> Rims<'a> {
     fn new(frame: &'a Frame<'a>, marks: &'a [u8], level: [f32; 3], estimated: &'a [(u32, [f32; 3])]) -> Self {
         let (w, h) = (frame.width, frame.height);
-        let (gw, gh) = (w.div_ceil(CELL), h.div_ceil(CELL));
+        let (cell, rim) = (frame.scaled(CELL), frame.scaled(RIM));
+        let (gw, gh) = (w.div_ceil(cell), h.div_ceil(cell));
         let mut count = vec![[0f32; 2]; gw * gh];
         count.iter_mut().for_each(|c| c[1] = 1.0);
         let mut near = vec![0u8; w * h];
@@ -82,9 +89,15 @@ impl<'a> Rims<'a> {
             if lone(marks, w, h, x, y) {
                 continue;
             }
-            count[y / CELL * gw + x / CELL][0] += 1.0 / (CELL * CELL) as f32;
-            for yy in y.saturating_sub(RIM)..(y + RIM + 1).min(h) {
-                let left = RIM - yy.abs_diff(y);
+            count[y / cell * gw + x / cell][0] += 1.0 / (cell * cell) as f32;
+            // inside a spot: its border reaches everything around it
+            let i = y * w + x;
+            if x > 0 && x + 1 < w && y > 0 && y + 1 < h && [i - 1, i + 1, i - w, i + w].iter().all(|j| marks[*j] != 0) {
+                near[i] = 1 + rim as u8;
+                continue;
+            }
+            for yy in y.saturating_sub(rim)..(y + rim + 1).min(h) {
+                let left = rim - yy.abs_diff(y);
                 for xx in x.saturating_sub(left)..(x + left + 1).min(w) {
                     let n = &mut near[yy * w + xx];
                     *n = (*n).max((1 + left - xx.abs_diff(x)) as u8);
@@ -92,7 +105,7 @@ impl<'a> Rims<'a> {
             }
         }
         let clipped = around(&count, gw, gh, SURROUND).into_iter().map(|[n, all]| [n / all]).collect();
-        let mut rims = Self { frame, marks, level, estimated, cells: gw, clipped, near, colour: Vec::new() };
+        let mut rims = Self { frame, marks, level, estimated, cell, rim, step_reach: frame.scaled(STEP_REACH), dark_reach: frame.scaled(DARK_REACH), cells: gw, clipped, near, colour: Vec::new() };
         rims.colour = around(&rims.colours(gh), gw, gh, RIM_MEAN);
         rims
     }
@@ -108,14 +121,14 @@ impl<'a> Rims<'a> {
         let (w, h) = (self.frame.width, self.frame.height);
         let mut out = vec![[0f32; 3]; self.cells * rows];
         out.par_chunks_mut(self.cells).enumerate().for_each(|(cy, row)| {
-            for i in cy * CELL * w..((cy + 1) * CELL).min(h) * w {
+            for i in cy * self.cell * w..((cy + 1) * self.cell).min(h) * w {
                 if self.near[i] == 0 || self.marks[i] & (BOTTOM | MIDDLE) != 0 {
                     continue;
                 }
                 let v = self.layers(i);
                 let k = (v[1] / self.level[1]).clamp(0.0, 1.0).powi(2);
                 let [x, y] = relation(v.map(ln));
-                row[i % w / CELL].iter_mut().zip([k, k * x, k * y]).for_each(|(o, v)| *o += v);
+                row[i % w / self.cell].iter_mut().zip([k, k * x, k * y]).for_each(|(o, v)| *o += v);
             }
         });
         out
@@ -123,12 +136,12 @@ impl<'a> Rims<'a> {
 
     /// The rim pixels that change, with their new layers.
     fn settled(&self, light: impl Fn(usize, usize, [f32; 3]) -> Relation + Sync) -> Vec<(u32, [f32; 3])> {
-        let w = self.frame.width;
-        (DARK_REACH..self.frame.height - DARK_REACH)
+        let (w, reach) = (self.frame.width, self.dark_reach);
+        (reach..self.frame.height - reach)
             .into_par_iter()
             .flat_map_iter(|y| {
                 let light = &light;
-                (DARK_REACH..w - DARK_REACH).filter(move |x| self.near[y * w + x] != 0).filter_map(move |x| Some(((y * w + x) as u32, self.pixel(x, y, light)?)))
+                (reach..w - reach).filter(move |x| self.near[y * w + x] != 0).filter_map(move |x| Some(((y * w + x) as u32, self.pixel(x, y, light)?)))
             })
             .collect()
     }
@@ -141,15 +154,15 @@ impl<'a> Rims<'a> {
         if marks & (BOTTOM | MIDDLE) != 0 || marks != 0 && lone(self.marks, w, h, x, y) {
             return None;
         }
-        let cell = y / CELL * self.cells + x / CELL;
+        let cell = y / self.cell * self.cells + x / self.cell;
         let small = ((SURFACE - self.clipped[cell][0]) / (SURFACE - SMALL)).clamp(0.0, 1.0);
         if small == 0.0 {
             return None;
         }
         let v = self.layers(i);
-        let (dark, bright) = cross(i, w, STEP_REACH).map(|j| self.layers(j)[0].max(1.0)).fold((f32::MAX, 0f32), |(a, b), v| (a.min(v), b.max(v)));
+        let (dark, bright) = cross(i, w, self.step_reach).map(|j| self.layers(j)[0].max(1.0)).fold((f32::MAX, 0f32), |(a, b), v| (a.min(v), b.max(v)));
         let step = ((bright / dark).ln() / STEP).powi(4);
-        let mut amount = small * step / (1.0 + step) * (self.near[i] as f32 / RIM as f32).min(1.0);
+        let mut amount = small * step / (1.0 + step) * (self.near[i] as f32 / self.rim as f32).min(1.0);
         if marks == 0 {
             amount *= (((v[1] / self.level[1]).max(v[2] / self.level[2]) - DIM) / (BRIGHT - DIM)).clamp(0.0, 1.0);
         }
@@ -180,9 +193,9 @@ impl<'a> Rims<'a> {
     fn dark_side(&self, i: usize) -> Option<Relation> {
         let w = self.frame.width;
         let bottom = |j: usize| self.frame.at(j % w, j / w)[0].max(1.0);
-        let least = cross(i, w, DARK_REACH).map(bottom).fold(f32::MAX, f32::min);
+        let least = cross(i, w, self.dark_reach).map(bottom).fold(f32::MAX, f32::min);
         let mut sum = [0f32; 3];
-        for j in cross(i, w, DARK_REACH).filter(|j| self.marks[*j] == 0) {
+        for j in cross(i, w, self.dark_reach).filter(|j| self.marks[*j] == 0) {
             let k = (least / bottom(j)).powi(4);
             let [x, y] = relation(self.frame.at(j % w, j / w).map(ln));
             sum.iter_mut().zip([k, k * x, k * y]).for_each(|(o, v)| *o += v);

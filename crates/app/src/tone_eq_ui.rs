@@ -8,7 +8,7 @@
 //! brightness of the photo (the same mask and exposure offset the equalizer uses, collected while the preview is
 //! rendered, see `develop::tone_eq::collect`). Every interaction changes only the zone values (stored as before in
 //! `zones`), never the main slider. The mouse wheel is never taken: it scrolls the panel. Nothing is selected until a
-//! click or a drag selects a point (gold); dragging moves it relative to where it was grabbed (⌥ fine, catches at 0),
+//! click or a drag selects a point (gold); dragging moves it relative to where it was grabbed (⇧ fine, catches at 0),
 //! ↑/↓ step it (⇧ coarse, ⌥ fine), ←/→ select the neighbour, a double-click on the point sets it to 0 and a
 //! double-click on the value rows opens a number field. Esc, a click outside the graph, another photo or a collapsed
 //! section end the selection. Graph after the tone equalizer of darktable
@@ -41,6 +41,8 @@ use develop::tone_eq::{balance_ev, Curve, ToneEq, ZoneMap, HIST_BINS, HIST_MIN_E
 use develop::Settings;
 use eframe::egui::{self, Stroke};
 
+use crate::drag_keys::Grab;
+use crate::drawn_pass::recent;
 use crate::lr;
 
 /// Title of the section (also the key of its help card and of the copy group).
@@ -150,11 +152,15 @@ fn mini_slider(ui: &mut egui::Ui, rect: egui::Rect, label: &str, value: &mut f32
     if resp.double_clicked() {
         *value = default;
         crate::history::reset_gesture();
-    } else if resp.dragged() || resp.clicked() {
+    } else if resp.drag_started() || resp.clicked() {
         if let Some(q) = ui.input(|i| i.pointer.interact_pos()) {
             let t = ((q.x - x0) / (x1 - x0)).clamp(0.0, 1.0);
             *value = (((lo + t * (hi - lo)) / step).round() * step).clamp(lo, hi);
         }
+        let start = crate::drag_keys::Steps::new(f64::from(*value), crate::drag_keys::fine(ui));
+        ui.data_mut(|d| d.insert_temp(resp.id, start));
+    } else if resp.dragged() {
+        *value = lr::drag_steps(ui, &resp, resp.id, f64::from(*value), x1 - x0, crate::drag_keys::fine(ui), f64::from(step), f64::from(lo)..=f64::from(hi), false) as f32;
     }
     let painter = ui.painter_at(rect);
     let font = egui::FontId::proportional(lr::UI_SIZE - 1.0);
@@ -188,9 +194,9 @@ const SHOW_RANGE: f32 = 3.0;
 const KEY_STEP: f32 = 0.05;
 const BIG_STEP: f32 = 0.25;
 const FINE_STEP: f32 = 0.01;
-/// Dragging with ⌥: the point moves a fifth of the pointer movement.
+/// Dragging with ⇧: the point moves a fifth of the pointer movement.
 const FINE_FACTOR: f32 = 0.2;
-/// Dragging without ⌥ catches the value at 0 within this distance (EV).
+/// Dragging without ⇧ catches the value at 0 within this distance (EV).
 const ZERO_CATCH: f32 = 0.04;
 /// Height of the two value lines below the graph.
 const VALUE_HEIGHT: f32 = 34.0;
@@ -236,7 +242,7 @@ pub fn graph_wanted() -> bool {
 /// The panel is drawn before the photo, so the photo sees the state of this frame; a collapsed section, another tool
 /// or another view leaves the pass behind.
 fn graph_seen(ctx: &egui::Context, st: &GraphState, full: bool) -> bool {
-    ctx.cumulative_pass_nr().saturating_sub(st.graph_pass) <= 1 && if full { st.full_visible } else { st.visible }
+    recent(st.graph_pass, ctx.cumulative_pass_nr()) && if full { st.full_visible } else { st.visible }
 }
 
 /// Result of the preview render: the zone histogram and zone map of photo `index` (`None`: not available for this
@@ -357,16 +363,11 @@ fn clock() -> u64 {
 /// a pause of the user draws no frames and must not hand the arrow keys back.
 pub fn keyboard_focus(ctx: &egui::Context) -> bool {
     let f = FOCUS_PASS.load(Ordering::Relaxed);
-    f != 0 && drawn_last_pass(f, ctx.cumulative_pass_nr())
+    f != 0 && recent(f, ctx.cumulative_pass_nr())
 }
 
 /// Pass in which the graph last had the keyboard focus (0 = never or not in its last drawing).
 static FOCUS_PASS: AtomicU64 = AtomicU64::new(0);
-
-/// Was something drawn in pass `drawn` still on screen in pass `now` (the same or the previous pass)?
-fn drawn_last_pass(drawn: u64, now: u64) -> bool {
-    now.saturating_sub(drawn) <= 1
-}
 
 /// When Esc last ended the selection of a point (milliseconds since [`clock`]; 0 = never).
 static ESC_MS: AtomicU64 = AtomicU64::new(0);
@@ -385,7 +386,7 @@ fn parse_value(t: &str) -> Option<f32> {
 /// The graph: the correction that acts (main slider plus zones) over the zone histogram, the base shape of the main
 /// slider dashed. Every interaction changes only zone values; moving a point takes its neighbours along by half (⌘:
 /// only the point; between the zones the line is the curve the calculation uses).
-fn graph(ui: &mut egui::Ui, s: &mut Settings, index: usize) {
+pub(crate) fn graph(ui: &mut egui::Ui, s: &mut Settings, index: usize) {
     let width = ui.available_width();
     let (outer, _) = ui.allocate_exact_size(egui::vec2(width, GRAPH_HEIGHT + SCALE_HEIGHT), egui::Sense::hover());
     let rect = egui::Rect::from_min_size(outer.min, egui::vec2(width, GRAPH_HEIGHT));
@@ -413,7 +414,7 @@ fn graph(ui: &mut egui::Ui, s: &mut Settings, index: usize) {
     let pass = ui.ctx().cumulative_pass_nr();
     let seen = {
         let st = state();
-        st.drawn.is_some() && drawn_last_pass(st.graph_pass, pass)
+        st.drawn.is_some() && recent(st.graph_pass, pass)
     };
     {
         let mut st = state();
@@ -504,7 +505,8 @@ fn graph(ui: &mut egui::Ui, s: &mut Settings, index: usize) {
             if resp.drag_started() {
                 // relative drag: the point never jumps to the pointer, it follows the movement from here (all zones
                 // kept, so the neighbours that follow are moved from their own start values)
-                ui.data_mut(|d| d.insert_temp(drag_id, (s.tone_eq.zones, q.y)));
+                let grab = Grab::new(s.tone_eq.zones, q.y, crate::drag_keys::fine(ui));
+                ui.data_mut(|d| d.insert_temp(drag_id, grab));
             }
         }
     }
@@ -515,16 +517,19 @@ fn graph(ui: &mut egui::Ui, s: &mut Settings, index: usize) {
                 crate::history::reset_gesture();
             }
         } else if resp.dragged() {
-            let start: Option<([f32; ZONES], f32)> = ui.data(|d| d.get_temp(drag_id));
-            if let (Some((z0, y0)), Some(q)) = (start, ui.input(|inp| inp.pointer.interact_pos())) {
-                let (fine, solo) = ui.input(|i| (i.modifiers.alt, i.modifiers.command));
-                let v = drag_value(z0[z], v_of(q.y) - v_of(y0), fine);
+            let grab: Option<Grab<[f32; ZONES]>> = ui.data(|d| d.get_temp(drag_id));
+            if let (Some(mut grab), Some(q)) = (grab, ui.input(|inp| inp.pointer.interact_pos())) {
+                let (fine, solo) = (crate::drag_keys::fine(ui), ui.input(|i| i.modifiers.command));
+                let down = grab.moved(s.tone_eq.zones, q.y, fine, FINE_FACTOR);
+                ui.data_mut(|d| d.insert_temp(drag_id, grab));
+                let z0 = grab.from;
+                let v = drag_value(z0[z], v_of(down) - v_of(0.0), fine);
                 s.tone_eq.zones = with_neighbours(&z0, z, v - z0[z], !solo);
             }
         }
     }
     if resp.drag_stopped() {
-        ui.data_mut(|d| d.remove::<([f32; ZONES], f32)>(drag_id));
+        ui.data_mut(|d| d.remove::<Grab<[f32; ZONES]>>(drag_id));
     }
     // keyboard (only while the graph has the focus): ↑/↓ step the selected zone, ←/→ select the neighbour, Esc ends
     FOCUS_PASS.store(if resp.has_focus() { pass.max(1) } else { 0 }, Ordering::Relaxed);
@@ -739,11 +744,11 @@ fn with_neighbours(start: &[f32; ZONES], z: usize, delta: f32, follow: bool) -> 
     out
 }
 
-/// Zone value while dragging: start value plus the vertical movement (in EV of the graph), with ⌥ a fifth of it.
-/// Without ⌥ the value catches at 0 (within [`ZERO_CATCH`]), so the neutral point is easy to hit.
+/// Zone value while dragging: start value plus the vertical movement (in EV of the graph). Not `fine`, the value catches at
+/// 0 (within [`ZERO_CATCH`]), so the neutral point is easy to hit; a value close to it only once it moves.
 fn drag_value(start: f32, moved: f32, fine: bool) -> f32 {
-    let v = start + if fine { moved * FINE_FACTOR } else { moved };
-    if !fine && v.abs() < ZERO_CATCH {
+    let v = start + moved;
+    if !fine && moved != 0.0 && v.abs() < ZERO_CATCH {
         0.0
     } else {
         snap(v)
@@ -970,7 +975,7 @@ thread_local!(static MINI_SHOWN: std::cell::Cell<Option<(egui::Rect, u64)>> = co
 /// Where the mini equalizer was drawn in this frame or the last one (the loading spinner keeps clear of it).
 pub fn mini_rect(ctx: &egui::Context) -> Option<egui::Rect> {
     let (r, pass) = MINI_SHOWN.with(|m| m.get())?;
-    (ctx.cumulative_pass_nr().saturating_sub(pass) <= 1).then_some(r)
+    recent(pass, ctx.cumulative_pass_nr()).then_some(r)
 }
 
 /// Mini equalizer in the lower left of the photo: the nine zones as bars from the middle line (±2 EV), the zone under
@@ -1103,21 +1108,13 @@ mod tests {
         assert_eq!(s.keep(4, false, true), None);
     }
 
-    /// The pause itself is no gap: the graph counts as seen when it was drawn in the previous pass, however long ago.
-    #[test]
-    fn a_pause_without_frames_keeps_the_graph_seen() {
-        assert!(drawn_last_pass(41, 42));
-        assert!(drawn_last_pass(42, 42));
-        assert!(!drawn_last_pass(40, 42));
-    }
-
     #[test]
     fn drag_is_relative_fine_and_catches_zero() {
         assert_eq!(drag_value(0.5, 0.0, false), 0.5);
         assert!((drag_value(0.5, 0.25, false) - 0.75).abs() < 1e-6);
-        assert!((drag_value(0.5, 0.25, true) - 0.55).abs() < 1e-6);
+        assert!((drag_value(0.5, 0.05, true) - 0.55).abs() < 1e-6);
         assert_eq!(drag_value(0.2, -0.17, false), 0.0);
-        assert!((drag_value(0.2, -0.17, true) - 0.17).abs() < 1e-6);
+        assert!((drag_value(0.2, -0.17, true) - 0.03).abs() < 1e-6);
         assert_eq!(drag_value(0.0, 10.0, false), MAX_EV);
     }
 

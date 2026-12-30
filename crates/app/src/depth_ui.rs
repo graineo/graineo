@@ -755,7 +755,7 @@ fn pick_stage() -> Option<Pick> {
 
 /// Is the pipette on (and its card on screen)? Then a click on the photo sets a border instead of doing nothing.
 pub fn picking(ctx: &egui::Context) -> bool {
-    pick_stage().is_some() && ctx.cumulative_pass_nr().saturating_sub(PICK_DRAWN.load(Ordering::Relaxed)) <= 1
+    pick_stage().is_some() && crate::drawn_pass::recent(PICK_DRAWN.load(Ordering::Relaxed), ctx.cumulative_pass_nr())
 }
 
 /// Esc: ends the pipette; returns whether it was on.

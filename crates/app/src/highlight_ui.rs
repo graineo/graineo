@@ -5,11 +5,13 @@ use develop::Settings;
 use eframe::egui;
 use std::path::Path;
 
-/// At start: turns the rebuild on for Merrill and Quattro (`develop` starts with it off for its reference checks;
-/// `GRAINEO_FOVEON_HL` still wins for both). Stored values of the switches of earlier versions are not read any more.
+/// At start: turns the rebuild on for Merrill, Quattro and the older cameras it is released for (`develop` starts with it
+/// off for its reference checks;
+/// `GRAINEO_FOVEON_HL` still wins). Stored values of the switches of earlier versions are not read any more.
 pub fn turn_on() {
     develop::highlight_rebuild::set_enabled_merrill(true);
     develop::highlight_rebuild::set_enabled_quattro(true);
+    develop::highlight_rebuild::set_enabled_classic(true);
     engine::switches::publish();
 }
 

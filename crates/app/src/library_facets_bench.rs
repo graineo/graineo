@@ -43,6 +43,10 @@ pub(crate) fn synthetic(n: usize, seed: u64) -> Synthetic {
     let apertures = [1.4, 1.8, 2.0, 2.8, 4.0, 5.6, 8.0, 11.0, 16.0, 2.2, 3.5, 6.3];
     let focals = [14.0, 24.0, 28.0, 35.0, 50.0, 85.0, 135.0, 200.0, 41.0, 30.0];
     let times = [1.0 / 4000.0, 1.0 / 1000.0, 1.0 / 250.0, 1.0 / 125.0, 1.0 / 60.0, 1.0 / 30.0, 0.5, 2.0, 30.0];
+    // 2000 places in 10 countries, two thirds of the photos lie in one of them (own generator: the rest stays as it was)
+    let countries = ["Germany", "Deutschland", "France", "FRANCE", "Italy", "Spain", "Japan", "Atlantis", "USA", ""];
+    let places: Vec<std::sync::Arc<library::geo::Geo>> = (0..2000).filter_map(|i| library::geo::Geo::new([countries[i % 10], &format!("Region {}", i % 90), &format!("City {}", i % 900), ""], "", true)).map(std::sync::Arc::new).collect();
+    let mut lies = Lcg(seed + 1);
     let rows: Vec<Row> = (0..n)
         .map(|i| {
             let mut z = Row { image: i as i64 * 3 + 7, file: i as i64, folder: 1, name: format!("IMG_{i:05}.CR2"), ..Default::default() };
@@ -65,6 +69,7 @@ pub(crate) fn synthetic(n: usize, seed: u64) -> Synthetic {
             z.focal = (g.below(8) != 0).then(|| focals[g.below(focals.len() as u64) as usize] + (g.below(20) == 0) as u8 as f64 * 0.5);
             z.iso = (g.below(8) != 0).then(|| [100, 200, 400, 800, 1600, 3200, 6400, 125, 160][g.below(9) as usize]);
             z.time = (g.below(8) != 0).then(|| times[g.below(times.len() as u64) as usize]);
+            z.geo = (lies.below(3) != 0).then(|| places[lies.skewed(places.len() as u64) as usize].clone());
             z
         })
         .collect();
@@ -142,8 +147,11 @@ pub(crate) fn build_reference(rows: &[Row], keywords: &[Keyword], keywords_per_i
         i
     };
     let mut values = Vec::with_capacity(rows.len());
+    let mut place = place_tree::Collector::default();
     for z in rows {
         let mut w = [NO_VALUE; N];
+        // (the place columns are newer than this reference: `place_tree_tests.rs`)
+        w[PLACE_COL..].copy_from_slice(&place.add(z.geo.as_ref()));
         if let Some(k) = &z.camera {
             w[0] = wid(0, k.clone(), &mut names);
         }
@@ -173,6 +181,7 @@ pub(crate) fn build_reference(rows: &[Row], keywords: &[Keyword], keywords_per_i
         w[7] = wid(7, if z.stars == 0 { "ohne".into() } else { "★".repeat(z.stars as usize) }, &mut names);
         values.push(w);
     }
+    let places = place.finish(&mut names);
     lap(0, &mut t);
     let mut keyword_index: HashMap<i64, u32> = HashMap::new();
     let mut person_index: HashMap<i64, u32> = HashMap::new();
@@ -258,6 +267,7 @@ pub(crate) fn build_reference(rows: &[Row], keywords: &[Keyword], keywords_per_i
         kw_parent,
         kw_direct,
         kw_ambiguous,
+        places,
         keyword_request: None,
         aesthetic_choice: None,
         aesthetic_offered: Vec::new(),
@@ -279,6 +289,7 @@ fn assert_same_build(a: &Facets, b: &Facets) {
     assert_eq!(a.kw_parent, b.kw_parent);
     assert_eq!(a.kw_direct, b.kw_direct);
     assert_eq!(a.kw_ambiguous, b.kw_ambiguous);
+    assert_eq!(a.places, b.places);
 }
 
 /// Apply a set of selections on both and compare result rows and all counts.

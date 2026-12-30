@@ -154,7 +154,8 @@ pub fn merge(dst: &Settings, src: &Settings, g: &Groups) -> Settings {
         let was_neutral = s.shadow == 0.0 && s.highlight == 0.0;
         s.highlight = src.highlight;
         s.shadow = src.shadow;
-        if src.process >= develop::process::CURRENT && (s.shadow != 0.0 || s.highlight != 0.0) {
+        develop::highlight_return::carry(&mut s, src);
+        if src.process >= develop::process::V21 && (s.shadow != 0.0 || s.highlight != 0.0) {
             develop::process::shadows_highlights_touched(&mut s, was_neutral);
         }
         s.raw.whites = src.raw.whites;

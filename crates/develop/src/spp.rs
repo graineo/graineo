@@ -161,7 +161,7 @@ pub fn working_with(path: &Path, mode: Option<&str>, engine: SppEngine) -> Resul
     }
     let request = MerrillRequest { mode, engine, sliders: x3f_core::SppNoiseSliders::NEUTRAL, ca: None, mono_mix: None, test_overrides: None, only: None };
     let w = merrill_base(path, &request, &cancel)?;
-    Ok(crate::Linear { mono: false, haze: None, toneq: None, fog: None, width: w.width, height: w.height, data: w.data, detail: None })
+    Ok(crate::Linear { mono: false, haze: None, toneq: None, fog: None, highlights: None, width: w.width, height: w.height, data: w.data, detail: None })
 }
 
 /// What [`merrill_base`] computes (see `x3f_core::SppRequest`).
@@ -294,7 +294,7 @@ pub fn window_key(path: &Path, key: &crate::SppKey, rect: [usize; 4], cancel: &s
         }
         std::sync::Arc::new(crate::sharpness::SharpDetail { l, base: d.base, scale: d.scale })
     });
-    Ok((crate::Linear { mono: false, haze: None, toneq: None, fog: None, width: r[2], height: r[3], data, detail }, r))
+    Ok((crate::Linear { mono: false, haze: None, toneq: None, fog: None, highlights: None, width: r[2], height: r[3], data, detail }, r))
 }
 
 /// [`working_key`] with test overrides of the noise parameters (`key=value,…`, see `x3f_core::SppRequest::test_overrides`;
@@ -370,7 +370,7 @@ fn working_key_with(path: &Path, key: &crate::SppKey, test: Option<&str>, cancel
             crate::sigma_out_gpu::adopt(&data, r.buffer);
         }
     }
-    Ok(crate::Linear { mono: false, haze: None, toneq: None, fog: None, width: w.width, height: w.height, data, detail: Some(std::sync::Arc::new(detail)) })
+    Ok(crate::Linear { mono: false, haze: None, toneq: None, fog: None, highlights: None, width: w.width, height: w.height, data, detail: Some(std::sync::Arc::new(detail)) })
 }
 
 /// Quattro: in the middle position the noise reduction of the preparation is kept (first stage on the colour grid,
@@ -483,7 +483,20 @@ pub fn last_used_gpu() -> bool {
 
 /// GPU adapter for the SPP noise reduction (or the reason why none is available).
 /// Warm-up entry of the Sigma noise reduction and the Merrill preparation ([`pools::gpu_warm`]).
-pub(crate) static GPU_WARM: pools::Warm = pools::Warm { label: "Sigma noise reduction", formats: &[pools::WarmFormat::Sigma], run: || drop(gpu_adapter()) };
+pub(crate) static GPU_WARM: pools::Warm = pools::Warm { label: "Sigma noise reduction", formats: &[pools::WarmFormat::Sigma], run: || {
+    let _ = gpu_ready();
+} };
+
+/// The noise reduction's shaders, built aside like those of every path ([`pools::GpuPath`]).
+static SETUP: pools::GpuPath<()> = pools::GpuPath::new("Sigma noise reduction");
+
+/// May the noise reduction compute on the card now? `false` also while its shaders are still being compiled: that job
+/// computes on the processor.
+pub(crate) fn gpu_ready() -> bool {
+    crate::install_gpu_hooks();
+    SETUP.get(|_| gpu_adapter().map(drop).map_err(pools::NoDevice::Failed)).is_some()
+}
+
 
 pub fn gpu_adapter() -> Result<String, String> {
     // the noise reduction's device is the shared one only when the hooks are in place before its first use
@@ -538,7 +551,7 @@ mod base_end_tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     fn filled() -> crate::Linear {
-        crate::Linear { mono: false, haze: None, toneq: None, fog: None, width: 2, height: 1, data: vec![1.0; 6], detail: None }
+        crate::Linear { mono: false, haze: None, toneq: None, fog: None, highlights: None, width: 2, height: 1, data: vec![1.0; 6], detail: None }
     }
 
     /// The cancel flag is asked after the computation, and a picture without pixels is never a base.

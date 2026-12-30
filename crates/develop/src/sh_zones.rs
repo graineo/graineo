@@ -66,8 +66,8 @@ pub const SH_MAX_FALL: f32 = 0.7;
 /// Edges: the horizon stays within ±0.03 EV of 1.8.1 (no line), thin rims 1–4 px at most +0.037/−0.053 EV (1.8.1
 /// +0.026/−0.037); what moves more next to the tower (up to 0.07 EV) is its restored cylinder shading, not a rim.
 pub const SH_DETAIL_LIMIT: crate::tone_eq::DetailLimit = crate::tone_eq::DetailLimit {
-    fine: crate::tone_eq::DetailLevel { sigma: 1.0, tau: 0.5, radius: 2.0, inv_kappa2: 16.0, inner_inv_kappa2: 0.0, texture_kappa2: 0.0, self_weight: 0.0 },
-    mid: Some(crate::tone_eq::DetailLevel { sigma: 2.0, tau: 1.0, radius: 3.0, inv_kappa2: 8.0, inner_inv_kappa2: 8.0, texture_kappa2: 0.005, self_weight: 0.0 }),
+    fine: crate::tone_eq::DetailLevel { sigma: 1.0, tau: 0.5, radius: 2.0, inv_kappa2: 16.0, inner_inv_kappa2: 0.0, texture_kappa2: 0.0, self_weight: 0.0, centred: false },
+    mid: Some(crate::tone_eq::DetailLevel { sigma: 2.0, tau: 1.0, radius: 3.0, inv_kappa2: 8.0, inner_inv_kappa2: 8.0, texture_kappa2: 0.005, self_weight: 0.0, centred: false }),
     coarse: Some(SH_COARSE),
     glints: None,
 };
@@ -109,7 +109,7 @@ pub const SH_DETAIL_LIMIT_GLINTS: crate::tone_eq::DetailLimit =
 ///   no texture gate, the level is meant for smooth shading.
 /// Edges: the synthetic white/dark step keeps the white side within 0.012 EV of its far side, the dark side unmoved;
 /// the shadows rims of `detail_limit_keeps_texture_without_halo` are unchanged (the level never acts on Shadows).
-pub const SH_COARSE: crate::tone_eq::DetailLevel = crate::tone_eq::DetailLevel { sigma: 1.5, tau: 1.0, radius: 5.0, inv_kappa2: 4.0, inner_inv_kappa2: 8.0, texture_kappa2: 0.0, self_weight: 0.5 };
+pub const SH_COARSE: crate::tone_eq::DetailLevel = crate::tone_eq::DetailLevel { sigma: 1.5, tau: 1.0, radius: 5.0, inv_kappa2: 4.0, inner_inv_kappa2: 8.0, texture_kappa2: 0.0, self_weight: 0.5, centred: false };
 
 /// Shadows/Highlights as an added curve of the tone equalizer ([`ExtraCurve`]): the narrow zones of [`tone_zones`]
 /// over the zone brightness (0 EV = white, middle gray at log2 0.1845), every falling stretch limited to

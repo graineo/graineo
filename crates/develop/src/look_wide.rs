@@ -59,7 +59,7 @@ fn local_contrast(data: &mut [f32], w:usize, h:usize, clarity: f32, s: &Settings
 }
 
 pub fn apply(data: &mut [f32], width:usize, height:usize, s: &Settings, geo: Geo) -> Result<(),String> {
-    if s.tone_eq_mask {
+    if crate::reveal::past_look(s) {
         return Ok(());
     }
     apply_local(data,width,height,s)?;
@@ -147,7 +147,7 @@ pub fn apply(data: &mut [f32], width:usize, height:usize, s: &Settings, geo: Geo
 }
 
 
-/// [`apply`] on the wide-gamut output of Sigma's stage that is still on the card ([`crate::gpu_output_wide`]), see
+/// [`apply`] on the wide-gamut output of Sigma's stage that is still on the card ([`crate::counts_output_wide`]), see
 /// [`apply_on_card`].
 pub fn apply_resident(out: &crate::sigma_out_gpu::Output, s: &Settings, geo: Geo) -> Option<Vec<f32>> {
     apply_on_card(&out.image, s, geo)
@@ -164,7 +164,7 @@ pub fn apply_on_card(image: &pools::GpuImage, s: &Settings, geo: Geo) -> Option<
         return None;
     }
     let (w, h) = (image.width as usize, image.height as usize);
-    let card_only = !s.tone_eq_mask && !crate::local::active(s) && active(s);
+    let card_only = !crate::reveal::past_look(s) && !crate::local::active(s) && active(s);
     if card_only {
         if let Some(data) = crate::look_chain::Chain::plan_resident(s, geo, w, h).and_then(|chain| chain.run_from_f32(&image.buffer)) {
             return Some(data);

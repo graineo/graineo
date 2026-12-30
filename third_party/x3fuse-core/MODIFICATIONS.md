@@ -906,3 +906,10 @@ leaves the step out):
   the hook before `clean_saturation`; `HighlightInput::clipped` holds every mark of the camera, isolated ones included
   (a glint of one pixel is clipped, too; without its mark the cut value stayed as if it had been measured). Without a hook,
   or when it returns `None`, the own steps and their results are unchanged (`scripts/check.sh`).
+
+- graineo, 30.12.2026 (black and too bright Merrill photos under Direct3D): `x3f-spp-denoise/src/gpu.wgsl` – no unsigned
+  loops from `c - r` to `c + r` any more (`osf_ratio`, `apply_common` written out, `mm_h`, `mm_v` counted from 0): a
+  Radeon R9 M370X under Direct3D 12 skipped them without an error. Same operations in the same order; Metal is
+  bit-identical. `gpu.rs` – `plausible`: a result whose brightness has nothing to do with that of its input is refused
+  and the processor computes. `x3f-base/src/error_scope.rs` (new): error scopes that also catch internal errors (a
+  failed shader translation), used by every card path of the package.

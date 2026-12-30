@@ -432,6 +432,19 @@ impl Drop for FrameTimer {
     }
 }
 
+/// Around the grid.
+const MARGIN: i8 = 4;
+
+/// Width for the cells and headings in a grid `width` wide: without its margins and the band of the scroll bar, which
+/// stays free also while nothing scrolls, so the cells never shift.
+fn room(width: f32) -> f32 {
+    width - 2.0 * MARGIN as f32 - lr::SCROLL_BAND
+}
+
+fn columns(room: f32, cell_w: f32) -> usize {
+    (room / cell_w).floor().max(1.0) as usize
+}
+
 /// The grid in `height` points (the bar above it with "Neue · Alle", the filter and the size is the window's).
 pub(super) fn show(ui: &mut egui::Ui, imp: &mut Import, height: f32) {
     let _timer = FrameTimer(sysdirs::clock::Instant::now());
@@ -462,7 +475,8 @@ pub(super) fn show(ui: &mut egui::Ui, imp: &mut Import, height: f32) {
     }
     let cell_w = imp.cell_w;
     let cell_h = (cell_w * 0.9).round();
-    let columns = ((width - 12.0) / cell_w).floor().max(1.0) as usize;
+    let room = room(width);
+    let columns = columns(room, cell_w);
     let l = layout(imp, columns);
     let many = l.order.iter().filter(|&&ci| imp.cells[ci].sel).take(2).count() > 1;
     let mut click: Option<(usize, bool, bool)> = None;
@@ -472,13 +486,13 @@ pub(super) fn show(ui: &mut egui::Ui, imp: &mut Import, height: f32) {
     let mut hovered = None;
     let mut wanted: Vec<(PathBuf, String)> = Vec::new();
     let follow = std::mem::take(&mut imp.follow_focus);
-    egui::Frame::new().fill(lr::PANEL_DARK()).inner_margin(egui::Margin::symmetric(4, 4)).show(ui, |ui| {
+    egui::Frame::new().fill(lr::PANEL_DARK()).inner_margin(egui::Margin::same(MARGIN)).show(ui, |ui| {
         ui.set_min_size(egui::vec2(width - 8.0, height - 8.0));
         egui::ScrollArea::vertical().id_salt("import-raster").auto_shrink([false, false]).max_height(height - 8.0).show_viewport(ui, |ui, viewport| {
             ui.set_height(l.total);
             let origin = ui.min_rect().min;
             // below the cells: the rubber band starts anywhere (the cells only click)
-            let bg = ui.interact(egui::Rect::from_min_size(origin, egui::vec2(width - 12.0, l.total)), ui.scope_id().with("imp-band"), egui::Sense::drag());
+            let bg = ui.interact(egui::Rect::from_min_size(origin, egui::vec2(room, l.total)), ui.scope_id().with("imp-band"), egui::Sense::drag());
             band(ui, imp, &l, &bg, origin, cell_w, cell_h);
             // the focus moved by key: bring its row into view
             if let (true, Some(pos)) = (follow, imp.cursor.focus_pos(&l.order)) {
@@ -493,7 +507,7 @@ pub(super) fn show(ui: &mut egui::Ui, imp: &mut Import, height: f32) {
             for row in l.rows.iter().filter(|r| r.y + r.h >= viewport.min.y && r.y <= viewport.max.y) {
                 match row.kind {
                     RowKind::Head(d) => {
-                        let rect = egui::Rect::from_min_size(origin + egui::vec2(0.0, row.y), egui::vec2(width - 12.0, HEAD_H));
+                        let rect = egui::Rect::from_min_size(origin + egui::vec2(0.0, row.y), egui::vec2(room, HEAD_H));
                         if day_head(ui, imp, d, &l.per_day[d], rect) {
                             day_toggle = Some(d);
                         }
@@ -768,6 +782,17 @@ pub(super) fn big_view(ui: &mut egui::Ui, imp: &mut Import) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The last column ends before the scroll bar's band (it ran up to 5 pt into it).
+    #[test]
+    fn the_last_column_is_whole() {
+        for width in 230..2000 {
+            for cell in [96.0f32, 128.0, 131.5, 170.0, 220.0] {
+                let n = columns(room(width as f32), cell);
+                assert!(n >= 1 && (n as f32 * cell <= width as f32 - 8.0 - lr::SCROLL_BAND || n == 1), "{n} cells of {cell} in {width}");
+            }
+        }
+    }
 
     #[test]
     fn weekday_of_dates() {

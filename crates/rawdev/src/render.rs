@@ -557,7 +557,7 @@ pub fn scene_linear(p: &Params, px: &[[f32; 3]], w: usize, h: usize, mask: &[f32
             o.copy_from_slice(&[s[0].max(0.0), s[1].max(0.0), s[2].max(0.0)]);
         }
     });
-    Linear { mono: false, haze: None, toneq: None, fog: None, width: w, height: h, data, detail: None }
+    Linear { mono: false, haze: None, toneq: None, fog: None, highlights: None, width: w, height: h, data, detail: None }
 }
 
 /// With film intensity (blend against the output without film), then texture and look stage.

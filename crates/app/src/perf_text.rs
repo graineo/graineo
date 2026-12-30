@@ -297,7 +297,7 @@ pub fn text(r: &Report, privacy: &Privacy) -> String {
             let v: Vec<f64> = ids.iter().filter_map(|id| p.stages.iter().find(|s| s.id == *id).map(|s| stats(&s.ms).median)).collect();
             (v.len() == ids.len()).then(|| v.iter().sum())
         };
-        let first = sum(&["open", "first_linear", "first_develop", "first_render"]).or_else(|| sum(&["open", "first_detail", "first_render"]));
+        let first = sum(&["open", "first_linear", "first_highlights", "first_develop", "first_render"]).or_else(|| sum(&["open", "first_detail", "first_render"]));
         if let Some(f) = first {
             t.push_str(&format!("  {:<58} {:<8} {:>8}\n", "= until the first picture (median sum)", "", ms(f)));
         }
@@ -438,6 +438,7 @@ mod tests {
                 stage("read", "read file", "disk", vec![14.0, 5.0, 5.2]),
                 stage("open", "open (app path)", "CPU", vec![180.0, 140.0, 150.0]),
                 stage("first_linear", "first picture: linearise to 2400 px", "CPU", vec![90.0, 80.0, 85.0]),
+                stage("first_highlights", "first picture: reconstructed highlights", "CPU", vec![0.0, 0.0, 0.0]),
                 stage("first_develop", "first picture: own pipeline (noise reduction)", "CPU", vec![320.0, 300.0, 310.0]),
                 stage("first_render", "first picture: output", "CPU", vec![20.0, 15.0, 16.0]),
                 stage("base_gpu", "exact base, GPU", "GPU→CPU", vec![2900.0, 2100.0, 2000.0]),

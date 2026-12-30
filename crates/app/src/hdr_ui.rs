@@ -2021,7 +2021,9 @@ impl crate::App {
         self.library_actions(a);
         self.merge_doc_step(ctx);
         self.merge_auto_step(ctx);
-        crate::hdr_paint::send_frame_requests(&self.worker);
+        if let Some(c) = &self.current {
+            crate::hdr_paint::send_frame_requests(&self.worker, c.loaded.doc());
+        }
         crate::hdr_paint::send_status_request(&self.worker);
         // progress in the title bar and in the tool: redrawn while a merge runs
         if changed() || crate::merge_jobs::any() {

@@ -44,9 +44,17 @@ pub fn gain_of(m: &hdr::Merged) -> f32 {
     0.18 / med.max(1e-4)
 }
 
-/// Pictures of the frames of one merge: small thumbnails or, for the area chooser, the crops of one area (`crop`).
-pub fn frame_pictures(base_key: &str, n: usize, crop: Option<[usize; 4]>) -> Option<([usize; 2], Vec<crate::pixels::Pixels>)> {
+/// [`as_shot`] in the photo's own colour (`m`: camera to linear sRGB, [`rawdev::RawDoc::shot_to_srgb`]).
+fn coloured(px: &[[f32; 3]], k: f32, m: &raw::color::M3) -> Vec<[f32; 3]> {
+    as_shot(px, k).into_iter().map(|p| raw::color::mulv(m, p)).collect()
+}
+
+/// Pictures of the frames of one merge of the photo `doc`: small thumbnails or, for the area chooser, the crops of one
+/// area (`crop`), as they lie on the sensor. `None`: the photo is not this merge, or its frames are not kept.
+pub fn frame_pictures(doc: &rawdev::RawDoc, base_key: &str, n: usize, crop: Option<[usize; 4]>) -> Option<([usize; 2], Vec<crate::pixels::Pixels>)> {
     let (meta, frames) = rawdev::merged::frames(base_key, n)?;
+    rawdev::merged::of_base(&doc.merged.as_ref()?.source, base_key)?;
+    let m = doc.shot_to_srgb();
     let gain = frames.get(meta.summary.reference).map(|f| gain_of(f)).unwrap_or(1.0);
     let images = frames
         .iter()
@@ -58,11 +66,11 @@ pub fn frame_pictures(base_key: &str, n: usize, crop: Option<[usize; 4]>) -> Opt
                     let step = (f.w.max(f.h) / 96).max(1);
                     let (tw, th) = (f.w / step, f.h / step);
                     let small: Vec<[f32; 3]> = (0..tw * th).map(|j| f.px[(j / tw) * step * f.w + (j % tw) * step]).collect();
-                    crate::pixels::Pixels::from_rgb([tw, th], &to_srgb(&as_shot(&small, k), gain))
+                    crate::pixels::Pixels::from_rgb([tw, th], &to_srgb(&coloured(&small, k, &m), gain))
                 }
                 Some(bounds) => {
                     let px = hdr::regions::cut(&f.px, f.w, bounds);
-                    crate::pixels::Pixels::from_rgb([bounds[2], bounds[3]], &to_srgb(&as_shot(&px, k), gain))
+                    crate::pixels::Pixels::from_rgb([bounds[2], bounds[3]], &to_srgb(&coloured(&px, k, &m), gain))
                 }
             }
         })
@@ -183,7 +191,9 @@ mod tests {
                     (1, 1) => 0.7,
                     _ => 1.0,
                 };
-                let s = l * c * k;
+                // a red cloth
+                let red = (0.4..0.6).contains(&u) && (0.65..0.9).contains(&v);
+                let s = l * c * k * if red && (x % 2, y % 2) != (0, 0) { 0.75 } else { 1.0 };
                 let val = (black + (white - black) * s + 6.0 * noise() * (1.0 + 30.0 * s).sqrt()).clamp(0.0, white);
                 data.extend_from_slice(&(val.round() as u16).to_le_bytes());
             }
@@ -259,6 +269,13 @@ mod tests {
         for (a, b) in got.iter().zip(&right) {
             assert!(a == b, "frame {} is another picture", a.0);
         }
+        // the small picture of a frame shows the red cloth in the colour of the photo, not in the pale one of the camera
+        // (red to green there: 1 / 0.75)
+        let (_, small) = super::frame_pictures(&own, &asked.base_key, 5, None).unwrap();
+        let [sw, sh] = small[2].size;
+        let at = (sh * 3 / 4 * sw + sw / 2) * 4;
+        let [r, g] = [0, 1].map(|c| (f64::from(small[2].rgba[at + c]) / 255.0).powf(2.2));
+        assert!(r / g > 1.6, "red to green {}", r / g);
         let (bm, frames) = rawdev::merged::frames(&asked.base_key, 5).unwrap();
         let k = bm.geometry.k[3] as f32;
         let pv = hdr::Merged { px: super::as_shot(&frames[3].px, k), w: frames[3].w, h: frames[3].h, noise: frames[3].noise };

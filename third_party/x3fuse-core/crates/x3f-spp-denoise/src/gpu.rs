@@ -109,7 +109,7 @@ const LOOP_LIMIT: u32 = 1 << 20;
 /// - `bilateral_image` (radius `bil_start` from the parameters): `last ≤ frows − 1`, `x + half ≤ x + bil_start` –
 ///   finite while `fcols`, `frows`, `bil_start` ≤ 2²⁰ (`Params::loops_end`);
 /// - IIR backward passes `for (q = i32(hi) − 2; q >= i32(lo); q--)`: end while `lo` (`lm_border`) < 2³¹ – kept ≤ 2²⁰;
-/// - 3 × 3 neighbourhoods `yy <= y + 1u`: guarded by `y + 1 < rows`, so `y + 1` never wraps;
+/// - window extremes `kx < 2 * f + 1`: `f` ≤ 2²⁰, so the bound never wraps;
 /// - `compose` (descending tile loops from `cy + 1` to `cy − 1`): `cy = y / core_h` ≤ the invocation index – small.
 ///
 /// Parameter blocks outside these limits are refused before the upload (the processor computes instead).
@@ -339,6 +339,14 @@ struct Buffers {
     readback_booking: std::sync::OnceLock<Option<x3f_base::gpu_host::Booking>>,
 }
 
+impl Buffers {
+    /// graineo: card memory of the buffers above without the readback: one list for what is booked and for what the
+    /// owner reports.
+    fn bytes(&self) -> u64 {
+        [&self.params, &self.tabs, &self.image, &self.store, &self.sharp, &self.work, &self.smooth, &self.filt, &self.tmp, &self.mono, &self.mono2, &self.aux, &self.edge, &self.nf, &self.kbuf, &self.means, &self.rcbuf, &self.raw].iter().map(|b| b.size()).sum::<u64>()
+    }
+}
+
 /// Buffers of the whole-image prefilter (RGB or mono at the reduced size).
 struct PreBuffers {
     down: wgpu::Buffer,
@@ -460,7 +468,7 @@ impl Context {
         }
         let shared = failure.is_none();
         let failure = failure.unwrap_or_default();
-        let scope = shared.then(|| device.push_error_scope(wgpu::ErrorFilter::Validation));
+        let scope = shared.then(|| x3f_base::error_scope::ErrorScope::open(&device));
         let storage = |binding, read_only| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::COMPUTE,
@@ -517,9 +525,9 @@ impl Context {
                     scope.spawn(|| {
                         // graineo: on the host's device each worker checks its pipelines in its own validation scope
                         // (scopes belong to the thread that pushed them)
-                        let scope = shared.then(|| device.push_error_scope(wgpu::ErrorFilter::Validation));
+                        let scope = shared.then(|| x3f_base::error_scope::ErrorScope::open(&device));
                         let built = part.iter().map(|&(e, m)| (e, build(e, m))).collect::<Vec<_>>();
-                        match scope.and_then(|s| pollster::block_on(s.pop())) {
+                        match scope.and_then(|s| s.pop()) {
                             Some(_) => Vec::new(),
                             None => built,
                         }
@@ -569,7 +577,7 @@ impl Context {
             .collect();
         let timestamps = device.features().contains(wgpu::Features::TIMESTAMP_QUERY);
         if let Some(scope) = scope {
-            if let Some(error) = pollster::block_on(scope.pop()) {
+            if let Some(error) = scope.pop() {
                 return Err(format!("{error:?}"));
             }
         }
@@ -607,7 +615,7 @@ impl Context {
     /// which the host books).
     fn cached_bytes(&self) -> u64 {
         let work = self.buffers.as_ref().map_or(0, |(_, b)| {
-            [&b.params, &b.tabs, &b.image, &b.store, &b.sharp, &b.work, &b.smooth, &b.filt, &b.tmp, &b.mono, &b.mono2, &b.aux, &b.edge, &b.nf, &b.kbuf, &b.means, &b.rcbuf, &b.raw].iter().map(|b| b.size()).sum::<u64>()
+            b.bytes()
                 + b.readback.get().map_or(0, |r| r.size())
         });
         let pre = self.pre_buffers.as_ref().map_or(0, |(_, b)| [&b.down, &b.filt, &b.tmp, &b.aux, &b.edge, &b.nf].iter().map(|b| b.size()).sum::<u64>());
@@ -708,8 +716,7 @@ impl Context {
                 _booking: None,
                 readback_booking: std::sync::OnceLock::new(),
             };
-            let b = &buffers;
-            let bytes: u64 = [&b.params, &b.tabs, &b.image, &b.store, &b.sharp, &b.work, &b.smooth, &b.filt, &b.tmp, &b.mono, &b.mono2, &b.aux, &b.edge, &b.nf, &b.kbuf, &b.raw].iter().map(|b| b.size()).sum();
+            let bytes = buffers.bytes();
             let buffers = Buffers { _booking: x3f_base::gpu_host::book(bytes, false), ..buffers };
             self.buffers = Some((key, buffers));
         }
@@ -1015,9 +1022,33 @@ pub struct CardImage {
     len: usize,
     /// the context the buffer belongs to (a new device after a failure needs a new upload)
     generation: u64,
+    /// graineo: brightness of the uploaded image ([`level`])
+    level: f32,
     /// graineo: the buffer in the host's memory book (resident: kept for the photo's later jobs)
     _booking: Option<x3f_base::gpu_host::Booking>,
 }
+
+/// graineo: mean of every 997th value of an image, `NAN` when one of them is not a number.
+fn level(data: &[f32]) -> f32 {
+    let (sum, n) = data.iter().step_by(997).fold((0f64, 0u32), |(s, n), v| (s + f64::from(*v), n + 1));
+    (sum / f64::from(n.max(1))) as f32
+}
+
+/// graineo: refuses a result whose brightness has nothing to do with that of its input. A driver can translate a
+/// kernel wrongly without any error (Radeon R9 M370X with Direct3D: black images); the noise reduction keeps the
+/// brightness, so such a result is told apart safely and the processor computes the photo.
+fn plausible(input: f32, result: &[f32]) -> Result<()> {
+    let result = level(result);
+    let near = result.is_finite() && result < input.abs().max(DARK) * FAR && result > input / FAR;
+    if near || (input < DARK && result.is_finite() && result.abs() < DARK * FAR) {
+        return Ok(());
+    }
+    Err(gpu_error(format!("implausible result (brightness {result} from {input}): the graphics card computed wrongly")))
+}
+
+/// Brightness (counts) below which a dark image says nothing about its result, and the factor a result may lie apart.
+const DARK: f32 = 50.0;
+const FAR: f32 = 20.0;
 
 impl CardImage {
     /// Card memory held (bytes).
@@ -1059,7 +1090,7 @@ pub fn upload_prepared(data: &[f32]) -> Result<CardImage> {
     });
     ctx.queue.write_buffer(&buffer, 0, bytemuck::cast_slice(data));
     ctx.check()?;
-    Ok(CardImage { _booking: x3f_base::gpu_host::book(buffer.size(), true), buffer, len: data.len(), generation: ctx.generation })
+    Ok(CardImage { _booking: x3f_base::gpu_host::book(buffer.size(), true), buffer, len: data.len(), level: level(data), generation: ctx.generation })
 }
 
 /// graineo addition: the result of [`denoise_kept`]: the active area as RGB counts and the detail image "L" of the
@@ -1088,7 +1119,10 @@ pub fn denoise_kept(
     control: Control<'_>,
 ) -> Result<Cropped> {
     match run(Input::Card(kept), Output::Crop(active), kept.len, stride, size, active, noise, pipeline, control)? {
-        Done::Crop(c) => Ok(c),
+        Done::Crop(c) => {
+            plausible(kept.level, &c.data)?;
+            Ok(c)
+        }
         Done::Host(_) => unreachable!("a cropped output returns the active area"),
     }
 }
@@ -2023,6 +2057,8 @@ fn run(
         let t_mapped = Instant::now();
         let mapped = source.slice(..image_bytes).get_mapped_range().map_err(gpu_error)?;
         let sharp_mapped = target.slice(..sharp_bytes).get_mapped_range().map_err(gpu_error)?;
+        // `data` still holds the input here
+        plausible(level(&data[..stride * size[1]]), bytemuck::cast_slice(&mapped))?;
         parallel_copy(
             bytemuck::cast_slice_mut(&mut data[..stride * size[1]]),
             &mapped,

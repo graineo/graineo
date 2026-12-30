@@ -73,7 +73,8 @@
 # suppression of the residual again (colour and black and white; restored unchanged from the state before their removal, verified
 # against the recorded tile reference of those steps); Merrill (spphash, color, mono) change on purpose; Quattro and Classic unchanged.
 # 21.12.2026 (Quattro: full chain and noise sliders from capture ISO 100): spphash and color of the Quattro files below ISO 400 changed on purpose.
-# compute-path-version: 32 digest: f1c056763f1a8d73
+# 30.12.2026: card shaders without loops Direct3D skips (black Merrill bases there): version 33, no checksum changes.
+# compute-path-version: 33 digest: f1c056763f1a8d73
 
 # Merrill
 spphash DP2M5418.X3F f2b659f4d6ee4c89

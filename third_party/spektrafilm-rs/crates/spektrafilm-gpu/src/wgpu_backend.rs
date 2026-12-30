@@ -230,7 +230,9 @@ impl WgpuBackend {
         // graineo: compile every shader up front. If one fails on this device (e.g. the D3D12
         // shader compiler or a smaller workgroup limit), report no GPU backend so the CPU path
         // runs, instead of panicking later on an uncaptured validation error.
+        // graineo: what the shader compiler refuses is an internal error, not a validation error.
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let refused = device.push_error_scope(wgpu::ErrorFilter::Internal);
         for source in ALL_SHADERS {
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("compute_shader_check"),
@@ -245,7 +247,8 @@ impl WgpuBackend {
                 cache: None,
             });
         }
-        if let Some(e) = pollster::block_on(scope.pop()) {
+        let refused = pollster::block_on(refused.pop());
+        if let Some(e) = refused.or(pollster::block_on(scope.pop())) {
             eprintln!("spektrafilm: GPU shaders unusable on {} ({e}), using the CPU", adapter_info.name);
             return None;
         }

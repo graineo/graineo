@@ -407,7 +407,8 @@ pub const ALL: &[Shortcut] = &[
     t("slideshow_end", SL, N, Key::Escape, "Diashow beenden"),
     // Sliders
     g("slider_double", U, "Regler: Doppelklick", "zurücksetzen"),
-    g("slider_alt", U, "Regler: ⌥ beim Ziehen", "zehnmal feiner"),
+    g("slider_fine", U, "Regler: ⇧ beim Ziehen", "zehnmal feiner"),
+    g("slider_alt", U, "Regler: ⌥ beim Ziehen", "zeigt im Foto, wo der Regler wirkt (Belichtung, Lichter, Schärfen, Leuchten …)"),
     g("slider_arrows", U, "Regler: Maus darüber + ↑/↓", "verstellen (⇧ grob, ⌥ fein)"),
     g("group_alt", U, "Gruppe: ⌥-Klick auf Überschrift", "Gruppe zurücksetzen"),
     g("histogram", E, "Histogramm ziehen", "Tiefen / Belichtung / Lichter verstellen"),

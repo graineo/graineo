@@ -71,6 +71,7 @@ fn finish(ctx: &egui::Context) {
             let _ = sysdirs::thread::Builder::new().name("quit-guard".into()).spawn(move || {
                 sysdirs::thread::sleep(limit);
                 engine::log("quit: no frame since the due time (window covered?) – ending the test run");
+                crate::gpu_guard::end_card_work();
                 std::process::exit(0);
             });
         }

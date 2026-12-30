@@ -29,6 +29,8 @@ pub enum NoDevice {
     NoCard,
     /// an adapter was there but the device could not be opened
     Failed(String),
+    /// the shaders of this path are still being compiled: this job computes on the processor, a later one may not
+    Building,
 }
 
 /// The compute device and queue every GPU path of the process shares.
@@ -82,9 +84,19 @@ impl GpuDevice {
         // error, and for its own upload buffers (`StagingBuffer`) such an error makes wgpu-core 30 drop the whole
         // device – the memory book keeps graineo's jobs below the budget instead
         let backends = desc.backends;
+        let _work = crate::ending::begin(crate::ending::Kind::Open).ok_or_else(|| NoDevice::Failed("the program is ending".into()))?;
+        // Direct3D 12 keeps nothing of what its shader compiler made (patched wgpu-hal)
+        #[cfg(windows)]
+        if let Some(dir) = pipeline_dir() {
+            wgpu_hal::dx12::set_shader_store(dir);
+        }
+        opening("instance");
         let instance = wgpu::Instance::new(desc);
+        opening("adapter");
+        crate::gpu::test_hang("open");
         let adapter = pollster::block_on(crate::request_adapter(&instance, backends)).map_err(|_| NoDevice::NoCard)?;
         let info = crate::gpu_test_card::disguise(adapter.get_info());
+        opening("list of adapters");
         let (why, others) = choice_reason(&instance, backends, &info);
         // software renderers (e.g. WARP in a virtual machine): slower than the processor and unreliable; only the
         // equivalence run on a second backend (`scripts/gpu-equivalence.sh`) takes them on purpose
@@ -127,6 +139,7 @@ impl GpuDevice {
             }))
             .map(|d| (d, cache_file))
         };
+        opening("device");
         // a driver that lists subgroups but refuses them: the device without (the noise reduction's portable kernel)
         let ((device, queue), cache_file) = match request(subgroups) {
             Err(_) if !subgroups.is_empty() => request(wgpu::Features::empty()),
@@ -144,6 +157,7 @@ impl GpuDevice {
         });
         let ledger = crate::gpu_ledger::process_book().clone();
         let max_buffer = (limits.max_storage_buffer_binding_size as u64).min(limits.max_buffer_size);
+        opening("card memory");
         let native = card_memory(&device, info.backend);
         let budget = crate::gpu_ledger::test_budget().unwrap_or_else(|| crate::gpu_ledger::card_budget(info.device_type, crate::physical_memory(), native.map(|m| m.0)));
         crate::gpu_health::device_opened(generation, &info, &why, others, budget, native);
@@ -303,11 +317,16 @@ fn choice_reason(instance: &wgpu::Instance, backends: wgpu::Backends, info: &wgp
 fn pipeline_cache_file(info: &wgpu::AdapterInfo, subgroups: wgpu::Features) -> Option<std::path::PathBuf> {
     let key = wgpu::util::pipeline_cache_key(info)?;
     let key = if subgroups.is_empty() { key } else { format!("{key}-subgroups") };
+    Some(pipeline_dir()?.join(key))
+}
+
+/// `<cache>/gpu-pipelines`: what drivers and compilers made of graineo's shaders on this computer.
+fn pipeline_dir() -> Option<std::path::PathBuf> {
     let base = match sysdirs::test_program_dir() {
         Some(d) => d.join("cache"),
         None => sysdirs::app_cache_dir(sysdirs::APP)?,
     };
-    Some(base.join("gpu-pipelines").join(key))
+    Some(base.join("gpu-pipelines"))
 }
 
 /// The driver's pipeline cache of the shared device, for `ComputePipelineDescriptor::cache` of every path: `None`
@@ -354,6 +373,55 @@ pub fn shared() -> Result<&'static GpuDevice, &'static NoDevice> {
     equivalence::required(current_or_open())
 }
 
+/// Does the device in use compute through Direct3D 12?
+pub(crate) fn on_direct3d() -> bool {
+    opened().is_some_and(|d| d.info.backend == wgpu::Backend::Dx12)
+}
+
+/// The step the opening of a device has reached (named in the log when it does not come back).
+static OPENING: Mutex<&str> = Mutex::new("start");
+
+/// Notes the step that begins now; with `GRAINEO_GPU_TIMING=1` written at once, so that the log shows where a driver stops.
+fn opening(step: &'static str) {
+    *OPENING.lock().unwrap_or_else(|e| e.into_inner()) = step;
+    if crate::gpu_timing::enabled() {
+        eprintln!("[{}] gpu timing: device open: {step} ...", crate::gpu_timing::stamp());
+    }
+}
+
+/// How long a driver may take to open a device. It takes well below a second; after this it is taken for stuck.
+const OPEN_PATIENCE: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// [`GpuDevice::open_as`] on a thread of its own, waited for at most [`OPEN_PATIENCE`]: a driver whose call never returns
+/// would hold every job of the session (seen on Direct3D 12 with a card in trouble). The session then computes on the
+/// processor; the thread stays behind, and the device it may still open is dropped.
+#[cfg(not(target_arch = "wasm32"))]
+fn open_patiently(generation: u64) -> Result<GpuDevice, NoDevice> {
+    let patience = crate::gpu::test_patience().unwrap_or(OPEN_PATIENCE);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let opener = std::thread::Builder::new().name("gpu-open".into()).spawn(move || {
+        let _ = tx.send(GpuDevice::open_as(generation));
+    });
+    if opener.is_err() {
+        return GpuDevice::open_as(generation);
+    }
+    match rx.recv_timeout(patience) {
+        Ok(opened) => opened,
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err(NoDevice::Failed("opening the device panicked".into())),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            let step = *OPENING.lock().unwrap_or_else(|e| e.into_inner());
+            let text = format!("the driver did not come back within {} s (step: {step})", patience.as_secs());
+            crate::gpu_health::open_stuck(&text);
+            Err(NoDevice::Failed(text))
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn open_patiently(generation: u64) -> Result<GpuDevice, NoDevice> {
+    GpuDevice::open_as(generation)
+}
+
 fn current_or_open() -> Result<&'static GpuDevice, &'static NoDevice> {
     let mut s = slot();
     if let Some(d) = s.dev {
@@ -369,6 +437,7 @@ fn current_or_open() -> Result<&'static GpuDevice, &'static NoDevice> {
         return Err(&NO_CARD);
     }
     let _mark = crate::wait::enter_setup("device");
+    crate::gpu::test_backend_hooks();
     // a lost device: destroy it (its buffers free the card's memory at once; its callback says `Destroyed`)
     let mut generation = s.dev.map_or(0, |d| d.generation);
     if let Some(old) = s.dev.take() {
@@ -377,12 +446,13 @@ fn current_or_open() -> Result<&'static GpuDevice, &'static NoDevice> {
     // a new device; one that cannot be opened counts as a loss on that adapter (the session moves on)
     for _ in 0..4 {
         generation += 1;
-        match GpuDevice::open_as(generation) {
+        match open_patiently(generation) {
             Ok(d) => {
                 let d: &'static GpuDevice = Box::leak(Box::new(d));
                 s.dev = Some(d);
                 return Ok(d);
             }
+            Err(_) if crate::gpu_health::gave_up() => return Err(&NO_CARD),
             Err(e) if generation == 1 => {
                 let e: &'static NoDevice = Box::leak(Box::new(e));
                 s.failed = Some(e);
@@ -390,7 +460,7 @@ fn current_or_open() -> Result<&'static GpuDevice, &'static NoDevice> {
             }
             Err(e) => {
                 let text = match &e {
-                    NoDevice::NoCard => "no adapter".to_string(),
+                    NoDevice::NoCard | NoDevice::Building => "no adapter".to_string(),
                     NoDevice::Failed(t) => t.clone(),
                 };
                 if crate::gpu_health::open_failed(&text) == crate::gpu_health::Next::Processor {
@@ -471,73 +541,172 @@ pub fn opened() -> Option<&'static GpuDevice> {
 ///
 /// Keeps "no card" and "the path's setup failed" apart: a broken shader is a bug, and a test must fail on it
 /// ([`GpuPath::for_test`]) instead of being skipped like on a machine without a card.
+///
+/// Building never holds a job up for long ([`SETUP_PATIENCE`]).
 pub struct GpuPath<T: 'static> {
     label: &'static str,
-    /// the state built for the device of this generation
-    cell: Mutex<Option<(u64, &'static Result<T, NoDevice>)>>,
+    cell: Mutex<PathCell<T>>,
+    changed: std::sync::Condvar,
 }
 
-impl<T: 'static> GpuPath<T> {
+struct PathCell<T: 'static> {
+    /// the device generation `state` belongs to
+    generation: u64,
+    state: PathState<T>,
+}
+
+enum PathState<T: 'static> {
+    Empty,
+    /// a thread builds it since then
+    Building(Instant),
+    Done(&'static Result<T, NoDevice>),
+}
+
+/// How long a job waits for a path's shaders. The compiler of Direct3D 12 can take most of a minute for one of them (and
+/// keeps nothing for the next start); the job then computes on the processor, later ones take the card.
+const SETUP_PATIENCE: std::time::Duration = std::time::Duration::from_secs(2);
+static BUILDING: NoDevice = NoDevice::Building;
+
+thread_local! {
+    static WAITS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+static ALL_WAIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// This thread waits for a path's setup however long it takes (warm-up, tests).
+pub(crate) fn wait_for_setups_here(on: bool) -> bool {
+    WAITS.with(|w| w.replace(on))
+}
+
+/// Every thread of this process waits for setups (measuring programs, whose jobs must run where they were asked to).
+pub fn wait_for_setups() {
+    ALL_WAIT.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn patient() -> bool {
+    WAITS.with(|w| w.get()) || ALL_WAIT.load(std::sync::atomic::Ordering::Relaxed) || sysdirs::test_program_dir().is_some()
+}
+
+impl<T: Sync + 'static> GpuPath<T> {
     pub const fn new(label: &'static str) -> Self {
-        GpuPath { label, cell: Mutex::new(None) }
+        GpuPath { label, cell: Mutex::new(PathCell { generation: 0, state: PathState::Empty }), changed: std::sync::Condvar::new() }
+    }
+
+    fn cell(&self) -> std::sync::MutexGuard<'_, PathCell<T>> {
+        self.cell.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// The path's state, or why there is none. `build` gets the shared device and returns
     /// [`NoDevice::Failed`] when a shader or pipeline cannot be built (see [`validated`]), [`NoDevice::NoCard`] when
     /// the card lacks something the path needs (it then computes on the processor like without a card).
-    pub fn state(&self, build: impl FnOnce(&'static GpuDevice) -> Result<T, NoDevice>) -> Result<&'static T, &'static NoDevice> {
+    /// It is built on a thread of its own; a caller waits [`SETUP_PATIENCE`] from its start, then gets
+    /// [`NoDevice::Building`] and computes this job on the processor.
+    pub fn state(&'static self, build: impl FnOnce(&'static GpuDevice) -> Result<T, NoDevice> + Send + 'static) -> Result<&'static T, &'static NoDevice> {
+        self.state_within(build, SETUP_PATIENCE)
+    }
+
+    fn state_within(&'static self, build: impl FnOnce(&'static GpuDevice) -> Result<T, NoDevice> + Send + 'static, patience: std::time::Duration) -> Result<&'static T, &'static NoDevice> {
         let dev = shared()?;
-        // one builder at a time (as a `OnceLock`), others wait for it
-        let mut cell = self.cell.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((g, r)) = *cell {
-            if g == dev.generation {
-                return r.as_ref();
+        let mut cell = self.cell();
+        if cell.generation != dev.generation {
+            *cell = PathCell { generation: dev.generation, state: PathState::Empty };
+        }
+        if matches!(cell.state, PathState::Empty) {
+            cell.state = PathState::Building(Instant::now());
+            drop(cell);
+            self.start(dev, build);
+            cell = self.cell();
+        }
+        let _mark = matches!(cell.state, PathState::Building(_)).then(|| crate::wait::enter_setup(self.label));
+        loop {
+            // a lost device was replaced meanwhile: this job's device is gone
+            if cell.generation != dev.generation {
+                return Err(&BUILDING);
             }
+            let since = match cell.state {
+                PathState::Done(r) => return r.as_ref(),
+                PathState::Building(since) => since,
+                PathState::Empty => return Err(&BUILDING),
+            };
+            if patient() {
+                cell = self.changed.wait(cell).unwrap_or_else(|e| e.into_inner());
+                continue;
+            }
+            let Some(left) = patience.checked_sub(since.elapsed()).filter(|d| !d.is_zero()) else { return Err(&BUILDING) };
+            cell = self.changed.wait_timeout(cell, left).unwrap_or_else(|e| e.into_inner()).0;
         }
-        let _mark = crate::wait::enter_setup(self.label);
-        let started = Instant::now();
-        let built = build(dev);
-        if let Err(NoDevice::Failed(e)) = &built {
-            eprintln!("{}: GPU setup failed, the processor computes: {e}", self.label);
+    }
+
+    /// Builds the state for `dev`, on a thread where there are threads.
+    fn start(&'static self, dev: &'static GpuDevice, build: impl FnOnce(&'static GpuDevice) -> Result<T, NoDevice> + Send + 'static) {
+        let work = move || {
+            let started = Instant::now();
+            let built = match crate::ending::begin(crate::ending::Kind::Setup) {
+                None => Err(NoDevice::Failed("the program is ending".into())),
+                Some(_work) => {
+                    crate::gpu::test_slow_setup();
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| build(dev))).unwrap_or_else(|_| Err(NoDevice::Failed("the setup panicked".into())))
+                }
+            };
+            if let Err(NoDevice::Failed(e)) = &built {
+                eprintln!("{}: GPU setup failed, the processor computes: {e}", self.label);
+            }
+            if crate::gpu_timing::enabled() {
+                eprintln!("gpu timing: {} setup {:.1} ms (device #{})", self.label, started.elapsed().as_secs_f64() * 1e3, dev.generation);
+            }
+            let built: &'static Result<T, NoDevice> = Box::leak(Box::new(built));
+            let mut cell = self.cell();
+            if cell.generation == dev.generation {
+                cell.state = PathState::Done(built);
+            }
+            drop(cell);
+            self.changed.notify_all();
+        };
+        #[cfg(target_arch = "wasm32")]
+        work();
+        #[cfg(not(target_arch = "wasm32"))]
+        if std::thread::Builder::new().name("gpu-setup".into()).spawn(work).is_err() {
+            let mut cell = self.cell();
+            cell.state = PathState::Empty;
         }
-        if crate::gpu_timing::enabled() {
-            eprintln!("gpu timing: {} setup {:.1} ms (device #{})", self.label, started.elapsed().as_secs_f64() * 1e3, dev.generation);
-        }
-        let built: &'static Result<T, NoDevice> = Box::leak(Box::new(built));
-        *cell = Some((dev.generation, built));
-        built.as_ref()
     }
 
     /// The path's state if it was built already for the device in use (never builds it).
     pub fn ready(&self) -> Option<&'static T> {
         let dev = opened()?;
-        let (g, r) = (*self.cell.try_lock().ok()?)?;
-        (g == dev.generation).then_some(r.as_ref().ok()?)
+        let cell = self.cell.try_lock().ok()?;
+        match cell.state {
+            PathState::Done(r) if cell.generation == dev.generation => r.as_ref().ok(),
+            _ => None,
+        }
     }
 
     /// The path's state, `None` without a card or after a failed setup (the processor computes).
-    pub fn get(&self, build: impl FnOnce(&'static GpuDevice) -> Result<T, NoDevice>) -> Option<&'static T> {
+    pub fn get(&'static self, build: impl FnOnce(&'static GpuDevice) -> Result<T, NoDevice> + Send + 'static) -> Option<&'static T> {
         self.state(build).ok()
     }
 
     /// For tests: `None` (skip) only when this machine has no card; a failed setup (broken shader) panics.
-    pub fn for_test(&self, build: impl FnOnce(&'static GpuDevice) -> Result<T, NoDevice>) -> Option<&'static T> {
-        match self.state(build) {
+    pub fn for_test(&'static self, build: impl FnOnce(&'static GpuDevice) -> Result<T, NoDevice> + Send + 'static) -> Option<&'static T> {
+        let before = wait_for_setups_here(true);
+        let state = self.state(build);
+        wait_for_setups_here(before);
+        match state {
             Ok(t) => Some(t),
             Err(NoDevice::NoCard) => {
                 eprintln!("{}: no graphics card, skipped", self.label);
                 None
             }
-            Err(NoDevice::Failed(e)) => panic!("{}: GPU setup failed: {e}", self.label),
+            Err(e) => panic!("{}: GPU setup failed: {e:?}", self.label),
         }
     }
 }
 
-/// Builds shader modules and pipelines inside a validation scope: [`NoDevice::Failed`] when the driver rejects one.
+/// Builds shader modules and pipelines inside an error scope: [`NoDevice::Failed`] when wgpu or the driver's shader
+/// compiler rejects one ([`crate::gpu_scope::ErrorScope`]).
 pub fn validated<T>(device: &wgpu::Device, build: impl FnOnce() -> T) -> Result<T, NoDevice> {
-    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let scope = crate::gpu_scope::ErrorScope::open(device);
     let built = build();
-    match pollster::block_on(scope.pop()) {
+    match scope.pop() {
         Some(e) => Err(NoDevice::Failed(e.to_string())),
         None => Ok(built),
     }

@@ -403,8 +403,8 @@ fn local_view(size: [usize; 2], geo: Geo) -> Option<masks::View> {
 }
 
 pub fn apply(img: &mut Rgb16, s: &Settings, geo: Geo) {
-    // tone equalizer "show mask": the mask is shown as it is
-    if s.tone_eq_mask {
+    // tone equalizer "show mask" and the like: shown as it is
+    if crate::reveal::past_look(s) {
         return;
     }
     // a crop at full resolution: the local adjustments follow the whole image (see `local::apply_view`)
@@ -520,7 +520,7 @@ pub fn apply_on_card(image: &pools::GpuImage, s: &Settings, geo: Geo, tail: Opti
     let (w, h) = (image.width as usize, image.height as usize);
     // the local adjustments first, on the card when they can ([`crate::spots_card`], [`crate::local::on_card`]): the
     // look chain then continues from their result, which replaces the output image for everything after
-    let local_on = !s.tone_eq_mask && crate::local::active(s);
+    let local_on = !crate::reveal::past_look(s) && crate::local::active(s);
     let retouched = if local_on && crate::spots::active(s) { crate::spots_card::on_card(image, s) } else { None };
     // retouching still to do on the processor (the card did not take it, or it is not active)
     let retouch_left = crate::spots::active(s) && retouched.is_none();
@@ -538,7 +538,7 @@ pub fn apply_on_card(image: &pools::GpuImage, s: &Settings, geo: Geo, tail: Opti
     let image = masked.as_ref().unwrap_or(seen);
     // without the look the colour fringes run on the processor ([`apply`]); local adjustments the card did not take run
     // there first
-    let card_only = !s.tone_eq_mask && !capturing && (local_done || !crate::local::active(s)) && (active(s) || !crate::defringe::active(s));
+    let card_only = !crate::reveal::past_look(s) && !capturing && (local_done || !crate::local::active(s)) && (active(s) || !crate::defringe::active(s));
     if card_only && active(s) {
         if let Some(chain) = crate::look_chain::Chain::plan_resident(s, geo, w, h) {
             if let Some(done) = chain.run_from_then(&image.buffer, tail) {

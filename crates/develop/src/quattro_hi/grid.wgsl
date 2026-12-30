@@ -67,8 +67,10 @@ fn prefilter(@builtin(global_invocation_id) id: vec3<u32>) {
         var beyond = vec3<u32>(0u);
         var mean = vec3<f32>(0.0);
         var mean_yuv = vec3<f32>(0.0);
-        for (var yy = id.y - 1u; yy <= id.y + 1u; yy++) {
-            for (var xx = id.x - 1u; xx <= id.x + 1u; xx++) {
+        for (var ky = 0u; ky < 3u; ky++) {
+            let yy = id.y - 1u + ky;
+            for (var kx = 0u; kx < 3u; kx++) {
+                let xx = id.x - 1u + kx;
                 let n = load_a(yy * w + xx) * g;
                 let t = yuv(n);
                 let dd = n - centre;
@@ -146,7 +148,8 @@ fn edges(@builtin(global_invocation_id) id: vec3<u32>) {
         var beyond = 0u;
         let last = min(id.y + r, h - 1u);
         for (var yy = id.y - r; yy <= last; yy++) {
-            for (var xx = id.x - r; xx <= id.x + r; xx++) {
+            for (var kx = 0u; kx < 2u * r + 1u; kx++) {
+                let xx = id.x - r + kx;
                 let dd = load_a(yy * w + xx) - centre;
                 let out = (dd * dd) > limit;
                 beyond += select(0u, 1u, out.x || out.y || out.z);

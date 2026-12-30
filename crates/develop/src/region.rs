@@ -22,7 +22,7 @@ pub fn look_margin(s: &Settings, full: [usize; 2]) -> usize {
 
 /// Reach of the look stages with a neighbourhood ([`crate::look::apply`], without the glow).
 fn look(s: &Settings, full: [usize; 2]) -> usize {
-    if s.tone_eq_mask || s.view != crate::View::Developed {
+    if crate::reveal::past_look(s) || s.view != crate::View::Developed {
         return 0;
     }
     let mut m = crate::defringe::reach(s);

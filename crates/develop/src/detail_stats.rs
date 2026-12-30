@@ -58,7 +58,7 @@ pub fn source_id(path: &std::path::Path, variant: u8) -> u64 {
 /// Do these settings use the statistics? (Sharpening on with the halo-free method or a noise threshold, in the
 /// developed view where the look stage runs, see [`crate::look::active`].)
 pub fn needed(s: &Settings) -> bool {
-    s.sharpen > 0.0 && s.view == crate::View::Developed && !s.tone_eq_mask && (!s.sharpen_method.is_classic() || s.sharpen_noise > 0.0)
+    s.sharpen > 0.0 && s.view == crate::View::Developed && !crate::reveal::past_look(s) && (!s.sharpen_method.is_classic() || s.sharpen_noise > 0.0)
 }
 
 /// Hash of every setting that can change the image in front of the sharpening: the settings with the sharpening

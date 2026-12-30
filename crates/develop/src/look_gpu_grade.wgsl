@@ -67,6 +67,15 @@ fn fpow(x: f32, y: f32) -> f32 {
     return gr_exp2(gr_log2(x) * y);
 }
 
+// The power of |x|. The logarithm looks only at exponent and mantissa, so `x` goes in with its sign: Direct3D's shader
+// compiler (FXC) folds the bits of an `abs` into an instruction that has no such modifier (error X8000).
+fn fpow_abs(x: f32, y: f32) -> f32 {
+    if x == 0.0 {
+        return 0.0;
+    }
+    return gr_exp2(gr_log2(x) * y);
+}
+
 // `ucs::decode` / `ucs::encode`: the sRGB curve, linear below 0 (decode) and clamped at 0 (encode)
 fn gr_decode(x: f32) -> f32 {
     if x <= 0.04045 {
@@ -251,6 +260,12 @@ fn global_apply(xyz: vec3<f32>) -> vec3<f32> {
     return srgb_to_xyz(vec3<f32>(gr_decode(enc.x), gr_decode(enc.y), gr_decode(enc.z)));
 }
 
+// Lift, gain and power of one channel of the grading RGB.
+fn grade_channel(g0: f32, op: vec3<f32>, sh: f32, hi: f32, mi: f32) -> f32 {
+    let g = g0 * ((1.0 - op.z) * ((1.0 - op.x) + op.x * sh) + op.z * hi);
+    return sign(g) * fpow_abs(g, mi);
+}
+
 // `color_balance::Grade::pixel`: one encoded colour → graded, encoded.
 fn grade_direct(enc: vec3<f32>) -> vec3<f32> {
     let rgb = max(vec3<f32>(gr_decode(enc.x), gr_decode(enc.y), gr_decode(enc.z)), vec3<f32>(0.0));
@@ -262,10 +277,7 @@ fn grade_direct(enc: vec3<f32>) -> vec3<f32> {
     let sh = gb3(GB_SHADOWS);
     let hi = gb3(GB_HIGHLIGHTS);
     let mi = gb3(GB_MIDTONES);
-    for (var c = 0u; c < 3u; c = c + 1u) {
-        g[c] = g[c] * ((1.0 - op.z) * ((1.0 - op.x) + op.x * sh[c]) + op.z * hi[c]);
-        g[c] = sign(g[c]) * fpow(abs(g[c]), mi[c]);
-    }
+    g = vec3<f32>(grade_channel(g.x, op, sh.x, hi.x, mi.x), grade_channel(g.y, op, sh.y, hi.y, mi.y), grade_channel(g.z, op, sh.z, hi.z, mi.z));
     var xyz = lms_to_xyz(grading_to_lms(g));
     if gb(GB_GLOBAL) != 0.0 {
         xyz = global_apply(xyz);

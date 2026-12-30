@@ -45,9 +45,9 @@ impl Gpu {
         if let Some(host) = x3f_base::shared_device::shared_device() {
             let subgroups = allow_subgroups && host.device.features().contains(wgpu::Features::SUBGROUP);
             let shared = |subgroups| {
-                let scope = host.device.push_error_scope(wgpu::ErrorFilter::Validation);
+                let scope = x3f_base::error_scope::ErrorScope::open(&host.device);
                 let gpu = Self::on_device(host.device.clone(), host.queue.clone(), subgroups, Arc::new(Mutex::new(None)));
-                match pollster::block_on(scope.pop()) {
+                match scope.pop() {
                     Some(error) => Err(error.to_string()),
                     None => gpu,
                 }

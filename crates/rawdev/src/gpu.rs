@@ -101,11 +101,11 @@ impl Gpu {
         let gpu = Gpu { device, queue, layout, pipelines: Mutex::new(HashMap::new()), module_main, module_output, module_xtrans, module_rcd, name, max_buffer, direct, timestamps };
         // Compile all shaders right here: if one fails (e.g. in the driver's compiler), the CPU computes –
         // instead of crashing later in the middle of developing with a validation error.
-        let scope = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let scope = pools::gpu_scope::ErrorScope::open(&gpu.device);
         for e in entry_points(&MAIN_WGSL).chain(entry_points(&OUT_WGSL)).chain(entry_points(include_str!("gpu_xtrans.wgsl"))).chain(entry_points(include_str!("gpu_rcd.wgsl"))) {
             gpu.pipeline(e);
         }
-        if let Some(f) = pollster::block_on(scope.pop()) {
+        if let Some(f) = scope.pop() {
             return Err(pools::NoDevice::Failed(format!("shaders not usable ({}): {f}", gpu.name)));
         }
         Ok(gpu)

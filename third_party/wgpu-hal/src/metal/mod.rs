@@ -59,7 +59,7 @@ use objc2_metal::{
 };
 use objc2_quartz_core::CAMetalLayer;
 
-pub use failed::{command_buffer_failures, last_command_buffer_failure, set_discard_compute_submissions};
+pub use failed::{command_buffer_failures, last_command_buffer_failure, set_discard_compute_submissions, set_refused_compute_pipelines};
 use wgpu_sync::{atomic, Condvar, Mutex, OnceCell, RwLock};
 
 #[derive(Clone, Debug)]

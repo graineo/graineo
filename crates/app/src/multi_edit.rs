@@ -190,12 +190,17 @@ pub fn step(base: &Settings, now: &Settings, mode: Mode) -> Step {
     // the process number is no slider: an update goes over as such, otherwise each edit follows by its own state
     let updated = now.process != base.process && Settings { process: base.process, ..now.clone() } == *base;
     let current = now.process;
+    // "automatic" is a missing field on current edits, which an older target would read as "off"
+    let auto_return = !updated && develop::highlight_return::is_auto(now) && !develop::highlight_return::is_auto(base);
     let now = Settings { process: base.process, ..now.clone() };
     let (a, n) = (serde_json::to_value(base).unwrap_or_default(), serde_json::to_value(&now).unwrap_or_default());
     Arc::new(move |s: &Settings| {
         let mut z = serde_json::to_value(s).unwrap_or_default();
         transfer_with(&a, &n, &mut z, mode == Mode::Relative);
         let mut to = serde_json::from_value::<Settings>(z).unwrap_or_else(|_| s.clone());
+        if auto_return {
+            develop::highlight_return::set_auto(&mut to);
+        }
         if updated {
             to.process = to.process.max(current);
         } else {
@@ -884,15 +889,16 @@ mod tests {
     /// still reaches the others, each keeps or moves its version by its own state; an update goes over as such.
     #[test]
     fn a_change_that_moves_the_process_reaches_the_others() {
-        use develop::process::{CURRENT, LEGACY, V20};
+        use develop::process::{CURRENT, LEGACY, V20, V21};
         let base = Settings { process: V20, monochrome: true, ..Settings::default() };
-        let now = Settings { process: CURRENT, shadow: 0.5, ..base.clone() };
+        // the slider lifts the edit to the version with these kernels, not further
+        let now = Settings { process: V21, shadow: 0.5, ..base.clone() };
         let old = Settings { process: LEGACY, ..base.clone() };
         let set = Settings { shadow: 0.2, ..base.clone() };
         for mode in [Mode::Relative, Mode::Equal] {
             let f = step(&base, &now, mode);
             let got: Vec<(u8, bool)> = [&base, &old, &set].iter().map(|s| (f(s).process, f(s).shadow > s.shadow)).collect();
-            assert_eq!(got, vec![(CURRENT, true), (LEGACY, true), (V20, true)], "{mode:?}");
+            assert_eq!(got, vec![(V21, true), (LEGACY, true), (V20, true)], "{mode:?}");
             let update = step(&set, &Settings { process: CURRENT, ..set.clone() }, mode);
             assert_eq!(update(&old).process, CURRENT);
         }

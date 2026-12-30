@@ -58,9 +58,9 @@ pub fn remaining(fraction: f32, active: Duration) -> Option<Duration> {
 
 // ───────────────────────────────────────────── The app's side of the upkeep thread
 
-/// capture dates committed since the last look (the grid reloads at most every 30 s)
+/// capture dates or places committed since the last look (the grid reloads at most every 30 s)
 static INTERIM: AtomicBool = AtomicBool::new(false);
-/// a post-processing with committed capture dates ended (one more reload)
+/// a post-processing with committed capture dates or places ended (one more reload)
 static DONE_CHANGED: AtomicBool = AtomicBool::new(false);
 static ANY_DATES: AtomicBool = AtomicBool::new(false);
 
@@ -91,7 +91,7 @@ impl library::upkeep::Pacer for AppPacer {
     fn changed(&self, e: library::upkeep::Event) {
         use library::upkeep::Event;
         match e {
-            Event::CaptureDates => {
+            Event::CaptureDates | Event::Places => {
                 INTERIM.store(true, Ordering::Relaxed);
                 ANY_DATES.store(true, Ordering::Relaxed);
             }

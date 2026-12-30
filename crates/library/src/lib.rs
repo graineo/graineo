@@ -166,6 +166,8 @@ pub mod mask_raster;
 pub mod sidecar_import;
 pub mod location;
 mod lock_priority;
+pub mod countries;
+pub mod geo;
 pub mod places;
 pub mod relocate;
 pub mod move_folder;

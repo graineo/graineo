@@ -44,6 +44,9 @@
 //!   curve moved everything below 25 % by a power (a flat grey floor) and hardly anything above 75 %. In both, glints keep
 //!   their contrast under raised Shadows ([`crate::sh_zones::SH_DETAIL_LIMIT_GLINTS`]). Other cameras and neutral
 //!   sliders render exactly as 5.
+//! - 7 (1.12.3): as 6, plus the highlights of Sigma photos above the output white come back by themselves
+//!   ([`crate::highlight_return`]) unless the edit sets its own value. This changes neutral edits too, so no slider moves an
+//!   edit here, only the update does; the rules below stop at 6.
 
 /// Kernels up to graineo 1.6.
 pub const LEGACY: u8 = 1;
@@ -57,8 +60,10 @@ pub const V19: u8 = 4;
 pub const V20: u8 = 5;
 /// Kernels of 1.12.2 (the same for Sigma photos in black and white; glints keep their contrast).
 pub const V21: u8 = 6;
+/// Kernels of 1.12.3 (too bright highlights of Sigma photos come back by themselves).
+pub const V22: u8 = 7;
 /// Current kernels: the ones new edits start with.
-pub const CURRENT: u8 = V21;
+pub const CURRENT: u8 = V22;
 
 /// Value of a stored edit without the field (serde default).
 pub fn legacy() -> u8 {
@@ -117,7 +122,7 @@ fn color_nr_differs(s: &crate::Settings, foreign: bool) -> bool {
 /// is used. `foreign` unknown (e.g. pasting settings without the photo): pass `true`, the safe side.
 pub fn mixer_touched(s: &mut crate::Settings, foreign: bool) {
     if s.process == MODERN && s.shadow == 0.0 && s.highlight == 0.0 && s.raw.texture == 0.0 && !color_nr_differs(s, foreign) {
-        s.process = CURRENT;
+        s.process = V21;
     }
 }
 
@@ -147,7 +152,7 @@ pub fn sigma_keeps_glints(s: &crate::Settings) -> bool {
 /// is an older edit, whose Shadows/Highlights are those of the curve in colour too.
 pub fn set_monochrome(s: &mut crate::Settings, on: bool) {
     if on && !s.monochrome && s.process == V20 {
-        s.process = CURRENT;
+        s.process = V21;
     }
     s.monochrome = on;
 }
@@ -166,29 +171,36 @@ pub fn follow_change(before: &crate::Settings, after: &mut crate::Settings) {
     }
 }
 
-/// Shadows or Highlights were moved while both stood at 0 (`was_neutral`): an edit of version 3 or later moves to the
-/// current kernels, since without both sliders they render exactly as before (nothing else of the photo changes).
+/// Shadows or Highlights were moved while both stood at 0 (`was_neutral`): an edit of version 3 or later moves to
+/// version 6, since without both sliders they render exactly as before (nothing else of the photo changes).
 /// Older versions and edits with a slider already set keep their kernels until "Update" is used.
 pub fn shadows_highlights_touched(s: &mut crate::Settings, was_neutral: bool) {
-    if (V18..CURRENT).contains(&s.process) && was_neutral {
-        s.process = CURRENT;
+    if (V18..V21).contains(&s.process) && was_neutral {
+        s.process = V21;
     }
 }
 
-/// Is there something to update ("Update to current process" only acts then)? Without knowing the camera: an edit of
-/// version 4 or 5 counts only while it could render differently now (see [`outdated_for`]).
-pub fn outdated(s: &crate::Settings) -> bool {
-    outdated_for(s, true)
+/// Which rendering changes since version 4 reach a photo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Camera {
+    /// no Sigma camera: none
+    Other,
+    /// an older Foveon camera (SD9 to DP2x): Shadows and Highlights
+    Classic,
+    /// Merrill, SD1 or Quattro: these and the highlights brought back
+    Foveon,
 }
 
-/// [`outdated`] for a photo known to be from a Sigma camera (`sigma`) or not. Versions 5 and 6
-/// change the rendering only for Sigma photos with Shadows or Highlights set ([`sigma_local_sh`],
-/// [`sigma_keeps_glints`]); every other edit of version 4 or 5 renders the same bytes, so nothing is offered. Older versions always
-/// differ.
-pub fn outdated_for(s: &crate::Settings, sigma: bool) -> bool {
+/// Would the photo of an edit look different with the current kernels ("Update to current process" only acts then)?
+/// Versions 5 and 6 change Shadows and Highlights of Sigma photos ([`sigma_local_sh`], [`sigma_keeps_glints`]), version 7
+/// the highlights where the edit says nothing about them ([`crate::highlight_return`]; not by itself under a film). Every other
+/// edit of version 4 to 6 renders the same bytes. Older versions always differ.
+pub fn outdated_for(s: &crate::Settings, camera: Camera) -> bool {
+    let returns = camera == Camera::Foveon && s.highlight_return.is_none() && !s.film.is_active();
     match s.process {
         p if p >= CURRENT => false,
-        V19 | V20 => sigma && (s.shadow != 0.0 || s.highlight != 0.0),
+        V21 => returns,
+        V19 | V20 => returns || (camera != Camera::Other && (s.shadow != 0.0 || s.highlight != 0.0)),
         _ => true,
     }
 }
@@ -213,11 +225,11 @@ mod tests {
         // Sigma photo: the slider does not act, lifted as before
         let mut s = p2(25.0);
         mixer_touched(&mut s, false);
-        assert_eq!(s.process, CURRENT);
+        assert_eq!(s.process, V21);
         // non-Sigma photo without colour noise reduction: lifted
         let mut s = p2(0.0);
         mixer_touched(&mut s, true);
-        assert_eq!(s.process, CURRENT);
+        assert_eq!(s.process, V21);
         // switched-off noise section renders with the default (25): not lifted
         let mut s = p2(0.0);
         s.bypass.noise = true;
@@ -238,15 +250,15 @@ mod tests {
     fn shadows_highlights_lift_only_from_3() {
         let mut s = crate::Settings { process: V18, shadow: 0.2, ..Default::default() };
         shadows_highlights_touched(&mut s, true);
-        assert_eq!(s.process, CURRENT);
+        assert_eq!(s.process, V21);
         let mut s = crate::Settings { process: V19, highlight: 0.2, ..Default::default() };
         shadows_highlights_touched(&mut s, true);
-        assert_eq!(s.process, CURRENT);
+        assert_eq!(s.process, V21);
         let mut s = crate::Settings { process: V20, monochrome: true, shadow: 0.2, ..Default::default() };
         shadows_highlights_touched(&mut s, false);
         assert_eq!(s.process, V20, "a stored black-and-white edit with a slider set keeps its picture");
         shadows_highlights_touched(&mut s, true);
-        assert_eq!(s.process, CURRENT);
+        assert_eq!(s.process, V21);
         let mut s = crate::Settings { process: V19, highlight: 0.2, ..Default::default() };
         shadows_highlights_touched(&mut s, false);
         assert_eq!(s.process, V19);
@@ -269,7 +281,7 @@ mod tests {
         let edit = |process: u8, monochrome: bool| crate::Settings { process, monochrome, shadow: 1.4, highlight: -0.3, ..Default::default() };
         let mut s = edit(V20, false);
         set_monochrome(&mut s, true);
-        assert!(s.monochrome && s.process == CURRENT && sigma_local_sh(&s));
+        assert!(s.monochrome && s.process == V21 && sigma_local_sh(&s));
         set_monochrome(&mut s, false);
         assert!(!s.monochrome && sigma_local_sh(&s));
         for mut s in [edit(V19, false), edit(V20, true)] {
@@ -286,7 +298,7 @@ mod tests {
         let neutral = crate::Settings { process: V20, monochrome: true, ..Default::default() };
         let mut to = crate::Settings { shadow: 0.5, ..neutral.clone() };
         follow_change(&neutral, &mut to);
-        assert_eq!(to.process, CURRENT);
+        assert_eq!(to.process, V21);
         let set = to.clone();
         let old = crate::Settings { process: V20, ..set };
         let mut to = crate::Settings { shadow: 0.7, ..old.clone() };
@@ -295,21 +307,28 @@ mod tests {
         let colour = crate::Settings { process: V20, shadow: 0.5, ..Default::default() };
         let mut to = crate::Settings { monochrome: true, ..colour.clone() };
         follow_change(&colour, &mut to);
-        assert!(to.monochrome && to.process == CURRENT);
+        assert!(to.monochrome && to.process == V21);
     }
 
     /// The update is offered only where the current version renders an edit of version 4 or 5 differently.
     #[test]
     fn update_offered_only_where_it_changes_the_picture() {
-        let v4 = |shadow: f64, highlight: f64, monochrome: bool| crate::Settings { process: V19, shadow, highlight, monochrome, ..Default::default() };
-        assert!(!outdated_for(&v4(0.0, 0.0, false), true), "neutral sliders: same bytes");
-        assert!(outdated_for(&v4(0.3, 0.0, true), true), "black and white is local since 6");
-        let v5 = |shadow: f64, monochrome: bool| crate::Settings { process: V20, shadow, monochrome, ..Default::default() };
-        assert!(outdated_for(&v5(0.3, true), true) && outdated_for(&v5(0.3, false), true));
-        assert!(!outdated_for(&v5(0.0, false), true) && !outdated_for(&v5(0.0, true), true) && !outdated_for(&v5(0.3, true), false));
-        assert!(!outdated_for(&v4(0.3, 0.2, false), false), "other cameras: same bytes");
-        assert!(outdated_for(&v4(0.3, 0.0, false), true) && outdated_for(&v4(0.0, -0.2, false), true));
-        assert!(outdated_for(&crate::Settings { process: V18, ..Default::default() }, false), "older edits always differ");
-        assert!(!outdated(&crate::Settings { process: CURRENT, ..Default::default() }));
+        // the highlights set by hand: only Shadows/Highlights are left to differ
+        let own = Some(crate::highlight_return::HighlightReturn::Own(0.0));
+        let v4 = |shadow: f64, highlight: f64, monochrome: bool| crate::Settings { process: V19, shadow, highlight, monochrome, highlight_return: own, ..Default::default() };
+        assert!(!outdated_for(&v4(0.0, 0.0, false), Camera::Foveon), "neutral sliders: same bytes");
+        assert!(outdated_for(&v4(0.3, 0.0, true), Camera::Foveon), "black and white is local since 6");
+        let v5 = |shadow: f64, monochrome: bool| crate::Settings { process: V20, shadow, monochrome, highlight_return: own, ..Default::default() };
+        assert!(outdated_for(&v5(0.3, true), Camera::Foveon) && outdated_for(&v5(0.3, false), Camera::Foveon));
+        assert!(!outdated_for(&v5(0.0, false), Camera::Foveon) && !outdated_for(&v5(0.0, true), Camera::Foveon) && !outdated_for(&v5(0.3, true), Camera::Other));
+        assert!(!outdated_for(&v4(0.3, 0.2, false), Camera::Other), "other cameras: same bytes");
+        assert!(outdated_for(&v4(0.3, 0.0, false), Camera::Foveon) && outdated_for(&v4(0.0, -0.2, false), Camera::Foveon));
+        assert!(outdated_for(&crate::Settings { process: V18, ..Default::default() }, Camera::Other), "older edits always differ");
+        assert!(!outdated_for(&crate::Settings { process: CURRENT, ..Default::default() }, Camera::Foveon));
+        for process in [V19, V20, V21] {
+            let s = crate::Settings { process, ..Default::default() };
+            assert!(outdated_for(&s, Camera::Foveon) && !outdated_for(&s, Camera::Other), "the highlights would come back");
+        }
+        assert!(!outdated_for(&crate::Settings { process: V21, highlight_return: own, ..Default::default() }, Camera::Foveon));
     }
 }

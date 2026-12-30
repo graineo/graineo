@@ -175,11 +175,8 @@ pub(super) fn card_numbers(t: &Tint, fine: Option<&crate::quattro_color::Axes>) 
     s[18] = curves.reach;
     s[19] = if curves.quick { 1.0 } else { 0.0 };
     if let Some(f) = fine {
-        let (shift, sat, inverse) = f.tables();
         s[20] = 1.0;
-        s[21..42].copy_from_slice(&shift);
-        s[42..63].copy_from_slice(&sat);
-        s[63..72].copy_from_slice(&inverse);
+        s[21..72].copy_from_slice(&f.numbers());
     }
     debug_assert_eq!(curves.brightness.len(), BRIGHTNESS_STEPS + 1);
     s.extend_from_slice(&curves.brightness);

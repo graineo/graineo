@@ -71,10 +71,12 @@ fn camera_settings(a: &SppAdjustments) -> Option<Settings> {
     let mut s = to_settings(&cam)?;
     s.monochrome = camera_monochrome(a);
     let mut s = gray_wb(a, s);
-    // black and white by the camera's mode: current kernels as for saved black-and-white values ([`to_settings`])
+    // black and white by the camera's mode: current kernels
     if s.monochrome {
         s.process = crate::process::CURRENT;
     }
+    // settings of the camera are no edit: the highlights come back as on any untouched photo
+    crate::highlight_return::set_auto(&mut s);
     let neutral = gray_wb(a, Settings { monochrome: s.monochrome, ..Settings::default() });
     (s != neutral).then_some(s)
 }
@@ -202,7 +204,12 @@ pub fn to_settings(a: &SppAdjustments) -> Option<Settings> {
         }
     }
     // colour sliders of SPP (its colour mode), shown grey
-    Some(gray_wb(a, s))
+    let mut s = gray_wb(a, s);
+    // values set there by hand are an edit and keep their picture; a file saved with neutral values is an untouched photo
+    if s != d && s.process == crate::process::CURRENT {
+        s.process = crate::process::V21;
+    }
+    Some(s)
 }
 
 /// SPP toning (constant Cb/Cr offset on the gamma-encoded grey) →
@@ -307,6 +314,11 @@ mod tests {
         assert!(crate::process::sigma_local_sh(&to_settings(&read(true, true)).expect("saved values")));
         assert_eq!(to_settings(&read(true, false)).expect("saved values").process, crate::process::V19, "colour as before");
         assert_eq!(camera_settings(&read(false, false)).expect("camera values").process, crate::process::V19, "colour as before");
+        // an edit made there keeps its highlights, settings of the camera are no edit
+        assert_eq!(crate::highlight_return::choice(&to_settings(&read(true, true)).expect("saved values")), None);
+        for monochrome in [false, true] {
+            assert!(crate::highlight_return::is_auto(&camera_settings(&read(false, monochrome)).expect("camera values")));
+        }
     }
 
     /// Real files (only with `GRAINEO_TEST_SD10_DIR`): header white balance "Monochrome" opens grey (1 : 2 : 1),

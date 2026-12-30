@@ -1158,13 +1158,18 @@ A small update: it corrects wrong colors on a few cameras and improves shadows a
 
 ## 1.12.3 · Unreleased
 
-Blown highlights in Merrill and Quattro photos keep their color, the grid and the single photo always show the right picture, and metadata is handled more carefully.
+Blown highlights in Sigma photos keep their color and can be brought back with a new slider, the grid and the single photo always show the right picture, and metadata is handled more carefully.
 
 ### Improved
-- **Sigma Merrill and Quattro: blown highlights keep their color.** When you darken a photo, clouds, lamps, windows and bright petals stay natural instead of turning into gray or purple patches. This is on automatically. Where nothing around a spot tells its color, it stays neutral.
+- **Sigma: blown highlights keep their color,** on Merrill and Quattro cameras and, below ISO 400, on the SD9, SD14, SD15, DP1, DP1s, DP2 and DP2x. When you darken a photo, clouds, lamps, windows and bright petals stay natural instead of turning into gray or purple patches. This is on automatically and already shows in the fast preview. Where little of the color was recorded, a spot stays pale or its hue can be off.
+- **New “Recover Highlights” slider** for Merrill, SD1 and Quattro. It brings back detail in bright areas without darkening the rest of the picture. graineo measures a starting value for each photo; photos you have already edited stay as they are. At 100, everything the sensor still measured comes back; areas that are completely blown stay white. The slider also works with film simulation. Hold ⌥ while dragging to see what can still come back (orange), what already has (blue) and where nothing is left to recover (white). If a photo has no areas that are too bright, it is grayed out.
+- **Dragging sliders: ⇧ makes it ten times finer.** ⌥ shows in the photo where sliders such as Exposure, Highlights or Sharpening act and no longer slows them down. You can hold both.
 - **Copy metadata field by field:** each group in the dialog unfolds to its fields and values, so you can copy just the city, one keyword or the color label. Right-click a field in the Info panel to copy it on its own.
+- **Filter by place as a tree:** the Place column unfolds from country to region, city and district. Country, region and city are also columns of their own. Location fields you filled in count as well as GPS, and "FRANCE", "France" and "FRA" are one country.
 - **Moving on to the next photo keeps zoom and position,** so you can compare the same spot across a series.
 - **Grayed-out sliders tell you why** when you point at them.
+- **Faster:** Sigma photos follow the sliders much more smoothly as you drag, and film simulations are ready sooner.
+- **Windows:** graineo runs more smoothly and reliably.
 
 ### Fixed
 - **Opening a photo shows it right away,** without a black view or a glimpse of another photo.
@@ -1173,6 +1178,8 @@ Blown highlights in Merrill and Quattro photos keep their color, the grid and th
 - **"Re-export changed photos" with numbered file names** no longer overwrites the file of a different photo.
 - **Metadata:** exports on macOS lost the color label and country when a creator was set. Emptied fields now stay empty, and ratings, labels and keywords are read from PNG files.
 - **Fitted photos look like the export:** grain and noise no longer appear coarser than they are.
+- **Film simulation:** After changing push, colour couplers or scan levels, colour and brightness are now always right, whatever order you set them in.
+- **Merrill in black & white:** the picture has the right brightness straight away and no longer turns darker after a few seconds.
 - **Sky selection follows branches and twigs,** without a wide unselected border around trees.
 - **AI Denoise no longer starts over** when you switch photos, and its result is kept for the view, export, print and copy.
 - **Smart collection counts stay current** after every change.
@@ -1180,4 +1187,5 @@ Blown highlights in Merrill and Quattro photos keep their color, the grid and th
 - **Solo mode:** the window comes to rest after a section was opened, instead of keeping the graphics card busy.
 
 ### Updating
-- Previews of Merrill and Quattro photos are renewed once in the background. Photos without blown highlights look the same as before.
+- **Unedited Merrill and Quattro photos with very bright areas look slightly different,** because the new slider acts on them automatically. Set it to 0 to turn it off.
+- Previews from the Sigma cameras named above are renewed once in the background.

@@ -1476,7 +1476,7 @@ pub fn apply_theme(ctx: &egui::Context) {
 /// Slider of a settings or dialog row (1.7 polish): the row's title stays on the left (the caller's row), this draws
 /// in the right part a track and knob in the panels' style (rail [`SLIDER_RAIL`], fill [`SLIDER_FILL`] from the
 /// default to the value, square knob [`SLIDER_KNOB`]) and the value right-aligned in a value column. At most
-/// [`SETTINGS_SLIDER_W`] wide (half the room when that is less), right-aligned. Click jumps, drag moves (⌥ finer),
+/// [`SETTINGS_SLIDER_W`] wide (half the room when that is less), right-aligned. Click jumps, drag moves (⇧ finer, [`crate::drag_keys`]),
 /// double-click resets to `default`. `unit` follows the value (e.g. " %"). Returns: changed.
 pub fn settings_slider(ui: &mut egui::Ui, id_salt: &str, value: &mut f64, range: std::ops::RangeInclusive<f64>, default: f64, step: f64, decimals: usize, unit: &str) -> bool {
     let w = SETTINGS_SLIDER_W.min((ui.available_width() * 0.5).max(120.0));
@@ -1499,7 +1499,7 @@ pub fn settings_slider_w(ui: &mut egui::Ui, id_salt: &str, value: &mut f64, rang
     let x_of = |v: f64| track_rect.left() + track_rect.width() * ((v - lo) / (hi - lo)).clamp(0.0, 1.0) as f32;
     let v_of = |x: f32| lo + (hi - lo) * ((x - track_rect.left()) / track_rect.width()).clamp(0.0, 1.0) as f64;
     let quantize = |v: f64, q: f64| ((v / q).round() * q).clamp(lo, hi);
-    let alt = ui.input(|i| i.modifiers.alt);
+    let fine = crate::drag_keys::fine(ui);
     if enabled {
         if track.double_clicked() {
             *value = default;
@@ -1509,12 +1509,9 @@ pub fn settings_slider_w(ui: &mut egui::Ui, id_salt: &str, value: &mut f64, rang
                     *value = quantize(v_of(p.x), step);
                 }
             }
-            ui.data_mut(|d| d.insert_temp(id, *value));
+            ui.data_mut(|d| d.insert_temp(id, crate::drag_keys::Steps::new(*value, fine)));
         } else if track.dragged() {
-            let mut raw: f64 = ui.data(|d| d.get_temp(id)).unwrap_or(*value);
-            raw = (raw + track.drag_delta().x as f64 * (hi - lo) / track_rect.width() as f64 * if alt { 0.1 } else { 1.0 }).clamp(lo, hi);
-            ui.data_mut(|d| d.insert_temp(id, raw));
-            *value = quantize(raw, if alt { step * 0.1 } else { step });
+            *value = drag_steps(ui, &track, id, *value, track_rect.width(), fine, step, lo..=hi, false);
         }
     }
     let painter = ui.painter();
@@ -1543,7 +1540,7 @@ pub const SETTINGS_SLIDER_W: f32 = 240.0;
 
 /// Slider: name, track, value.
 /// - Double-click on name or track: default value
-/// - Click on the track jumps there, dragging the knob adjusts relatively; with ⌥ ten times finer
+/// - Click on the track jumps there, dragging the knob adjusts relatively; with ⇧ ten times finer
 /// - Click the value to type it, or drag horizontally
 /// - Mouse over the row + ↑/↓ steps the value (⇧ coarse, ⌥ fine)
 /// The fill runs from the default value to the current value, so deviations are visible at once.
@@ -1568,7 +1565,7 @@ thread_local! {
     static NAME_END: std::cell::Cell<Option<f32>> = const { std::cell::Cell::new(None) };
     /// Set by [`slider_plain_log_f32`] for the next slider: its track runs logarithmically.
     static SLIDER_LOG: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// Set by [`slider_detents`] for the next slider: it takes its steps only (ticks on the track, no fine ⌥ steps).
+    /// Set by [`slider_detents`] for the next slider: it takes its steps only (ticks on the track, no fine steps).
     static SLIDER_DETENTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Set by [`with_slider_controls`] around a slider: the controls line of its help card instead of [`SLIDER_CONTROLS`].
     static CONTROLS: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
@@ -1649,7 +1646,7 @@ pub fn slider_plain_log_f32(ui: &mut egui::Ui, label: &str, value: &mut f32, ran
 }
 
 /// [`slider`] that takes nothing but its steps (a setting that exists only at these values, e.g. Sigma's five noise
-/// steps): a tick on the track at every step, ⌥ does not refine, typed values snap to the nearest step.
+/// steps): a tick on the track at every step, ⇧ and ⌥ do not refine, typed values snap to the nearest step.
 /// [`slider_detents`] with a tooltip ([`slider_hint`]).
 pub fn slider_detents_hint(ui: &mut egui::Ui, label: &str, value: &mut f64, range: std::ops::RangeInclusive<f64>, default: f64, step: f64, hint: &str) -> bool {
     SLIDER_DETENTS.with(|c| c.set(true));
@@ -1681,6 +1678,17 @@ fn track_v(t: f64, lo: f64, hi: f64, log: bool) -> f64 {
     } else {
         lo + (hi - lo) * t
     }
+}
+
+/// The value `shown` after this frame's movement of a dragged `track` (`width` points wide, `range`, `log`); the drag is
+/// kept under `id`.
+#[allow(clippy::too_many_arguments)]
+pub fn drag_steps(ui: &egui::Ui, track: &egui::Response, id: egui::Id, shown: f64, width: f32, fine: bool, step: f64, range: std::ops::RangeInclusive<f64>, log: bool) -> f64 {
+    let (lo, hi) = (*range.start(), *range.end());
+    let mut drag = ui.data(|d| d.get_temp(id)).unwrap_or(crate::drag_keys::Steps::new(shown, fine));
+    let value = drag.moved(shown, f64::from(track.drag_delta().x / width), fine, step, |t| track_v(t, lo, hi, log), |v| track_t(v, lo, hi, log));
+    ui.data_mut(|d| d.insert_temp(id, drag));
+    value
 }
 
 /// Slider with a colored track (e.g. temperature blue → yellow).
@@ -1739,6 +1747,7 @@ pub fn hue_range(ui: &mut egui::Ui, label: &str, value: &mut [f32; 2], default: 
     let name = ui.interact(label_rect, id.with("name"), egui::Sense::click());
     let track = ui.interact(track_rect.expand2(egui::vec2(pad, 0.0)), id.with("track"), egui::Sense::click_and_drag());
     let x_of = |v: f32| track_rect.left() + track_rect.width() * (v / 100.0).clamp(0.0, 1.0);
+    let fine = crate::drag_keys::fine(ui);
     let v_of = |x: f32| (100.0 * (x - track_rect.left()) / track_rect.width()).clamp(0.0, 100.0).round();
     let set = |value: &mut [f32; 2], which: usize, v: f32| {
         if which == 0 {
@@ -1755,14 +1764,16 @@ pub fn hue_range(ui: &mut egui::Ui, label: &str, value: &mut [f32; 2], default: 
             if let Some(p) = track.interact_pointer_pos() {
                 let v = v_of(p.x);
                 let which = usize::from((v - value[0]).abs() > (v - value[1]).abs() || (v > value[1]));
-                ui.data_mut(|d| d.insert_temp(id, which));
                 set(value, which, v);
+                ui.data_mut(|d| {
+                    d.insert_temp(id, which);
+                    d.insert_temp(id, crate::drag_keys::Steps::new(f64::from(value[which]), fine));
+                });
             }
         } else if track.dragged() {
-            if let Some(p) = track.interact_pointer_pos() {
-                let which: usize = ui.data(|d| d.get_temp(id)).unwrap_or(0);
-                set(value, which, v_of(p.x));
-            }
+            let which: usize = ui.data(|d| d.get_temp(id)).unwrap_or(0);
+            let v = drag_steps(ui, &track, id, f64::from(value[which]), track_rect.width(), fine, 1.0, 0.0..=100.0, false);
+            set(value, which, v as f32);
         }
     }
     let hot = enabled && (ui.rect_contains_pointer(row) || track.dragged());
@@ -1854,8 +1865,8 @@ fn slider_full(
     let v_of = |x: f32| track_v(((x - track_rect.left()) / track_rect.width()).clamp(0.0, 1.0) as f64, lo, hi, log);
     let quantize = |v: f64, q: f64| ((v / q).round() * q).clamp(lo, hi);
     let detents = SLIDER_DETENTS.with(|c| c.take()) && step > 0.0;
-    // ⌥ refines (a tenth of the step), except on a slider that has its steps only
-    let alt = ui.input(|i| i.modifiers.alt) && !detents;
+    // ⇧ refines a drag, except on a slider that has its steps only
+    let fine = crate::drag_keys::fine(ui) && !detents;
     // Only real operation counts as a change (double-click, click, drag, typing, arrow keys). A value outside
     // `range` (e.g. an as-shot temperature of 50000 K on a 2000…12000 K slider) is shown at the end of the track
     // and kept as it is: drawing never changes it.
@@ -1874,15 +1885,10 @@ fn slider_full(
                     *value = quantize(v_of(p.x), step);
                 }
             }
-            ui.data_mut(|d| d.insert_temp(id, *value));
+            ui.data_mut(|d| d.insert_temp(id, crate::drag_keys::Steps::new(*value, fine)));
         } else if track.dragged() {
             operated = true;
-            let mut raw: f64 = ui.data(|d| d.get_temp(id)).unwrap_or(*value);
-            let k = if alt { 0.1 } else { 1.0 };
-            let t = track_t(raw, lo, hi, log) + track.drag_delta().x as f64 / track_rect.width() as f64 * k;
-            raw = track_v(t.clamp(0.0, 1.0), lo, hi, log).clamp(lo, hi);
-            ui.data_mut(|d| d.insert_temp(id, raw));
-            *value = quantize(raw, if alt { step * 0.1 } else { step });
+            *value = drag_steps(ui, &track, id, *value, track_rect.width(), fine, step, lo..=hi, log);
         }
     }
 
@@ -1998,7 +2004,8 @@ fn slider_full(
             // keep values outside the range as they are while drawing (egui clamps them by default and reports a
             // change); typed or dragged values are still clamped
             .clamp_existing_to_range(false)
-            .speed(step)
+            // with ⇧ alone egui itself makes the drag ten times finer
+            .speed(if ui.input(|i| i.modifiers.shift && !i.modifiers.shift_only()) { crate::drag_keys::speed(ui, 0.1) as f64 * step } else { step })
             // decimal separator of the language (comma in German, French, Spanish); typed values accept both
             .custom_formatter(move |v, _| {
                 use crate::menu::i18n::DeComma;
@@ -2017,8 +2024,8 @@ fn slider_full(
     name_hover(ui, name, name_text, id, hot, label, hint, CONTROLS.with(|c| c.get()).unwrap_or(SLIDER_CONTROLS));
 
     if enabled && hot {
-        let (up, down, shift) = ui.input(|i| (i.key_pressed(egui::Key::ArrowUp), i.key_pressed(egui::Key::ArrowDown), i.modifiers.shift));
-        let k = if shift { 10.0 } else if alt { 0.1 } else { 1.0 };
+        let (up, down, shift, alt) = ui.input(|i| (i.key_pressed(egui::Key::ArrowUp), i.key_pressed(egui::Key::ArrowDown), i.modifiers.shift, i.modifiers.alt));
+        let k = if shift { 10.0 } else if alt && !detents { 0.1 } else { 1.0 };
         if up {
             *value = (*value + step * k).clamp(lo, hi);
             operated = true;
@@ -2032,7 +2039,7 @@ fn slider_full(
 }
 
 /// Operation of a slider (shown in the "?" card of the slider).
-const SLIDER_CONTROLS: &str = "Klicken zum Eintippen · waagerecht ziehen zum Verstellen · Doppelklick: zurücksetzen · ⌥ beim Ziehen: fein · ↑/↓ über dem Regler";
+const SLIDER_CONTROLS: &str = "Klicken zum Eintippen · waagerecht ziehen zum Verstellen · Doppelklick: zurücksetzen · ⇧ beim Ziehen: fein · ↑/↓ über dem Regler";
 
 /// Operation of the header of an edit section (shown in its "?" card): switch, reset, group headings, context menu.
 pub(crate) const SECTION_CONTROLS: &str = "Klick auf den Kopf: auf- oder zuklappen, ⌘-Klick: alle Abschnitte der Leiste · Kopf ziehen: Abschnitt an eine andere Stelle, in einen Bereich oder aufs Foto als Feld · Schalter im Kopf: Abschnitt vorübergehend abschalten (Werte bleiben), wieder einschalten · ⋯ im Kopf oder Rechtsklick: ganz nach oben, an den Standardplatz, alle zu- oder aufklappen, herauslösen, kopieren, einfügen, zurücksetzen · Doppelklick auf den Kopf setzt den Abschnitt zurück · Gruppenüberschrift: Doppelklick oder ⌥-Klick setzt die Gruppe zurück";

@@ -124,7 +124,8 @@ fn edge_map(@builtin(global_invocation_id) gid: vec3<u32>) {
         var beyond = 0u;
         let last = min(id.y + r, h - 1u);
         for (var yy = id.y - r; yy <= last; yy++) {
-            for (var xx = id.x - r; xx <= id.x + r; xx++) {
+            for (var kx = 0u; kx < 2u * r + 1u; kx++) {
+                let xx = id.x - r + kx;
                 let at = 3u * (yy * w + xx);
                 let d = vec3<f32>(image[at], image[at + 1u], image[at + 2u]) - centre;
                 let out = (d * d) > limit;

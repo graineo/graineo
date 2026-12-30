@@ -2031,6 +2031,10 @@ impl crate::Device for super::Device {
             super::PipelineCache,
         >,
     ) -> Result<super::ComputePipeline, crate::PipelineError> {
+        // graineo: test hook, see `failed::set_refused_compute_pipelines`
+        if super::failed::refused_compute_pipeline(desc.label) {
+            return Err(crate::PipelineError::Linkage(wgt::ShaderStages::COMPUTE, "refused (test hook)".into()));
+        }
         autoreleasepool(|_| {
             let descriptor = MTLComputePipelineDescriptor::new();
 

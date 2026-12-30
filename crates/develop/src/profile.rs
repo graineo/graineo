@@ -44,7 +44,7 @@ pub fn adjustable_names(s: &Settings, _camera_mode: &str) -> bool {
 
 /// Settings of the neutral reference, if blending is needed (amount < 1 and effective).
 pub fn neutral(cal: &Calibration, s: &Settings) -> Option<Settings> {
-    if !(s.profile_amount < 1.0) || !adjustable(cal, s) {
+    if !(s.profile_amount < 1.0) || crate::reveal::of_return(s) || !adjustable(cal, s) {
         return None;
     }
     let mut n = s.clone();

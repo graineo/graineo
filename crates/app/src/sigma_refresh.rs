@@ -39,7 +39,13 @@
 //! Merrill highlights ([`MERRILL_HIGHLIGHTS`], marker `merrillHighlightPreviewRevision`): in 1.12.3 the highlight
 //! reconstruction of Merrill photos changed (white clouds in front of a blue sky came out violet). Merrill photos with a
 //! stored developed preview are developed again, unless the reconstruction is switched off. The same for Quattro photos
-//! ([`QUATTRO_HIGHLIGHTS`], marker `quattroHighlightPreviewRevision`), whose reconstruction is always on since 1.12.3.
+//! ([`QUATTRO_HIGHLIGHTS`], marker `quattroHighlightPreviewRevision`), whose reconstruction is always on since 1.12.3,
+//! and for the older cameras that have one, too ([`CLASSIC_HIGHLIGHTS`], marker
+//! `classicHighlightPreviewRevision`).
+//!
+//! Too bright highlights that come back by themselves ([`HIGHLIGHT_RETURN`], marker `highlightReturnPreviewRevision`):
+//! since 1.12.3 for Merrill and Quattro photos without an edit; edited photos keep their look and are left out. Revision 2:
+//! photos with a value of their own on the slider, which acts everywhere since.
 //!
 //! Quiet: one photo at a time, only while the user leaves the app alone, lowest priority, idle pools. Resumable: the
 //! photos done are listed in a file (`developed-grid/sigma-refresh-<revision>.txt`); the marker in the settings is
@@ -77,6 +83,12 @@ pub const MERRILL_HIGHLIGHTS: Stage = Stage { name: "Merrill highlights", marker
 /// Quattro photos after the highlight reconstruction of 1.12.3 (on by default). Raise the revision when it changes
 /// visibly again.
 pub const QUATTRO_HIGHLIGHTS: Stage = Stage { name: "Quattro highlights", marker: "quattroHighlightPreviewRevision", revision: 3, done_name: "quattro-highlight-refresh", selects: |g| g == Group::Quattro };
+/// The older cameras whose highlights are reconstructed. Raise the revision when it changes visibly again.
+pub const CLASSIC_HIGHLIGHTS: Stage = Stage { name: "classic highlights", marker: "classicHighlightPreviewRevision", revision: 2, done_name: "classic-highlight-refresh", selects: |g| g == Group::Classic };
+/// Merrill and Quattro photos without an edit, whose too bright highlights come back by themselves since 1.12.3
+/// ([`develop::highlight_return`]), and those with a value of their own ([`return_changed`]). Raise the revision when that
+/// changes visibly.
+pub const HIGHLIGHT_RETURN: Stage = Stage { name: "highlight return", marker: "highlightReturnPreviewRevision", revision: 2, done_name: "highlight-return-refresh", selects: |g| matches!(g, Group::Quattro | Group::MerrillHighIso | Group::MerrillMaybeSpp) };
 /// Non-Sigma RAWs with an empty look whose old previews show the former automatic camera look. Raise the revision to
 /// repeat it.
 pub const LOOK: Stage = Stage { name: "camera look", marker: "cameraLookPreviewRevision", revision: 1, done_name: "look-refresh", selects: |g| g == Group::CameraLook };
@@ -174,6 +186,13 @@ pub fn affected(c: &Candidate) -> bool {
     }
 }
 
+/// Does this photo look different since revision `done` of [`HIGHLIGHT_RETURN`]? 1: its highlights come back by
+/// themselves. 2: a value of one's own acts everywhere and under a film (the automatic kept its pictures).
+fn return_changed(c: &Candidate, done: u64) -> bool {
+    use develop::highlight_return::{asked, HighlightReturn};
+    asked(&crate::sidecar::load(&c.path).0).is_some_and(|r| done < 1 || r != HighlightReturn::Auto)
+}
+
 /// Does the stored developed grid preview contradict the photo's treatment (grey view for a colour development or a
 /// coloured one for black & white)? Reads the smallest stored grid preview and the settings stored in the library
 /// (no access to the original).
@@ -245,7 +264,7 @@ pub fn maybe_start(lib: &crate::library_ui::LibraryView) {
     if STARTED.load(Ordering::Relaxed) {
         return;
     }
-    let stages: Vec<&'static Stage> = [&SIGMA, &MERRILL_HIGHLIGHTS, &QUATTRO_HIGHLIGHTS, &CLASSIC, &LOOK, &COLOR, &FILM, &GREY].into_iter().filter(|s| library::settings::value(s.marker).as_u64().unwrap_or(0) < s.revision).collect();
+    let stages: Vec<&'static Stage> = [&SIGMA, &MERRILL_HIGHLIGHTS, &QUATTRO_HIGHLIGHTS, &HIGHLIGHT_RETURN, &CLASSIC, &CLASSIC_HIGHLIGHTS, &LOOK, &COLOR, &FILM, &GREY].into_iter().filter(|s| library::settings::value(s.marker).as_u64().unwrap_or(0) < s.revision).collect();
     if cfg!(test) || stages.is_empty() {
         STARTED.store(true, Ordering::Relaxed);
         return;
@@ -281,15 +300,26 @@ pub fn maybe_start(lib: &crate::library_ui::LibraryView) {
                     let on = develop::highlight_rebuild::enabled_quattro();
                     list.retain(|c| on && has_stored(&cache, c));
                 }
+                if stage.name == HIGHLIGHT_RETURN.name {
+                    list.retain(|c| has_stored(&cache, c));
+                }
+                if stage.name == CLASSIC_HIGHLIGHTS.name {
+                    let on = develop::highlight_rebuild::enabled_classic();
+                    list.retain(|c| on && develop::highlight_rebuild::classic_released(&c.camera, None) && has_stored(&cache, c));
+                }
                 if stage.name == COLOR.name {
                     let done_revision = library::settings::value(COLOR.marker).as_u64().unwrap_or(0);
                     list.retain(|c| color_changed(&c.camera, done_revision) && has_stored(&cache, c));
                 }
+                let return_done = library::settings::value(HIGHLIGHT_RETURN.marker).as_u64().unwrap_or(0);
+                let returned: &dyn Fn(&Candidate) -> bool = &|c| return_changed(c, return_done);
                 let every: &dyn Fn(&Candidate) -> bool = &|_| true;
                 let is_affected: &dyn Fn(&Candidate) -> bool = if stage.name == COLOR.name || stage.name == MERRILL_HIGHLIGHTS.name {
                     every
                 } else if stage.name == GREY.name {
                     &grey_mismatch
+                } else if stage.name == HIGHLIGHT_RETURN.name {
+                    returned
                 } else {
                     &affected
                 };
@@ -735,6 +765,7 @@ mod tests {
         assert!(has_stored(&cache, &cands[0]) && !has_stored(&cache, &cands[1]));
         assert!((MERRILL_HIGHLIGHTS.selects)(Group::MerrillHighIso) && (MERRILL_HIGHLIGHTS.selects)(Group::MerrillMaybeSpp) && !(MERRILL_HIGHLIGHTS.selects)(Group::Quattro) && !(MERRILL_HIGHLIGHTS.selects)(Group::Classic));
         assert!((QUATTRO_HIGHLIGHTS.selects)(Group::Quattro) && !(QUATTRO_HIGHLIGHTS.selects)(Group::MerrillHighIso) && !(QUATTRO_HIGHLIGHTS.selects)(Group::Classic));
+        assert!((CLASSIC_HIGHLIGHTS.selects)(Group::Classic) && !(CLASSIC_HIGHLIGHTS.selects)(Group::Quattro));
         assert!((LOOK.selects)(Group::CameraLook) && !(LOOK.selects)(Group::Quattro) && (SIGMA.selects)(Group::Quattro) && !(SIGMA.selects)(Group::CameraLook));
         assert!((FILM.selects)(Group::FilmGrain) && !(SIGMA.selects)(Group::FilmGrain) && !(LOOK.selects)(Group::FilmGrain) && !(COLOR.selects)(Group::FilmGrain));
         assert!(!(FILM.selects)(Group::CameraLook) && !(FILM.selects)(Group::Quattro));

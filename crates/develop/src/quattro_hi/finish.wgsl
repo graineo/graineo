@@ -96,7 +96,8 @@ fn contrast_rows(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     var sum = 0.0;
-    for (var x = id.x - r; x <= id.x + r; x++) {
+    for (var kx = 0u; kx < 2u * r + 1u; kx++) {
+        let x = id.x - r + kx;
         sum += luma[id.y * s.x + x];
     }
     means[i] = trunc(sum / f32(2u * r + 1u) + 0.5);
@@ -110,7 +111,8 @@ fn contrast_apply(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     var sum = 0.0;
-    for (var y = id.y - r; y <= id.y + r; y++) {
+    for (var ky = 0u; ky < 2u * r + 1u; ky++) {
+        let y = id.y - r + ky;
         sum += means[y * s.x + id.x];
     }
     let mean = sum / f32(2u * r + 1u);

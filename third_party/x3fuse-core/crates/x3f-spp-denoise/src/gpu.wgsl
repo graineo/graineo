@@ -790,15 +790,12 @@ fn osf_ratio(@builtin(global_invocation_id) g: vec3<u32>) {
     } else if (x + 1u == P.cols && y >= 1u && y + 1u < P.rows) {
         v = b0[ix(t, P.cols - 1u, 0u)];
     } else if (x > 0u && y > 0u && x + 1u < P.cols && y + 1u < P.rows) {
-        var low = 3.4e38; var high = -3.4e38;
-        for (var yy = y - 1u; yy <= y + 1u; yy++) {
-            for (var xx = x - 1u; xx <= x + 1u; xx++) {
-                if (yy != y || xx != x) {
-                    let n = b0[ix(t, xx, yy)];
-                    low = min(low, n); high = max(high, n);
-                }
-            }
-        }
+        // graineo: the eight neighbours written out (see `apply_common` for the loops Direct3D skips)
+        let a = vec4<f32>(b0[ix(t, x - 1u, y - 1u)], b0[ix(t, x, y - 1u)], b0[ix(t, x + 1u, y - 1u)], b0[ix(t, x - 1u, y)]);
+        let b = vec4<f32>(b0[ix(t, x + 1u, y)], b0[ix(t, x - 1u, y + 1u)], b0[ix(t, x, y + 1u)], b0[ix(t, x + 1u, y + 1u)]);
+        let l4 = min(a, b); let h4 = max(a, b);
+        let low = min(min(l4.x, l4.y), min(l4.z, l4.w));
+        let high = max(max(h4.x, h4.y), max(h4.z, h4.w));
         if (v > high) { v = high; } else if (v < low) { v = low; }
     }
     let s = ld3_2(ix(t, x, y));
@@ -889,7 +886,8 @@ fn mm_h(@builtin(global_invocation_id) g: vec3<u32>) {
     let ok = border < P.rows - min(border, P.rows) && f < P.cols - min(border, P.cols);
     if (ok && y >= border && y + border < P.rows && x >= f && x < mm_cover(P.cols, f)) {
         hmax = b0[ix(t, x - f, y)]; hmin = hmax;
-        for (var xx = x - f + 1u; xx <= x + f; xx++) {
+        for (var kx = 1u; kx < 2u * f + 1u; kx++) {
+            let xx = x - f + kx;
             let v = b0[ix(t, xx, y)];
             hmax = max(hmax, v); hmin = min(hmin, v);
         }
@@ -911,7 +909,8 @@ fn mm_v(@builtin(global_invocation_id) g: vec3<u32>) {
         var vmax = 0.0; var vmin = 0.0;
         if (y >= f && y < mm_cover(P.rows, f)) {
             vmax = b0[ix(t, x, y - f)]; vmin = b1[ix(t, x, y - f)];
-            for (var yy = y - f + 1u; yy <= y + f; yy++) {
+            for (var ky = 1u; ky < 2u * f + 1u; ky++) {
+                let yy = y - f + ky;
                 vmax = max(vmax, b0[ix(t, x, yy)]);
                 vmin = min(vmin, b1[ix(t, x, yy)]);
             }
@@ -1130,10 +1129,12 @@ fn apply_common(t: u32, x: u32, y: u32, scale: vec3<f32>) {
     let i = ix(t, x, y);
     var hp = b1[i];
     if (x >= 2u && y >= 2u && x + 2u < P.cols && y + 2u < P.rows) {
-        var sum = 0.0;
-        for (var yy = y - 1u; yy <= y + 1u; yy++) {
-            for (var xx = x - 1u; xx <= x + 1u; xx++) { sum = sum + b0[ix(t, xx, yy)]; }
-        }
+        // graineo: the nine neighbours written out, row by row. Direct3D (Radeon R9 M370X) reduces the condition of an
+        // unsigned loop from `y - 1` to `y + 1` to `-1 <= 1`, false without a sign, and skips the loop: the image came out
+        // too bright here and black in `osf_ratio`. The test `wgsl_portable` forbids such loops.
+        var sum = b0[ix(t, x - 1u, y - 1u)] + b0[ix(t, x, y - 1u)] + b0[ix(t, x + 1u, y - 1u)];
+        sum = sum + b0[ix(t, x - 1u, y)] + b0[i] + b0[ix(t, x + 1u, y)];
+        sum = sum + b0[ix(t, x - 1u, y + 1u)] + b0[ix(t, x, y + 1u)] + b0[ix(t, x + 1u, y + 1u)];
         hp = b0[i] + sum / -9.0;
     }
     let s = ld3_3(i);

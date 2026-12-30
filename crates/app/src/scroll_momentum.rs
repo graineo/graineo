@@ -339,7 +339,7 @@ pub fn input(ctx: &egui::Context, raw: &mut egui::RawInput) {
     }
     let time = raw.time.unwrap_or_else(|| ctx.input(|i| i.time));
     let pass = ctx.cumulative_pass_nr();
-    let held = HELD.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|p| pass.saturating_sub(p) <= 1);
+    let held = HELD.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|p| crate::drawn_pass::recent(p, pass));
     let line = ctx.options(|o| o.input_options.line_scroll_speed);
     // every frame, so that the queue of the listener never grows
     let touch = crate::touchpad_contact::take();

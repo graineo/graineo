@@ -72,7 +72,7 @@ struct Dicts {
     cameras: HashMap<String, u32>,
     lenses: HashMap<String, u32>,
     formats: HashMap<String, u32>,
-    places: HashMap<String, u32>,
+    places: place_tree::Collector,
     years: HashMap<u16, u32>,
     months: [u32; 13],
     days: [u32; 32],
@@ -103,6 +103,7 @@ pub struct Builder {
     kw_parent: Vec<Option<u32>>,
     kw_direct: Vec<usize>,
     kw_ambiguous: HashSet<u32>,
+    places: place_tree::Places,
     kw: Vec<Vec<u32>>,
     persons: Vec<Vec<u32>>,
     bands: [Vec<Band>; 4],
@@ -116,7 +117,7 @@ impl Builder {
             cameras: HashMap::new(),
             lenses: HashMap::new(),
             formats: HashMap::new(),
-            places: HashMap::new(),
+            places: Default::default(),
             years: HashMap::new(),
             months: [NO_VALUE; 13],
             days: [NO_VALUE; 32],
@@ -145,6 +146,7 @@ impl Builder {
             kw_parent: Vec::new(),
             kw_direct: Vec::new(),
             kw_ambiguous: HashSet::new(),
+            places: Default::default(),
             kw: Vec::with_capacity(n),
             persons: Vec::with_capacity(n),
             bands: Default::default(),
@@ -207,8 +209,10 @@ impl Builder {
             if let Some(o) = &z.lens {
                 w[1] = text_value(&mut d.lenses, o, &mut names[1]);
             }
-            if let Some(o) = &z.place {
-                w[PLACE_COL] = text_value(&mut d.places, o, &mut names[PLACE_COL]);
+            let [tree, levels @ ..] = d.places.add(z.geo.as_ref());
+            w[PLACE_COL] = tree;
+            for (col, v) in PLACE_LEVEL_COLS.into_iter().zip(levels) {
+                w[col] = v;
             }
             if let Some(j) = z.year() {
                 let next = names[2].len() as u32;
@@ -244,6 +248,7 @@ impl Builder {
         }
         self.next = end;
         if end == rows.len() {
+            self.places = d.places.finish(names);
             self.phase = Phase::KeywordSetup;
             self.next = 0;
         }
@@ -369,6 +374,7 @@ impl Builder {
             kw_parent: std::mem::take(&mut self.kw_parent),
             kw_direct: std::mem::take(&mut self.kw_direct),
             kw_ambiguous: std::mem::take(&mut self.kw_ambiguous),
+            places: std::mem::take(&mut self.places),
             keyword_request: None,
             aesthetic_choice: None,
             aesthetic_offered: Vec::new(),
@@ -400,7 +406,7 @@ pub fn inputs_fingerprint(rows: &[Row], keywords: &[Keyword], keywords_per_image
         z.image.hash(&mut h);
         z.camera.hash(&mut h);
         z.lens.hash(&mut h);
-        z.place.hash(&mut h);
+        z.geo.as_ref().map(|g| g.hash).hash(&mut h);
         z.capture.hash(&mut h);
         z.format.hash(&mut h);
         (z.stars, z.label, z.aesthetic).hash(&mut h);

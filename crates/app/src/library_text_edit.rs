@@ -149,6 +149,14 @@ impl LibraryView {
         }
     }
 
+    /// A field was written: one that says where a photo was taken changes the rows, so the place filters, their counts
+    /// and a search by place follow.
+    pub(super) fn follow_location(&mut self, id: FieldId) {
+        if library::geo::is_location_field(id) {
+            self.reload();
+        }
+    }
+
     /// Set `id` of every selected photo to `text` (one ⌘Z).
     pub(super) fn commit_text(&mut self, id: FieldId, text: String, mixed: bool, actions: &mut Vec<Action>) {
         let text = text.trim().to_string();
@@ -199,6 +207,7 @@ impl LibraryView {
         let finished = move |b: &mut LibraryView, actions: &mut Vec<Action>, r: Result<(Vec<(i64, Own)>, Vec<(std::path::PathBuf, Own)>), String>| match r {
             Ok((before, viewed)) => {
                 b.text_generation += 1;
+                b.follow_location(id);
                 b.manage.push(library_manage::Undo::Texts { label: label.clone(), field: id, before, viewed });
                 b.last_was_rating = false;
                 actions.push(Action::Status(label.to_string()));

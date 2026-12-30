@@ -104,7 +104,7 @@ pub fn take_gpu_lost_notice() -> bool {
 /// discarded without any wgpu error (failed Metal command buffers, see [`absorb_failed_command_buffers`]). Every GPU
 /// job compares it before and after its work and discards its result when it moved; the processor computes instead.
 pub fn gpu_errors() -> u64 {
-    test_discard_hook();
+    test_backend_hooks();
     absorb_failed_command_buffers();
     ERRORS.load(Ordering::Acquire)
 }
@@ -149,6 +149,16 @@ pub fn set_discard_gpu_work(on: bool) {
     wgpu_hal::metal::set_discard_compute_submissions(on);
     #[cfg(not(target_os = "macos"))]
     let _ = on;
+}
+
+/// Test hook: from now on compute pipelines whose label contains one of `labels` are refused with an internal error, as by
+/// a driver whose shader compiler rejects a shader (macOS only; elsewhere without effect). `GRAINEO_GPU_FAIL=refuse:<label>`
+/// switches it on for a test run.
+pub fn refuse_gpu_pipelines(labels: &[&str]) {
+    #[cfg(target_os = "macos")]
+    wgpu_hal::metal::set_refused_compute_pipelines(labels.iter().map(|l| l.to_string()).collect());
+    #[cfg(not(target_os = "macos"))]
+    let _ = labels;
 }
 
 /// Share of the physical memory one GPU job may take at most. GPU buffers count towards the process on Apple
@@ -337,6 +347,10 @@ fn filled_buffer(device: &wgpu::Device, label: Option<&str>, contents: &[u8], us
 /// - `timeout-once` – the next wait for the card runs out ([`crate::gpu_queue`]);
 /// - `validation-once` – the next job asked for reports a validation error;
 /// - `other` – behaves as if the computer had a second adapter ([`crate::gpu_health`]);
+/// - `refuse:<label>` – compute pipelines whose label contains `<label>` are refused, as by a driver whose shader compiler
+///   rejects them; `refuse:` alone refuses all ([`refuse_gpu_pipelines`]);
+/// - `slow-setup@<s>` – building the shaders of a path takes that many seconds longer;
+/// - `hang-open` – opening the device never comes back (waited for 1 s only);
 /// - `discard` – all GPU computing work is silently dropped by the (patched) Metal backend ([`set_discard_gpu_work`]).
 pub(crate) fn test_hook() -> Option<String> {
     // read once (asked by every job): set before the first GPU job
@@ -354,6 +368,31 @@ pub(crate) fn test_hook() -> Option<String> {
 fn test_part(name: &str) -> Option<Option<f64>> {
     let v = test_hook()?;
     v.split(',').map(str::trim).find_map(|p| if p == name { Some(None) } else { p.strip_prefix(name)?.strip_prefix('@')?.parse().ok().map(Some) })
+}
+
+/// `hang-<place>` of [`test_hook`]: this thread never comes back, as inside a driver that is stuck.
+pub(crate) fn test_hang(place: &str) {
+    if test_part(&format!("hang-{place}")).is_some() {
+        loop {
+            std::thread::park();
+        }
+    }
+}
+
+/// `slow-setup@<s>` of [`test_hook`]: building the shaders of a path takes that much longer, as with a slow compiler.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn test_slow_setup() {
+    if let Some(Some(s)) = test_part("slow-setup") {
+        std::thread::sleep(std::time::Duration::from_secs_f64(s));
+    }
+}
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn test_slow_setup() {}
+
+/// The shorter patience of a simulated hang.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn test_patience() -> Option<std::time::Duration> {
+    test_part("hang-open").map(|_| std::time::Duration::from_secs(1))
 }
 
 /// A one-shot part of [`test_hook`] (`oom-once`, `timeout-once`, `validation-once`): `true` the first time it is asked.
@@ -375,12 +414,18 @@ fn test_alloc_failure() -> bool {
     *ON.get_or_init(|| test_hook().is_some_and(|v| v.split(',').any(|p| p.trim() == "alloc")))
 }
 
-fn test_discard_hook() {
+pub(crate) fn test_backend_hooks() {
     static DONE: std::sync::Once = std::sync::Once::new();
     DONE.call_once(|| {
         if test_hook().is_some_and(|v| v.split(',').any(|p| p.trim() == "discard")) {
             eprintln!("test (GRAINEO_GPU_FAIL=discard): GPU computing work is dropped unrun");
             set_discard_gpu_work(true);
+        }
+        let hook = test_hook().unwrap_or_default();
+        let refused: Vec<&str> = hook.split(',').filter_map(|p| p.trim().strip_prefix("refuse:")).collect();
+        if !refused.is_empty() {
+            eprintln!("test (GRAINEO_GPU_FAIL=refuse): GPU pipelines are refused: {refused:?}");
+            refuse_gpu_pipelines(&refused);
         }
     });
 }

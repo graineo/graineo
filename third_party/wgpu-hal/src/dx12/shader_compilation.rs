@@ -240,10 +240,16 @@ fn compile_fxc(
         compile_flags |= Fxc::D3DCOMPILE_DEBUG | Fxc::D3DCOMPILE_SKIP_OPTIMIZATION;
     }
 
+    // graineo: from the store, else with the loop hint; a shader FXC accepts only unrolled is compiled as it is
+    let stored = super::shader_store::file(source, raw_ep, full_stage, compile_flags);
+    if let Some(data) = stored.as_deref().and_then(super::shader_store::read) {
+        return Ok(data.as_slice().into());
+    }
+    let hinted = super::shader_store::with_loops_kept(source);
     let mut shader_data = None;
     let mut error = None;
-    let hr = fxc.compile(
-        source,
+    let mut hr = fxc.compile(
+        &hinted,
         source_name,
         raw_ep,
         full_stage,
@@ -251,10 +257,25 @@ fn compile_fxc(
         &mut shader_data,
         &mut error,
     )?;
+    if hr.is_err() && hinted != source {
+        (shader_data, error) = (None, None);
+        hr = fxc.compile(
+            source,
+            source_name,
+            raw_ep,
+            full_stage,
+            compile_flags,
+            &mut shader_data,
+            &mut error,
+        )?;
+    }
 
     match hr {
         Ok(()) => {
             let shader_data = super::D3DBlob(shader_data.unwrap());
+            if let Some(file) = &stored {
+                super::shader_store::write(file, unsafe { shader_data.as_slice() });
+            }
             Ok(unsafe { shader_data.as_slice() }.into())
         }
         Err(e) => {

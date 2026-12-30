@@ -26,9 +26,9 @@ pub fn glow(ui: &mut egui::Ui, s: &mut Settings) {
 }
 
 /// Hint of "Größe" (also the key of its help card).
-pub const SIZE_HINT: &str = "Wie weit das Leuchten reicht; ⌥ beim Ziehen zeigt die Ausbreitung und verstellt fein";
+pub const SIZE_HINT: &str = "Wie weit das Leuchten reicht; ⌥ beim Ziehen zeigt die Ausbreitung";
 /// Hint of "Schwelle" (also the key of its help card).
-pub const THRESHOLD_HINT: &str = "Nur was heller ist, leuchtet; ⌥ beim Ziehen zeigt die betroffenen Bereiche und verstellt fein";
+pub const THRESHOLD_HINT: &str = "Nur was heller ist, leuchtet; ⌥ beim Ziehen zeigt die betroffenen Bereiche";
 
 /// The slider "Größe" wherever it is drawn (the Effects section and its favourite); dragged with ⌥ it shows the
 /// reach of the glow in grey ([`crate::slider_reveal`]).

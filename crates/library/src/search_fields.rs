@@ -39,7 +39,7 @@ const fn f(id: &'static str, short: &'static str, aliases: &'static [&'static st
 use FieldKind::{Date, Number, Text, Word};
 
 /// All fields in the order of the help card and of the suggestions for a bare ":".
-pub const FIELD_DEFS: [FieldDef; 33] = [
+pub const FIELD_DEFS: [FieldDef; 36] = [
     f("camera", "cam", &["kamera", "appareil", "camara", "カメラ"], Text),
     f("lens", "ln", &["objektiv", "objectif", "objetivo", "レンズ"], Text),
     f("aperture", "ap", &["blende", "f", "ouverture", "apertura", "絞り"], Number),
@@ -56,6 +56,10 @@ pub const FIELD_DEFS: [FieldDef; 33] = [
     f("keyword", "kw", &["stichwort", "keywords", "motcle", "mot-cle", "palabraclave", "キーワード"], Text),
     f("person", "pe", &["personne", "persona", "人物"], Text),
     f("place", "pl", &["ort", "lieu", "lugar", "場所"], Text),
+    // the levels of a photo's location (`crate::geo`)
+    f("country", "co", &["land", "pays", "pais", "国"], Text),
+    f("region", "rg", &["bundesland", "state", "province", "provinz", "provincia", "地域"], Text),
+    f("city", "ci", &["stadt", "ville", "ciudad", "都市"], Text),
     f("album", "al", &["sammlung", "collection", "coleccion", "アルバム"], Text),
     f("folder", "fol", &["ordner", "dossier", "carpeta", "フォルダ"], Text),
     f("rating", "rt", &["sterne", "stars", "bewertung", "note", "etoiles", "valoracion", "estrellas", "評価"], Number),

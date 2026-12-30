@@ -162,6 +162,9 @@ mod view_exif;
 #[path = "view_folder_library.rs"]
 pub mod view_folder_library;
 #[cfg(test)]
+#[path = "grid_width_test.rs"]
+mod grid_width_test;
+#[cfg(test)]
 #[path = "add_folder_test.rs"]
 mod add_folder_test;
 #[cfg(test)]
@@ -1846,8 +1849,8 @@ impl LibraryView {
                         self.sort_by_field(id);
                     }
                 }
-                "lens" | "camera" => {
-                    let k = if k == "lens" { 1 } else { 0 };
+                "lens" | "camera" | "place" | "country" | "region" | "city" => {
+                    let k = ["camera", "lens", "place", "country", "region", "city"].iter().position(|x| *x == k).map_or(0, |i| [0, 1, 13, 14, 15, 16][i]);
                     self.facets_now();
                     if let Some(f) = &mut self.facets {
                         f.choose_name(k, v);
@@ -4964,22 +4967,20 @@ impl LibraryView {
     /// without a selection and for the single views.
     /// Context menu of a photo outside the grid (filmstrip, single image): the same entries as in the grid.
     pub fn photo_menu_for(&self, ui: &mut egui::Ui, image: i64, present: bool) -> Option<Menu> {
-        photo_menu(ui, self.browse_menu(image), self.quick_possible(image).then(|| self.quick.contains(&image)), present, self.can_paste, self.meta_copy.has_clip(), self.removable_collection().as_deref(), self.is_merged_image(image), self.compare_count(image), self.process_update_why(image), self.reorder_menu(image))
+        photo_menu(ui, self.browse_menu(image), self.quick_possible(image).then(|| self.quick.contains(&image)), present, self.can_paste, self.meta_copy.has_clip(), self.removable_collection().as_deref(), self.is_merged_image(image), self.compare_count(image), self.process_update_offer(image), self.reorder_menu(image))
     }
 
-    /// Why "Auf Bildberechnung 1.8 umstellen" for `image` (its selection, if it belongs to one: the photos the command
-    /// acts on) would change nothing: `None` while one of them has an edit of an older process version, as stored in
-    /// the library (with changes not written yet). A photo of a viewed folder is not in the library: unknown, the entry
-    /// stays active. Read only while the menu is drawn, at most once a second per selection.
-    fn process_update_why(&self, image: i64) -> Option<String> {
+    /// The entry "Auf Bildberechnung … umstellen" for `image` (its selection, if it belongs to one: the photos the
+    /// command acts on), from the edits as stored in the library (with changes not written yet). A photo of a viewed
+    /// folder is not in the library: unknown, the entry stays active. Read only while the menu is drawn, at most once a second per selection.
+    fn process_update_offer(&self, image: i64) -> crate::process_ui::Offer {
         let images = if self.selection.len() > 1 && self.selection.contains(&image) { self.selection() } else { vec![image] };
         if images.iter().any(|&i| view_folder_guard::viewed(i)) {
-            return None;
+            return crate::process_ui::Offer::Update;
         }
-        let rows: Vec<(i64, Option<String>)> = images.iter().filter_map(|&i| self.row_of_image(i)).map(|r| (r.file, r.copy.clone())).collect();
-        let n = rows.len();
-        let outdated = crate::process_ui::cached_outdated(&rows, || crate::process_ui::any_outdated(rows.iter().map(|(f, c)| library::store::develop(*f, c.as_deref())).collect::<Vec<_>>().iter().map(|j| j.as_deref())));
-        (!outdated).then(|| crate::process_ui::already_current(n))
+        let (rows, cameras): (Vec<(i64, Option<String>)>, Vec<_>) = images.iter().filter_map(|&i| self.row_of_image(i)).map(|r| ((r.file, r.copy.clone()), crate::process_ui::camera_of(r.camera.as_deref().unwrap_or_default()))).unzip();
+        let outdated = crate::process_ui::cached_outdated(&rows, || crate::process_ui::any_outdated(rows.iter().zip(&cameras).map(|((f, c), camera)| (*camera, library::store::develop(*f, c.as_deref())))));
+        crate::process_ui::offer(&cameras, outdated)
     }
 
     /// How many photos "Vergleichen" on `image` would compare: the selection if the photo belongs to it, else 1.
@@ -6187,15 +6188,21 @@ impl LibraryView {
         // (before: the right card ran under the edge)
         let full = self.centre_width.min(ui.available_width());
         let info_rows = crate::cell_info::extra_height(crate::cell_info::shown().len());
+        self.refresh_groups();
+        let gap = ui.spacing().item_spacing.y;
+        // the story band takes its height off the grid, only while it is shown (no jumping while scrolling)
+        let story_shown = self.story_band_shown();
+        let view_h = if story_shown { (ui.available_height() - grid_story_band::BAND_H - 2.0).max(60.0) } else { ui.available_height() };
+        // counted with the group headings and the rows each group leaves unfinished: without them a few photos in
+        // several groups seemed to fit, the scroll bar came all the same and cut off the last column
         let fits = |w: f32| {
             let columns = ((w / self.cell_size).floor() as usize).max(1);
-            let rows = self.visible.len().div_ceil(columns) + if self.sem_from.is_some() { 2 } else { 0 };
-            rows as f32 * (cell_height(w / columns as f32, info_rows) + ui.spacing().item_spacing.y) <= ui.available_height()
+            let pitch = cell_height(w / columns as f32, info_rows) + gap;
+            self.grid_shape().height(columns, pitch, crate::grid_rows::SEP_H + gap, crate::grid_rows::HEAD_H + gap, gap) <= view_h
         };
         // the jump bar takes a lane of its own (grid_jump_bar.rs) when it is on, applies, has ≥ 2 groups and the grid
         // scrolls: then the grid is narrower by the lane, and the lane stands in place of the scroll bar
         let fits_full = fits(full);
-        self.refresh_groups();
         let lane = self.jump_bar.on && self.jump_bar_applies() && self.jump_bar.groups(self.visible_gen).is_some_and(|g| g.len() >= 2) && !fits_full;
         let width = grid_width(full, lane, fits_full);
         let columns = ((width / self.cell_size).floor() as usize).max(1);
@@ -6222,10 +6229,8 @@ impl LibraryView {
         #[cfg(test)]
         self.test_cells.clear();
         let mut area = egui::ScrollArea::vertical().id_salt("bib-raster").auto_shrink([false; 2]);
-        // the story band takes its height off the grid, only while it is shown (no jumping while scrolling)
-        let story_shown = self.story_band_shown();
         if story_shown {
-            area = area.max_height((ui.available_height() - grid_story_band::BAND_H - 2.0).max(60.0));
+            area = area.max_height(view_h);
         }
         if let Some(y) = self.story.scroll.take() {
             area = area.vertical_scroll_offset(y);
@@ -6261,7 +6266,6 @@ impl LibraryView {
         // row pitch of show_rows: cell height plus the spacing between rows
         let pitch = cell_h + ui.spacing().item_spacing.y;
         // The separator row is low (grid_rows::SEP_H), the rows after it move up
-        let gap = ui.spacing().item_spacing.y;
         // the cache is taken out for the call: the shape borrows the list and the month groups
         let mut cache = std::mem::take(&mut self.grid_rows);
         let layout = cache.get(self.grid_shape(), columns, pitch, crate::grid_rows::SEP_H + gap, crate::grid_rows::HEAD_H + gap);
@@ -6439,7 +6443,7 @@ impl LibraryView {
                         // free space, which would clear the selection)
                         cell_hovered |= resp.contains_pointer() || resp.context_menu_opened();
                         resp.context_menu(|ui| {
-                            if let Some(m) = photo_menu(ui, self.browse_menu(z.image), (z.folder != VIEW_FOLDER).then(|| self.quick.contains(&z.image)), z.status == 0, self.can_paste, self.meta_copy.has_clip(), self.removable_collection().as_deref(), z.status as i64 == library::merge::STATUS_VIRTUAL, self.compare_count(z.image), self.process_update_why(z.image), self.reorder_menu(z.image)) {
+                            if let Some(m) = photo_menu(ui, self.browse_menu(z.image), (z.folder != VIEW_FOLDER).then(|| self.quick.contains(&z.image)), z.status == 0, self.can_paste, self.meta_copy.has_clip(), self.removable_collection().as_deref(), z.status as i64 == library::merge::STATUS_VIRTUAL, self.compare_count(z.image), self.process_update_offer(z.image), self.reorder_menu(z.image)) {
                                 menu = Some((m, z.image));
                             }
                             if let Some(c) = self.series_menu(ui, z.image) {
@@ -8682,7 +8686,7 @@ impl LibraryView {
         egui::Area::new(egui::Id::new("test-photo-menu")).order(egui::Order::Foreground).fixed_pos(at).show(ui.ctx(), |ui| {
             egui::Frame::menu(ui.style()).show(ui, |ui| {
                 ui.set_width(300.0);
-                let _ = photo_menu(ui, self.browse_menu(a), self.quick_possible(a).then(|| self.quick.contains(&a)), present, self.can_paste, self.meta_copy.has_clip(), self.removable_collection().as_deref(), self.is_merged_image(a), self.compare_count(a), self.process_update_why(a), self.reorder_menu(a));
+                let _ = photo_menu(ui, self.browse_menu(a), self.quick_possible(a).then(|| self.quick.contains(&a)), present, self.can_paste, self.meta_copy.has_clip(), self.removable_collection().as_deref(), self.is_merged_image(a), self.compare_count(a), self.process_update_offer(a), self.reorder_menu(a));
             });
         });
         // the submenu "Auto anwenden ▸" beside it, as when the pointer rests on its entry
@@ -8788,11 +8792,11 @@ fn auto_menu(ui: &mut egui::Ui) -> Option<Menu> {
 /// `merged`: the photo is a merged one (HDR): its own entries come first.
 /// `selected`: photos "Vergleichen" would compare (the selection the photo belongs to; 1 = only this one).
 /// `browse`: the entry of a photo of a viewed folder (add it to the library, or show it there), at the top.
-/// `update_why`: why "Auf Bildberechnung 1.8 umstellen" is greyed (every photo it would act on is current already).
+/// `update`: what to show for "Auf Bildberechnung … umstellen" of the photos it would act on.
 /// `order`: the submenu "Ordnen" of the own sequence (grid_reorder.rs), per move whether it changes anything, or locked by
 /// the sort order; `None`: not offered.
 #[allow(clippy::too_many_arguments)]
-fn photo_menu(ui: &mut egui::Ui, browse: Option<view_folder_library::BrowseMenu>, in_quick: Option<bool>, present: bool, can_paste: bool, can_paste_meta: bool, collection: Option<&str>, merged: bool, selected: usize, update_why: Option<String>, order: Option<grid_reorder::OrderMenu>) -> Option<Menu> {
+fn photo_menu(ui: &mut egui::Ui, browse: Option<view_folder_library::BrowseMenu>, in_quick: Option<bool>, present: bool, can_paste: bool, can_paste_meta: bool, collection: Option<&str>, merged: bool, selected: usize, update: crate::process_ui::Offer, order: Option<grid_reorder::OrderMenu>) -> Option<Menu> {
     use crate::shortcuts::display;
     let mut chosen = None;
     match &browse {
@@ -8868,8 +8872,13 @@ fn photo_menu(ui: &mut egui::Ui, browse: Option<view_folder_library::BrowseMenu>
     // the four buttons of the auto row under the histogram for the selection, beside the other commands that change
     // the settings of several photos; "Alle vier" runs them in the order of the row
     let auto = ui.menu_button(crate::tr("Auto anwenden"), auto_menu).inner.flatten();
-    // only while one of the photos has an older process version; otherwise greyed with the reason
-    let update = lr::menu_item_why(ui, &crate::process_ui::update_label(), "", update_why.is_none(), update_why.as_deref().unwrap_or("")).then_some(Menu::UpdateProcess);
+    use crate::process_ui::Offer;
+    let update = match update {
+        Offer::Hidden => false,
+        Offer::Update => lr::menu_item_why(ui, &crate::process_ui::update_label(), "", true, ""),
+        Offer::Current(why) => lr::menu_item_why(ui, &crate::process_ui::update_label(), "", false, &why),
+    }
+    .then_some(Menu::UpdateProcess);
     if [Menu::Similar, Menu::Time, Menu::Reread].iter().any(shown) {
         ui.separator();
     }
@@ -11665,6 +11674,7 @@ mod date_tests {
             sidecar_jpeg: None,
             jpeg_for: None,
             place: None,
+            geo: None,
         }
     }
 

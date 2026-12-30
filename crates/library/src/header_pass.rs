@@ -34,6 +34,8 @@ pub struct Pass {
     pub exif: usize,
     /// files that got a place name (they go into the search index)
     pub named: Vec<i64>,
+    /// files whose texts say where they were taken (the place filters follow)
+    pub located: usize,
 }
 
 struct Open {
@@ -117,6 +119,7 @@ pub fn run(db: &Db, max: usize, cancel: &AtomicBool, pace: &dyn Fn() -> Pace, pr
         })?;
         out.named.extend(named);
         out.exif += read.iter().filter(|r| r.exif.is_some()).count();
+        out.located += read.iter().filter(|r| r.text.as_ref().is_some_and(|t| t.fields.texts.iter().any(|(id, _)| crate::geo::is_location_field(*id)))).count();
         out.done += read.len();
         progress(&out, total);
         if cancel.load(Ordering::Relaxed) {

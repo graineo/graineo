@@ -2234,6 +2234,11 @@ impl RawDoc {
         self.full_detail.lock().unwrap().as_ref().is_some_and(|(k, _)| *k == self.detail_key(s))
     }
 
+    /// Camera RGB, white-balanced as shot, to linear sRGB: the plain colour of the photo, without look or settings.
+    pub fn shot_to_srgb(&self) -> M3 {
+        color::mul(&color::xyz_d50_to(&color::srgb_to_xyz_d65()), &self.cam_xyz_shot)
+    }
+
     pub fn lum(&self) -> [f32; 3] {
         let ws = color::rec2020_to_xyz_d65();
         let m = color::mul(&color::xyz_d50_to(&ws), &self.cam_xyz_shot);
@@ -2363,7 +2368,7 @@ impl RawDoc {
         let m=develop::film::margin(&s.film,st.w,st.h);let ex=x.saturating_sub(m);let ey=y.saturating_sub(m);let ew=(x+w+m).min(st.w)-ex;let eh=(y+h+m).min(st.h)-ey;
         let map=st.mask(self.lum());let mut px=Vec::with_capacity(ew*eh*3);let mut mk=Vec::with_capacity(ew*eh*3);
         for yy in ey..ey+eh {for xx in ex..ex+ew{px.extend_from_slice(&st.px[yy*st.w+xx]);mk.extend_from_slice(&[map[yy*st.w+xx];3]);}}
-        let make=|data|develop::Linear{ mono: false, haze: None, toneq: None, fog: None,width:ew,height:eh,data,detail:None};
+        let make=|data|develop::Linear{ mono: false, haze: None, toneq: None, fog: None, highlights: None,width:ew,height:eh,data,detail:None};
         let up=develop::grain_detail::upscale(&make(px),factor)?;let mask=develop::grain_detail::upscale(&make(mk),factor)?;
         let px:Vec<[f32;3]>=up.data.chunks_exact(3).map(|p|[p[0],p[1],p[2]]).collect();let mk:Vec<f32>=mask.data.chunks_exact(3).map(|p|p[0]).collect();
         let geo=Geo{detail:self.detail_for(s,None),..develop::grain_detail::geometry([st.w,st.h],[ex,ey],self.orientation,factor)};
@@ -2730,7 +2735,7 @@ impl RawDoc {
     /// `output` + `render_finished_haze`: below full intensity blended against `base` (the output without film).
     /// `None`: the film failed or the base is missing – the caller computes on the CPU (which reports the error).
     fn film_from_scene(&self, se: &Settings, data: Vec<f32>, w: usize, h: usize, geo: Geo, base: impl FnOnce() -> Option<Vec<u16>>) -> Option<Rgb16> {
-        let scene = develop::Linear { mono: false, haze: None, toneq: None, fog: None, width: w, height: h, data, detail: None };
+        let scene = develop::Linear { mono: false, haze: None, toneq: None, fog: None, highlights: None, width: w, height: h, data, detail: None };
         let mut img = develop::film::develop(&scene, &se.film, geo).ok()?;
         if se.profile_amount < 1.0 {
             let b = Rgb16 { width: w, height: h, data: base()? };

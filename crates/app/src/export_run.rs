@@ -119,7 +119,7 @@ impl App {
                     st.output_filter = self.export_resize;
                     st.output_sharpen = if self.export_format.is_finished_image() { self.export_sharpen } else { Default::default() };
                     st.output_watermark = mark.as_ref().map(|(spec, assets)| self.export_watermark_for(i, assets, spec));
-                    engine::output::without_tone_eq_mask(&mut st);
+                    engine::output::without_views(&mut st);
                     (self.entries[i].path.clone(), st, self.entries[i].image, self.entries[i].meta.clone())
                 })
                 .collect::<Vec<_>>();

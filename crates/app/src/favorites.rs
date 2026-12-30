@@ -2,7 +2,7 @@
 //! ([`crate::slider_registry`]) adds it to the section "Favoriten" or removes it. The section appears once there is a
 //! favourite for the photo shown (top of the panel by default; moved, folded and detached like every section, solo
 //! mode included). Its sliders are the same controls as at their original place, which they keep: one value, the
-//! same help card, double-click reset and ⌥ fine steps; hovering one lights up its twin.
+//! same help card, double-click reset and ⇧ fine steps; hovering one lights up its twin.
 //!
 //! Order: drag a favourite by its name (an insertion line shows the place, nothing moves until release; Esc cancels) –
 //! the same drag machine as the section headers (`sections::drag`, `Source::Row`, list `model::FAVORITES_LIST`).

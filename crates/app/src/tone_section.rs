@@ -18,7 +18,7 @@ use crate::sections::head::AutoChip;
 pub const TITLE: &str = "Tonwert";
 
 /// The register's sliders of the section, in the order they are shown; the HDR row follows them.
-pub const ROWS: [&str; 7] = ["tone.exposure", "tone.contrast", "tone.highlights", "tone.shadows", "tone.whites", "tone.blacks", "tone.fill_light"];
+pub const ROWS: [&str; 8] = ["tone.exposure", "tone.contrast", "tone.highlights", "tone.highlight_return", "tone.shadows", "tone.whites", "tone.blacks", "tone.fill_light"];
 
 /// The pipeline of the open photo as far as the section needs it.
 #[derive(Clone, Copy)]
@@ -53,6 +53,7 @@ pub fn changed(s: &Settings) -> bool {
     s.exposure != d.exposure
         || s.contrast != d.contrast
         || s.highlight != d.highlight
+        || s.highlight_return != d.highlight_return
         || s.shadow != d.shadow
         || s.raw.whites != d.raw.whites
         || s.raw.blacks != d.raw.blacks
@@ -66,6 +67,7 @@ pub fn reset(s: &mut Settings) {
     s.exposure = d.exposure;
     s.contrast = d.contrast;
     s.highlight = d.highlight;
+    s.highlight_return = d.highlight_return;
     s.shadow = d.shadow;
     s.raw.whites = d.raw.whites;
     s.raw.blacks = d.raw.blacks;
@@ -106,7 +108,7 @@ mod tests {
         assert_eq!(ids, ROWS.to_vec());
         for id in ROWS {
             let e = crate::slider_registry::find(id).unwrap();
-            assert!(e.available(false) && e.available(true), "{id} for every photo");
+            assert!(e.available(false) && (e.available(true) || id == "tone.highlight_return"), "{id} for every photo");
         }
     }
 
@@ -127,10 +129,11 @@ mod tests {
     /// Each field of the section marks the header and goes back with the reset; other sections are left alone.
     #[test]
     fn changed_and_reset_cover_every_field() {
-        let edits: [fn(&mut Settings); 8] = [
+        let edits: [fn(&mut Settings); 9] = [
             |s| s.exposure = 0.5,
             |s| s.contrast = -0.3,
             |s| s.highlight = 0.2,
+            |s| develop::highlight_return::set_own(s, 0.0),
             |s| s.shadow = -0.4,
             |s| s.raw.whites = 0.1,
             |s| s.raw.blacks = -0.1,

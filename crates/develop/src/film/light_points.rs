@@ -27,7 +27,7 @@ pub fn light_points(width: usize, height: usize) -> Linear {
             }
         }
     }
-    Linear { mono: false, haze: None, toneq: None, fog: None,
+    Linear { mono: false, haze: None, toneq: None, fog: None, highlights: None,
         width: w,
         height: h,
         data,

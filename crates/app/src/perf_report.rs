@@ -189,7 +189,7 @@ fn stage_name(id: &str) -> &'static str {
     match id {
         "read" => crate::tr("Datei lesen"),
         "x3f_parse" | "decode" | "calibration" | "defects" | "open" => crate::tr("Öffnen"),
-        "first_linear" | "first_develop" | "first_detail" | "first_render" => crate::tr("Erstes Bild"),
+        "first_linear" | "first_highlights" | "first_develop" | "first_detail" | "first_render" => crate::tr("Erstes Bild"),
         "base_gpu" => crate::tr("Exakte Basis (Grafikkarte)"),
         "base_cpu" => crate::tr("Exakte Basis (Prozessor)"),
         "fitted" => crate::tr("Eingepasste Ansicht"),

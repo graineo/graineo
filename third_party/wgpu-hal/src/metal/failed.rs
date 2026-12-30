@@ -14,6 +14,8 @@
 //!
 //! Test hook: [`set_discard_compute_submissions`] drops the command buffers of every submission that contains a
 //! compute pass without running them, and counts them as failed – the silent case, without a real driver error.
+//! Test hook: [`set_refused_compute_pipelines`] refuses compute pipelines by label, as a driver whose shader compiler
+//! rejects a shader that wgpu accepted (seen with Direct3D's FXC).
 
 use alloc::{string::String, vec::Vec};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -41,6 +43,19 @@ pub fn last_command_buffer_failure() -> String {
 /// failed (as if the driver had aborted it). Its fence still advances, as with a real abort.
 pub fn set_discard_compute_submissions(on: bool) {
     DISCARD_COMPUTE.store(on, Ordering::Relaxed);
+}
+
+static REFUSED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Test hook: from now on every compute pipeline whose label contains one of `labels` is refused (an internal error of
+/// wgpu, as from a driver's shader compiler). An empty list switches it off.
+pub fn set_refused_compute_pipelines(labels: Vec<String>) {
+    *REFUSED.lock() = labels;
+}
+
+pub(super) fn refused_compute_pipeline(label: Option<&str>) -> bool {
+    let refused = REFUSED.lock();
+    refused.iter().any(|r| label.unwrap_or("").contains(r.as_str()))
 }
 
 pub(super) fn discard_compute_submissions() -> bool {

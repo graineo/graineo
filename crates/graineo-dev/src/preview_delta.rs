@@ -71,12 +71,31 @@ pub fn run(file: &str, out: &str, flags: &[String]) -> Result<()> {
         name.push_str(&format!("-ev{ev}"));
     }
     std::fs::create_dir_all(out)?;
-    let mut session = Session::open(file).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let clock = std::time::Instant::now();
+    let session = Session::open(file).map_err(|e| anyhow::anyhow!("{e}"))?;
     let path = std::path::PathBuf::from(file);
+    let mut steps = vec![("open", clock.elapsed())];
     let t = std::time::Instant::now();
+    let mut last = t;
+    let mut step = |name| {
+        steps.push((name, last.elapsed()));
+        last = std::time::Instant::now();
+    };
     let (small, factor) = session.preview_linear(EDGE);
+    step("layers");
+    let small = session.with_highlights(small, factor);
+    step("highlights");
     let own = if plain { Settings { denoise: false, ..s.clone() } } else { s.clone() };
-    let fast = Preview::developed_at(small, factor, &session.cal, &own, &path).render(&session.cal, &s);
+    let preview = Preview::developed_at(small, factor, &session.cal, &own, &path);
+    step("noise reduction, lens");
+    let fast = preview.render(&session.cal, &s);
+    step("first render");
+    // a slider moves
+    for i in 1..=5 {
+        std::hint::black_box(preview.render(&session.cal, &Settings { exposure: s.exposure - 0.1 * f64::from(i), ..s.clone() }));
+    }
+    step("five more renders");
+    println!("{name}: {}", steps.iter().map(|(n, d)| format!("{n} {:.0} ms", d.as_secs_f64() * 1e3)).collect::<Vec<_>>().join(", "));
     let t_fast = t.elapsed().as_secs_f64();
     let t = std::time::Instant::now();
     let base = session.ensure_spp(&s).map_err(anyhow::Error::msg)?;

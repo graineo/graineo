@@ -63,7 +63,7 @@ impl Gpu {
             .collect();
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("foveon wavelet"), entries: &entries });
         let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
-        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let scope = pools::gpu_scope::ErrorScope::open(&device);
         // SAFETY (loops of `foveon_wavelet_gpu.wgsl`): bounded by fixed counts (taps, bins, buckets)
         // or by the image size.
         let module = unsafe { pools::trusted_shader(&device, "foveon wavelet", include_str!("foveon_wavelet_gpu.wgsl")) };
@@ -72,7 +72,7 @@ impl Gpu {
             .chain(MORE.iter())
             .map(|e| (*e, device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(e), layout: Some(&pl), module: &module, entry_point: Some(e), compilation_options: Default::default(), cache: pools::pipeline_cache() })))
             .collect();
-        if let Some(e) = pollster::block_on(scope.pop()) {
+        if let Some(e) = scope.pop() {
             return Err(pools::NoDevice::Failed(format!("shader not usable: {e}")));
         }
         Ok(Gpu { device, queue, layout, pipes, max_buffer: dev.max_buffer, dev, pool: pools::BufferPool::new() })
@@ -504,7 +504,7 @@ pub(crate) fn denoise(data: &mut [f32], w: usize, h: usize, white: f32, p: &Para
         }
     }
     let tab = job.filled(&g.queue, "fw tables", bytemuck::cast_slice(&table), rw);
-    let scope = dev.push_error_scope(wgpu::ErrorFilter::Validation);
+    let scope = pools::gpu_scope::ErrorScope::open(&dev);
     let steps_timing = (timing && std::env::var_os("GRAINEO_FW_TIMING").is_some_and(|v| v == "steps")).then(sysdirs::clock::Instant::now);
     let mut run = Run {
         g,
@@ -583,7 +583,7 @@ pub(crate) fn denoise(data: &mut [f32], w: usize, h: usize, white: f32, p: &Para
         read.unmap();
         run.mark("download");
     }
-    if let Some(e) = pollster::block_on(scope.pop()) {
+    if let Some(e) = scope.pop() {
         eprintln!("foveon wavelet on the GPU failed, the processor computes: {e}");
         return None;
     }

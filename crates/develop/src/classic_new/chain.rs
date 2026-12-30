@@ -91,15 +91,22 @@ fn flow(file: &X3fFile, m: &Meta, wb: &str, mode: &str, rotation: u32, variant: 
     let e = |gray| Input { camf: m.camf, props: m.props, wb, adobe: m.adobe, auto_neutral: None, gray_mean: gray };
     let k0 = calibration::calc(&e(None))?;
     // sensor correction (also keeps the grey mean for incandescent light at high ISO)
-    let neutral_swapped = super::correction_new(&mut img, w, h, m, wb, variant)?;
+    let (neutral_swapped, clipped) = super::correction_new(&mut img, w, h, m, wb, variant)?;
     clock.step("sensor correction");
     dump(dir, "calibration.layers", &img);
     super::repair(&mut img, w, h, m);
     clock.step("defects");
     dump(dir, "repair.layers", &img);
+    // clipped highlights: reconstructed from the layers around them, or faded into grey below
+    let rebuilt = clipped.is_some();
+    if let Some(c) = clipped {
+        c.reconstruct(&mut img, w, h);
+        clock.step("clipped highlights");
+        dump(dir, "rescue.layers", &img);
+    }
     // highlights and speckle removal (the step decides its way itself: long exposure or exposure over the camera's
     // limit); on the graphics card when allowed, see `chain_gpu`
-    let steps = chain_gpu::Steps { highlights: super::highlights_new(&img, m, wb)?, despeckle: super::despeckle(m, k0.iso.bulb) };
+    let steps = chain_gpu::Steps { highlights: if rebuilt { None } else { super::highlights_new(&img, m, wb)? }, despeckle: super::despeckle(m, k0.iso.bulb) };
     if dir.is_some() {
         // intermediate results: each step on its own (processor)
         chain_gpu::cpu(&mut img, w, h, chain_gpu::Steps { despeckle: None, ..steps });

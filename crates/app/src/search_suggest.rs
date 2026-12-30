@@ -86,6 +86,9 @@ pub fn field_text(id: &str) -> (&'static str, &'static str) {
         "keyword" => (crate::tr("Stichwort"), crate::tr("Stichwort und alle darunter")),
         "person" => (crate::tr("Person"), crate::tr("Erkannte Person oder Personen-Stichwort")),
         "place" => (crate::tr("Ort"), crate::tr("Stichwort unter „Orte“")),
+        "country" => (crate::tr("Land"), crate::tr("Name oder Ländercode")),
+        "region" => (crate::tr("Region"), crate::tr("Bundesland oder Region")),
+        "city" => (crate::tr("Stadt"), crate::tr("Name der Stadt")),
         "album" => (crate::tr("Sammlung"), crate::tr("Name einer Sammlung")),
         "folder" => (crate::tr("Ordner"), crate::tr("Teil des Ordnerpfads")),
         "rating" => (crate::tr("Sterne"), crate::tr("Bewertung 0–5")),
@@ -382,6 +385,17 @@ impl LibraryView {
         list
     }
 
+    /// Names of a level of the location (`library::geo`) with how many photos lie there, most frequent first.
+    fn geo_names(&self, level: usize) -> Vec<(String, String, Option<usize>)> {
+        let mut count: HashMap<&str, (&str, usize)> = HashMap::new();
+        for p in self.rows.iter().filter_map(|z| z.geo.as_ref()?.parts[level].as_ref()) {
+            count.entry(&p.key).or_insert((&p.text, 0)).1 += 1;
+        }
+        let mut names: Vec<(&str, usize)> = count.into_values().collect();
+        names.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+        names.into_iter().map(|(n, c)| (n.to_string(), n.to_string(), Some(c))).collect()
+    }
+
     /// Camera or lens names of the rows with how many photos carry them (no catalogue: the index is not there).
     fn row_names(&self, kind: Kind, part: &str) -> Vec<(String, String, Option<usize>)> {
         let mut count: HashMap<&str, usize> = HashMap::new();
@@ -429,6 +443,9 @@ impl LibraryView {
             let values: Vec<(String, String, Option<usize>)> = match (Kind::of_field(def.id), def.id) {
                 (_, "format") => self.formats.iter().map(|(n, c)| (n.clone(), n.clone(), Some(*c))).collect(),
                 (_, "year") => self.years.keys().rev().map(|j| (j.to_string(), j.to_string(), None)).collect(),
+                (_, "country") => self.geo_names(library::geo::COUNTRY),
+                (_, "region") => self.geo_names(library::geo::REGION),
+                (_, "city") => self.geo_names(library::geo::CITY),
                 (Some(kind @ (Kind::Camera | Kind::Lens)), _) if !catalog => self.row_names(kind, &part),
                 (Some(kind), _) => index.as_deref().map(|i| values(i, kind, &part)).unwrap_or_default().into_iter().map(|(n, c)| (n.clone(), n, Some(c))).collect(),
                 _ => fixed_values(def.id).into_iter().map(|(v, t)| (v, t, None)).collect(),

@@ -42,8 +42,8 @@ use crate::{Linear, SppKey};
 /// bracket levelled to its base exposure (the stored base of an X3I carries the factor in its calibration); 13 = Quattro
 /// capture ISO 400–3200 on the high-ISO path (outlier repair, first stage on the stored values, own brightness smoothing); 14 = Quattro high-ISO
 /// path with the maker's outlier repair, grid brightness share and from ISO 6400 on as well; 15 = Quattro from capture ISO
-/// 400 on through the full chain of the maker's software; 16 = log-domain residual gain and colour gate, highlight pixels from the same layer only; 17 = Classic highlights (clipping level of small clipped lights, later fade), SD9 coring and white balance exposure time; 18 = dp Quattro highlight pixels: own value corrected by the layer's response and kept within the neighbours' range ; 19 = dp Quattro highlight pixels back to the means of the same layer's neighbours (the calibrated replacement only by switch); 20 = the Quattro high-ISO chain written anew ([`crate::quattro_hi`]: same steps, other rounding; the image border is developed like the rest); 21 = merged SFD bracket (X3I): first stage at the level of the base exposure, layers stored scaled, clipped highlights of the exposures neutral at the measured saturation; sd Quattro H: grid cells with a clipped top pixel neutral; 22 = Quattro binned by 4 has the full binned width (was 4 pixels narrower than the session); 23 = Quattro detail steps away from the middle below ISO 800: the local contrast follows the step (bases stored with a detail step by version 22 differ); 24 = Classic at a reduced resolution with non-square pixels (SD9/SD10 MED) at the output size of the camera data (was the stored size, squeezed); 25 = that resampling with the maker's kernel and sample positions (was a triangle filter); 26 = DP Merrill at MED/LOW with FPNSuppression other than 1: black level from the maker's fixed dark-shield rectangle; 27 = Quattro: range filter of the first noise reduction stage with a vectorised exponential, local contrast below ISO 800 and on the high-ISO path in f32 (ΔE00 against version 26 below 0.001 on average); 28 = Merrill fast way: GPU shaders without loop counters (the high-ISO prefilter path rounds differently, ΔE00 against version 27 max 0.2 on single pixels); 29 = Merrill fast way: row offset fits over row moments (same acceptance decisions, row offsets within 0.001 counts). 30 = Quattro saturation level per layer only near the level of its digital gain (a pile-up of the scene in a file without digital gain had turned its highlights neutral, SDQ_0775), on dense scenes as a narrow peak, merged SFD brackets without a scene pile-up as their clip level. 31 = Merrill: column offset matching and pattern suppression of the residual run again in the noise reduction (stripe correction of the base).  32 = Quattro: the full chain and the noise sliders from capture ISO 100 on (was 400).
-pub const COMPUTE_PATH_VERSION: u32 = 32;
+/// 400 on through the full chain of the maker's software; 16 = log-domain residual gain and colour gate, highlight pixels from the same layer only; 17 = Classic highlights (clipping level of small clipped lights, later fade), SD9 coring and white balance exposure time; 18 = dp Quattro highlight pixels: own value corrected by the layer's response and kept within the neighbours' range ; 19 = dp Quattro highlight pixels back to the means of the same layer's neighbours (the calibrated replacement only by switch); 20 = the Quattro high-ISO chain written anew ([`crate::quattro_hi`]: same steps, other rounding; the image border is developed like the rest); 21 = merged SFD bracket (X3I): first stage at the level of the base exposure, layers stored scaled, clipped highlights of the exposures neutral at the measured saturation; sd Quattro H: grid cells with a clipped top pixel neutral; 22 = Quattro binned by 4 has the full binned width (was 4 pixels narrower than the session); 23 = Quattro detail steps away from the middle below ISO 800: the local contrast follows the step (bases stored with a detail step by version 22 differ); 24 = Classic at a reduced resolution with non-square pixels (SD9/SD10 MED) at the output size of the camera data (was the stored size, squeezed); 25 = that resampling with the maker's kernel and sample positions (was a triangle filter); 26 = DP Merrill at MED/LOW with FPNSuppression other than 1: black level from the maker's fixed dark-shield rectangle; 27 = Quattro: range filter of the first noise reduction stage with a vectorised exponential, local contrast below ISO 800 and on the high-ISO path in f32 (ΔE00 against version 26 below 0.001 on average); 28 = Merrill fast way: GPU shaders without loop counters (the high-ISO prefilter path rounds differently, ΔE00 against version 27 max 0.2 on single pixels); 29 = Merrill fast way: row offset fits over row moments (same acceptance decisions, row offsets within 0.001 counts). 30 = Quattro saturation level per layer only near the level of its digital gain (a pile-up of the scene in a file without digital gain had turned its highlights neutral, SDQ_0775), on dense scenes as a narrow peak, merged SFD brackets without a scene pile-up as their clip level. 31 = Merrill: column offset matching and pattern suppression of the residual run again in the noise reduction (stripe correction of the base).  32 = Quattro: the full chain and the noise sliders from capture ISO 100 on (was 400). 33 = Merrill and Quattro on the graphics card under Direct3D: loops the driver skipped without an error had left black or too bright bases (other cards and the reference unchanged).
+pub const COMPUTE_PATH_VERSION: u32 = 33;
 /// At least this much must remain free on the volume.
 pub const MIN_FREE_BYTES: u64 = sysdirs::CACHE_MIN_FREE;
 /// The stored bases may take this share of the cache base (internal; no setting, no display).
@@ -160,6 +160,8 @@ fn key_text_for(path: &Path, key: &SppKey, version: u32) -> Option<String> {
     } else {
         ca
     };
+    // highlight reconstruction of the older cameras (only when on, so existing entries stay valid)
+    let ca = if crate::quattro::is_classic_cached(&path) && crate::highlight_rebuild::enabled_classic() { ca + &format!("classic_hl={}\n", crate::classic_highlights::REVISION) } else { ca };
     // Merrill files whose RAW header carries the older generation's type (some SD1 Merrill files): until this
     // check they counted as older generation, and a base stored then is wrong for them. Only these files get the
     // line, so the keys of all others stay as they were; COMPUTE_PATH_VERSION stays, since counting it up would
@@ -222,6 +224,35 @@ pub fn highlight_note(path: &Path) -> Option<u8> {
     let f = highlight_note_file(path)?;
     let b = sysdirs::vfs::read(f).ok()?;
     b.first().and_then(|c| c.checked_sub(b'0')).filter(|v| *v <= 2)
+}
+
+/// File of a small note of the kind `kind` about a photo beside the cache, beside the highlight notes: valid for this file
+/// (path, size, modification time), this way of computing, this highlight rebuild and this revision of the note.
+fn note_file(path: &Path, kind: &str, revision: u32) -> Option<PathBuf> {
+    let canon = sysdirs::vfs::canonicalize(path).ok()?;
+    let m = sysdirs::vfs::metadata(&canon).ok()?;
+    let text = format!("{}\n{}\n{}\n{}\n{}\n{kind}\n{revision}", canon.display(), m.len(), mtime_ns(&m), compute_line(COMPUTE_PATH_VERSION), crate::highlight_rebuild::tag());
+    Some(dir()?.join("highlights").join(format!("{:016x}.{kind}", hash64(&text))))
+}
+
+/// Stores a note about the photo at `path` ([`note_file`]); nothing when the cache is bypassed.
+pub(crate) fn store_note(path: &Path, kind: &str, revision: u32, bytes: &[u8]) {
+    if disabled() {
+        return;
+    }
+    if let Some(f) = note_file(path, kind, revision) {
+        if f.parent().is_some_and(|d| sysdirs::cache_root::create_dir_all(d).is_ok()) {
+            let _ = sysdirs::vfs::write(&f, bytes);
+        }
+    }
+}
+
+/// The stored note about the photo at `path` ([`store_note`]).
+pub(crate) fn note(path: &Path, kind: &str, revision: u32) -> Option<Vec<u8>> {
+    if disabled() {
+        return None;
+    }
+    sysdirs::vfs::read(note_file(path, kind, revision)?).ok()
 }
 
 /// SPP base from the cache or newly computed (and then stored).
@@ -737,7 +768,7 @@ fn parse_noted(buf: &[u8], text: &str) -> Option<(Linear, String)> {
         return None;
     }
     let detail = parse_detail(buf.get(off..)?, width * height)?;
-    Some((Linear { mono: false, haze: None, toneq: None, fog: None, width, height, data, detail }, note))
+    Some((Linear { mono: false, haze: None, toneq: None, fog: None, highlights: None, width, height, data, detail }, note))
 }
 
 /// Detail image section; outer `None` = damaged, inner = not present.
@@ -1030,7 +1061,7 @@ mod tests {
         let (w, h) = (64usize, 8usize);
         let data: Vec<f32> = (0..w * h * 3).map(|i| (i % 977) as f32 * 0.5).collect();
         let detail = crate::sharpness::SharpDetail { l: (0..w * h).map(|i| (i % 300) as i16).collect(), base: 0.5, scale: 1.0 };
-        Linear { mono: false, haze: None, toneq: None, fog: None, width: w, height: h, data, detail: Some(std::sync::Arc::new(detail)) }
+        Linear { mono: false, haze: None, toneq: None, fog: None, highlights: None, width: w, height: h, data, detail: Some(std::sync::Arc::new(detail)) }
     }
 
     #[test]
@@ -1190,7 +1221,7 @@ mod tests {
             .collect();
         let l: Vec<i16> = (0..n / 3).map(|i| (i as i16).wrapping_mul(7)).collect();
         let detail = crate::sharpness::SharpDetail { l, base: 0.8, scale: 1.0 };
-        let lin = Linear { mono: false, haze: None, toneq: None, fog: None, width: n / 3, height: 1, data, detail: Some(std::sync::Arc::new(detail)) };
+        let lin = Linear { mono: false, haze: None, toneq: None, fog: None, highlights: None, width: n / 3, height: 1, data, detail: Some(std::sync::Arc::new(detail)) };
         let dir = sysdirs::temp_dir().join(format!("x3f-cache-test-{}", sysdirs::process::id()));
         sysdirs::vfs::create_dir_all(&dir).unwrap();
         let file = dir.join("a-b.sppc");
@@ -1218,7 +1249,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("x3f-cache-empty-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("e-f.sppc");
-        let empty = Linear { mono: false, haze: None, toneq: None, fog: None, width: 0, height: 0, data: Vec::new(), detail: None };
+        let empty = Linear { mono: false, haze: None, toneq: None, fog: None, highlights: None, width: 0, height: 0, data: Vec::new(), detail: None };
         std::env::set_var("GRAINEO_CACHE_MIN_FREE_GB", "0");
         store(&file, "k", &empty).unwrap();
         assert!(load(&file, "k").is_none());
@@ -1240,7 +1271,7 @@ mod tests {
             .collect();
         let l: Vec<i16> = (0..w * h).map(|i| (i % 300) as i16).collect();
         let detail = crate::sharpness::SharpDetail { l, base: 0.5, scale: 1.0 };
-        let lin = Linear { mono: false, haze: None, toneq: None, fog: None, width: w, height: h, data, detail: Some(std::sync::Arc::new(detail)) };
+        let lin = Linear { mono: false, haze: None, toneq: None, fog: None, highlights: None, width: w, height: h, data, detail: Some(std::sync::Arc::new(detail)) };
         let dir = sysdirs::temp_dir().join(format!("x3f-cache-size-test-{}", sysdirs::process::id()));
         sysdirs::vfs::create_dir_all(&dir).unwrap();
         let file = dir.join("c-d.sppc");

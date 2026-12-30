@@ -124,8 +124,9 @@ fn exposure_s(d: &calibration::Data, m: &Meta, k: &calibration::Calibration) -> 
 }
 
 /// The sensor correction with the automatic white balance. Returns whether the variant took the camera's stored neutral
-/// point where the standard estimates one from the image (`Codes::neutral_swapped`).
-pub(crate) fn correction_new(img: &mut [i32], w: usize, h: usize, m: &Meta, wb: &str, variant: crate::RenderVariant) -> Result<bool, String> {
+/// point where the standard estimates one from the image (`Codes::neutral_swapped`), and the clipped samples when the
+/// highlights of this photo are reconstructed ([`crate::classic_highlights`]).
+pub(crate) fn correction_new(img: &mut [i32], w: usize, h: usize, m: &Meta, wb: &str, variant: crate::RenderVariant) -> Result<(bool, Option<crate::classic_highlights::Clipped>), String> {
     GRAY_MEAN.with(|g| g.set(None));
     let d = calibration::Data { camf: m.camf };
     let e = |gray| calibration::Input { camf: m.camf, props: m.props, wb, adobe: m.adobe, auto_neutral: AUTO_NEUTRAL.get(), gray_mean: gray };
@@ -178,8 +179,12 @@ pub(crate) fn correction_new(img: &mut [i32], w: usize, h: usize, m: &Meta, wb: 
         k0
     };
     // sensor correction after dcraw (see `dcraw`)
-    dcraw::sensor(img, w, h, &d, &k, &pre.drift)?;
-    Ok(swapped)
+    let mut clipped = if k.color.degenerate { None } else { crate::classic_highlights::Clipped::find(img, w, h, m, inp.scale, f64::from(k.iso.iso)) };
+    let levels = dcraw::sensor(img, w, h, &d, &k, &pre.drift, clipped.as_ref().and_then(|c| c.levels()))?;
+    if let Some(c) = clipped.as_mut() {
+        c.corrected(levels);
+    }
+    Ok((swapped, clipped))
 }
 
 /// The highlight step for this image (`None` for a monochrome matrix): own fade into grey, see

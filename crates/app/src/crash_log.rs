@@ -134,11 +134,13 @@ pub fn install() {
     }));
 }
 
-/// Ends the process at once (no destructors, no atexit handlers, no waiting for other threads or the driver).
+/// Ends the process at once (no destructors, no atexit handlers, no waiting for other threads). Only the work
+/// in the graphics driver is waited for: ended there, the process can block the card for the whole computer.
 /// The OS frees the instance lock with the process.
 pub fn hard_exit(code: i32) -> ! {
     engine::log(&format!("exit: process ends now (code {code})"));
     start_note(&format!("ended at once (code {code})"));
+    crate::gpu_guard::end_card_work();
     #[cfg(windows)]
     unsafe {
         use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};

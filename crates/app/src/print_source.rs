@@ -82,7 +82,7 @@ pub(crate) fn developed(p: &JobPhoto, t: &Template, space: graineo_color::Space,
 fn output_source(p: &JobPhoto, t: &Template) -> Result<engine::jobs::OutputSource, String> {
     let mut s = p.settings.clone();
     s.output_size = None;
-    engine::output::without_tone_eq_mask(&mut s);
+    engine::output::without_views(&mut s);
     engine::jobs::output_source(&p.path, s, p.image, t.page.darkroom_border, false).map_err(|e| named(p, crate::show_text(&e)))
 }
 

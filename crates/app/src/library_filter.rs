@@ -17,8 +17,12 @@ use egui::Color32;
 
 use crate::lr;
 
+#[path = "facet_tree.rs"]
+mod facet_tree;
 #[path = "keyword_tree.rs"]
 mod keyword_tree;
+#[path = "place_tree.rs"]
+mod place_tree;
 
 #[path = "library_facets_build.rs"]
 mod facets_build;
@@ -37,15 +41,19 @@ pub fn aesthetic_band(rank: u8) -> usize {
     AESTHETIC_BANDS.iter().position(|b| rank >= b.1).unwrap_or(AESTHETIC_BANDS.len() - 1)
 }
 
-pub const CATEGORIES: [&str; N] = ["Kamera", "Objektiv", "Jahr", "Stichwort", "Ästhetik", "Format", "Etikett", "Sterne", "Person", "Monat", "Tag im Monat", "Wochentag", "Tageszeit", "Ort"];
+pub const CATEGORIES: [&str; N] = ["Kamera", "Objektiv", "Jahr", "Stichwort", "Ästhetik", "Format", "Etikett", "Sterne", "Person", "Monat", "Tag im Monat", "Wochentag", "Tageszeit", "Ort", "Land", "Region", "Stadt"];
 /// Number of columns
-const N: usize = 14;
+const N: usize = 17;
 const WEEKDAY_COL: usize = 11;
 const TIME_COL: usize = 12;
 pub(super) const KEYWORD_COL: usize = 3;
 const AESTHETIC_COL: usize = 4;
 const PERSON_COL: usize = 8;
 const PLACE_COL: usize = 13;
+/// Country, region and city as flat columns (levels of `library::geo`)
+const PLACE_LEVEL_COLS: [usize; 3] = [14, 15, 16];
+/// Columns known before 1.12.3: an older version stops at a remembered value of a later one (`library_view_memory.rs`)
+pub const COLUMNS_BEFORE_1_12_3: usize = 14;
 pub const RANGES: [&str; 4] = ["Blende", "Brennweite", "ISO", "Zeit"];
 const NO_VALUE: u32 = u32::MAX;
 /// Height of the columns; below that a row for filters on attributes not currently in any column
@@ -80,9 +88,12 @@ const ALL_SLOTS: [Slot; N + 4] = [
     Slot::Cat(11),
     Slot::Cat(12),
     Slot::Cat(PLACE_COL),
+    Slot::Cat(14),
+    Slot::Cat(15),
+    Slot::Cat(16),
 ];
 /// IDs for `settings.json` (`metadata_columns`), same order as [`ALL_SLOTS`]
-const SLOT_IDS: [&str; N + 4] = ["camera", "lens", "year", "keyword", "person", "quality", "format", "label", "stars", "aperture", "focal_length", "iso", "shutter", "month", "day", "weekday", "time", "place"];
+const SLOT_IDS: [&str; N + 4] = ["camera", "lens", "year", "keyword", "person", "quality", "format", "label", "stars", "aperture", "focal_length", "iso", "shutter", "month", "day", "weekday", "time", "place", "country", "region", "city"];
 const DEFAULT_SLOTS: [Slot; 4] = [Slot::Cat(0), Slot::Cat(1), Slot::Cat(2), Slot::Cat(3)];
 
 impl Slot {
@@ -105,7 +116,7 @@ impl Slot {
         self.offered_in(crate::browser::ACTIVE)
     }
     fn offered_in(self, browser: bool) -> bool {
-        !browser || !matches!(self, Slot::Cat(KEYWORD_COL | PERSON_COL | AESTHETIC_COL | PLACE_COL))
+        !browser || !matches!(self, Slot::Cat(k) if matches!(k, KEYWORD_COL | PERSON_COL | AESTHETIC_COL) || place_tree::is_place_col(k))
     }
 }
 
@@ -270,6 +281,8 @@ pub struct Facets {
     kw_direct: Vec<usize>,
     /// keyword column: values whose name occurs more than once (ignoring case): shown with their path
     kw_ambiguous: HashSet<u32>,
+    /// columns "Ort", "Land", "Region", "Stadt": tree and keys of their values
+    places: place_tree::Places,
     /// chosen in the context menu of a keyword row, taken by the library ([`Facets::take_keyword_request`])
     keyword_request: Option<(i64, KeywordAction)>,
     /// column "Ästhetik": the choice it filters by and the choices offered (set by the library before drawing; the
@@ -322,6 +335,10 @@ impl Facets {
 
     /// Select a column value by its name (test helper).
     pub fn choose_name(&mut self, k: usize, name: &str) {
+        if place_tree::is_place_col(k) {
+            self.selection[k].extend(self.find_place(k, name));
+            return;
+        }
         if let Some(i) = self.names[k].iter().position(|n| n == name) {
             self.selection[k].insert(i as u32);
         }
@@ -345,6 +362,8 @@ impl Facets {
                 if k == KEYWORD_COL && (i as usize) < self.names[k].len() {
                     // by path: a name in two branches ("Orte › Paris", "Personen › Paris") stays the one chosen
                     v.push((k, self.kw_path(i)));
+                } else if place_tree::is_place_col(k) && i != NO_VALUE {
+                    v.extend(self.remember_place(k, i).map(|n| (k, n)));
                 } else if let Some(n) = self.names[k].get(i as usize) {
                     v.push((k, n.clone()));
                 } else if i == NO_VALUE {
@@ -363,7 +382,8 @@ impl Facets {
 
     /// Restore the selection captured with [`Self::remember`] (names that no longer exist are dropped).
     pub fn restore(&mut self, g: &Remembered) {
-        for (k, n) in &g.0 {
+        // (a column of a later version is not known here)
+        for (k, n) in g.0.iter().filter(|(k, _)| *k < N) {
             if n == "\u{0}ohne" {
                 self.selection[*k].insert(NO_VALUE);
             } else if *k == KEYWORD_COL {
@@ -415,7 +435,14 @@ impl Facets {
             .filter(|s| self.slot_active(*s))
             .map(|s| {
                 let values: Vec<String> = match s {
-                    Slot::Cat(k) => self.selection[k].iter().map(|v| if k == KEYWORD_COL && self.kw_ambiguous.contains(v) { self.kw_path(*v) } else { self.display_name(k, *v) }).collect(),
+                    Slot::Cat(k) => self.selection[k]
+                        .iter()
+                        .map(|v| match k {
+                            KEYWORD_COL if self.kw_ambiguous.contains(v) => self.kw_path(*v),
+                            PLACE_COL if *v != NO_VALUE => self.place_name_alone(*v),
+                            _ => self.display_name(k, *v),
+                        })
+                        .collect(),
                     Slot::Range(r) => self.band_selection[r].iter().map(|v| self.band_name(r, *v)).collect(),
                 };
                 (s.title(), values_text(values))
@@ -446,8 +473,8 @@ pub fn remembered_columns(r: &Remembered) -> Vec<(&'static str, String)> {
         }
         None => out.push((title, value)),
     };
-    for (k, n) in &r.0 {
-        add(CATEGORIES[*k], shown(n, false));
+    for (k, n) in r.0.iter().filter(|(k, _)| *k < N) {
+        add(CATEGORIES[*k], shown(if place_tree::is_place_col(*k) { place_tree::remembered_name(n) } else { n }, false));
     }
     for (k, n) in &r.1 {
         add(RANGES[*k], shown(n, true));
@@ -557,11 +584,11 @@ impl Facets {
         out
     }
 
-    /// Order of the values in a column: camera, lens, format and person by name, year newest first, label, stars and
-    /// AI quality in fixed order, keyword as a tree by name. "(none)" is always last.
+    /// Order of the values in a column: camera, lens, format, person, country, region and city by name, year newest first, label, stars and
+    /// AI quality in fixed order, keyword and place as a tree by name. "(none)" is always last.
     fn sort_values(&self, k: usize, v: &mut [(u32, usize)]) {
-        if k == KEYWORD_COL {
-            self.sort_tree(v);
+        if k == KEYWORD_COL || k == PLACE_COL {
+            self.sort_tree(k, v);
             return;
         }
         let rank = |w: u32| -> usize {
@@ -578,6 +605,7 @@ impl Facets {
         v.sort_by(|a, b| {
             let (ao, bo) = (a.0 == NO_VALUE, b.0 == NO_VALUE);
             ao.cmp(&bo).then_with(|| match k {
+                14..=16 => library::search::fold_text(&self.name(k, a.0)).cmp(&library::search::fold_text(&self.name(k, b.0))).then(a.0.cmp(&b.0)),
                 0 | 1 | 5 | PERSON_COL => self.name(k, a.0).to_lowercase().cmp(&self.name(k, b.0).to_lowercase()),
                 2 => self.name(k, b.0).cmp(&self.name(k, a.0)),
                 9 | 10 | WEEKDAY_COL => self.name(k, a.0).cmp(&self.name(k, b.0)),
@@ -587,10 +615,10 @@ impl Facets {
         });
     }
 
-    /// Keyword column as a tree: every term directly below its parent, siblings by name.
-    /// "(none)" last.
-    fn sort_tree(&self, v: &mut [(u32, usize)]) {
-        let key = |w: u32| -> Vec<(String, u32)> { self.kw_chain(w).into_iter().map(|x| (library::search::fold_text(&self.name(KEYWORD_COL, x)), x)).collect() };
+    /// Keyword or place column as a tree: every value directly below its parent, siblings by name ("Land nicht
+    /// angegeben", which has no name, after the countries). "(none)" last.
+    fn sort_tree(&self, k: usize, v: &mut [(u32, usize)]) {
+        let key = |w: u32| -> Vec<(bool, String, u32)> { self.chain(k, w).into_iter().map(|x| (self.name(k, x), x)).map(|(n, x)| (n.is_empty(), library::search::fold_text(&n), x)).collect() };
         v.sort_by_cached_key(|(w, _)| (*w == NO_VALUE, if *w == NO_VALUE { Vec::new() } else { key(*w) }));
     }
 
@@ -625,6 +653,7 @@ impl Facets {
         match k {
             KEYWORD_COL => Some(&self.kw[i]),
             PERSON_COL => Some(&self.persons[i]),
+            PLACE_COL => Some(self.places.list(self.values[i][PLACE_COL])),
             _ => None,
         }
     }
@@ -643,6 +672,7 @@ impl Facets {
             return name;
         }
         match k {
+            PLACE_COL => self.place_name(value),
             9 => crate::library_ui::month_name(&format!("0000-{name}")),
             WEEKDAY_COL => weekday_name(name.parse().unwrap_or(0)).to_string(),
             TIME_COL => time_of_day_name(name.parse().unwrap_or(9)).to_string(),
@@ -663,14 +693,18 @@ impl Facets {
     pub fn as_search(&self) -> Result<String, String> {
         let mut parts = Vec::new();
         // English base forms of the search fields
-        let keys = ["camera", "lens", "year", "keyword", "aesthetic", "format", "label", "rating", "person", "month", "day", "weekday", "time", "place"];
-        const EXACT_COLS: [usize; 6] = [0, 1, KEYWORD_COL, 5, PERSON_COL, PLACE_COL];
+        let keys = ["camera", "lens", "year", "keyword", "aesthetic", "format", "label", "rating", "person", "month", "day", "weekday", "time"];
+        const EXACT_COLS: [usize; 5] = [0, 1, KEYWORD_COL, 5, PERSON_COL];
         for k in 0..N {
             if self.selection[k].contains(&NO_VALUE) {
                 return Err(crate::tr("„(ohne)“ lässt sich nicht als Regel sichern").to_string());
             }
             let mut values: Vec<String> = Vec::new();
             for w in &self.selection[k] {
+                if place_tree::is_place_col(k) {
+                    values.push(self.place_rule(k, *w)?);
+                    continue;
+                }
                 let n = self.name(k, *w);
                 let n = match k {
                     // a keyword name in several branches: the path names exactly the one chosen
@@ -842,6 +876,9 @@ impl Facets {
     fn value_list(&mut self, ui: &mut egui::Ui, k: usize, w: f32) -> bool {
         if k == KEYWORD_COL {
             return self.keyword_list(ui, w);
+        }
+        if k == PLACE_COL {
+            return self.place_list(ui, w);
         }
         if k == AESTHETIC_COL && self.aesthetic_choice.is_some() {
             // four bands need no search: in its place the scorer the column filters by (always named)
@@ -1191,7 +1228,7 @@ pub(crate) mod tests {
         Row {
             image: 1, file: 1, folder: 1, name: "a.jpg".into(), format: "JPG".into(), copy: None, stars: 0, flag: 0, label: 0, status: 0, camera: None, capture: None,
             run: None, size: None, mtime: None, width: None, height: None, orientation: None, lens: None, aperture: Some(aperture), focal: Some(focal),
-            iso: Some(iso as i64), time: Some(time), ai_quality: None, aesthetic: None, aesthetic_ranks: Default::default(), changed: None, imported: None, from_lightroom: false, sidecar_jpeg: None, jpeg_for: None, place: None,
+            iso: Some(iso as i64), time: Some(time), ai_quality: None, aesthetic: None, aesthetic_ranks: Default::default(), changed: None, imported: None, from_lightroom: false, sidecar_jpeg: None, jpeg_for: None, place: None, geo: None,
         }
     }
 

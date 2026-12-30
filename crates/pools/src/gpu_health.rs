@@ -321,6 +321,16 @@ fn after_trouble(message: &str) {
     }
 }
 
+/// The driver did not come back from opening a device: no further attempt in this session (it would hang as well).
+pub(crate) fn open_stuck(message: &str) {
+    with(|s| {
+        s.dead = true;
+        s.gave_up = true;
+        let line = format!("gpu card: opening a device: {message} → the processor until the next start");
+        record(s, Kind::OpenFailed, line);
+    });
+}
+
 /// A new device could not be opened (`error`): counts like a loss on that adapter (so the session moves on instead of
 /// trying forever). The decision.
 pub fn open_failed(error: &str) -> Next {

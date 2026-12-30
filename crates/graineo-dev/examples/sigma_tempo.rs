@@ -139,6 +139,7 @@ fn main() {
                 let preview = scope.spawn(|| {
                     other.install(|| {
                         let (small, factor) = session.preview_linear(develop::detail_stats::MEASURE_EDGE);
+                        let small = session.with_highlights(small, factor);
                         let p = develop::session::Preview::developed_at(small, factor, &session.cal, &prev, path);
                         std::hint::black_box(&p);
                         ms(t)

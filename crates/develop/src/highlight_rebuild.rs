@@ -44,6 +44,7 @@ pub const ENV: &str = "GRAINEO_FOVEON_HL";
 /// State per camera class. Both start off here: the app turns them on at its start, while `graineo-dev` and `scripts/check.sh` never do, so the reference checks keep the path without the
 /// rebuild.
 static SETTING_MERRILL: AtomicBool = AtomicBool::new(false);
+static SETTING_CLASSIC: AtomicBool = AtomicBool::new(false);
 static SETTING_QUATTRO: AtomicBool = AtomicBool::new(false);
 
 /// Rebuilds running right now and the start of the oldest (status line of the app while a heavily clipped photo
@@ -105,6 +106,21 @@ pub fn set_enabled_quattro(on: bool) {
     SETTING_QUATTRO.store(on, Ordering::Relaxed);
 }
 
+/// Setting for the older cameras (SD15, DP1, DP2 …; [`crate::classic_highlights`] names the released models).
+pub fn set_enabled_classic(on: bool) {
+    SETTING_CLASSIC.store(on, Ordering::Relaxed);
+}
+
+/// Do photos of this older camera (library camera name) change with the rebuild at this sensitivity?
+pub fn classic_released(camera: &str, iso: Option<i64>) -> bool {
+    crate::classic_highlights::released(camera, iso.unwrap_or(0) as f64)
+}
+
+/// Whether the rebuild runs for the older cameras: the environment switch wins over the setting.
+pub fn enabled_classic() -> bool {
+    env_switch().unwrap_or_else(|| SETTING_CLASSIC.load(Ordering::Relaxed))
+}
+
 fn env_switch() -> Option<bool> {
     match std::env::var(ENV) {
         Ok(v) if v == "0" || v == "off" => Some(false),
@@ -123,7 +139,8 @@ pub fn enabled_quattro() -> bool {
     env_switch().unwrap_or_else(|| SETTING_QUATTRO.load(Ordering::Relaxed))
 }
 
-/// [`enabled_quattro`] for the prepared camera classes (Quattro, Classic; Classic never rebuilds), otherwise
+/// [`enabled_quattro`] for the prepared camera classes (Quattro, Classic; Classic has its own switch beside it,
+/// [`enabled_classic`]), otherwise
 /// [`enabled_merrill`].
 pub fn enabled_for(prepared: bool) -> bool {
     if prepared { enabled_quattro() } else { enabled_merrill() }
@@ -136,8 +153,8 @@ pub fn enabled_for(prepared: bool) -> bool {
 /// [`crate::merrill_highlights`], 5 = Merrill: single clipped pixels, no fringe around small lights,
 /// 6 = Merrill: no colour from other surfaces and from lens fringes in the estimate, 7 = Quattro:
 /// [`crate::quattro_highlights`], 8 = Quattro: no blotches on pale surfaces, strong colours up to the edge,
-/// 9 = Quattro: no bright seams and patches on clipped walls).
-const REVISION: u32 = 9;
+/// 9 = Quattro: no bright seams and patches on clipped walls, 10 = Quattro: white letters on blue do not glow).
+const REVISION: u32 = 10;
 
 /// Mark of the switch state and the rebuild's revision for the disk cache: the value of [`ENV`], or `setting`, then
 /// [`REVISION`].

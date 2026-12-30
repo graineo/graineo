@@ -1075,9 +1075,7 @@ fn plot(ui: &mut egui::Ui, s: &mut Settings, p: &Photo, view: View, id: egui::Id
         }
         if let (Some((k, offset)), Some(pos)) = (dragging.as_mut(), resp.interact_pointer_pos()) {
             if resp.dragged() {
-                if ui.input(|i| i.modifiers.shift) {
-                    *offset -= 0.75 * resp.drag_delta().y;
-                }
+                *offset -= (1.0 - crate::drag_keys::speed(ui, 0.25)) * resp.drag_delta().y;
                 let before = s.clone();
                 set(s, p, *k, geo.to_v(pos.y + *offset));
                 changed |= *s != before;

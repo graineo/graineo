@@ -591,6 +591,10 @@ pub struct Calibration {
     pub wb_presets: Vec<WbPreset>,
     /// `CaptureISO / SensorISO`
     pub iso_gain: f64,
+    /// Black and white: factor from the mixed layers (with this calibration's gains) to the grey value at the curve.
+    /// The ISO factor; Merrill mixes the layers with the white balance relative to its smallest gain and without the
+    /// count scale, as the grey base does ([`crate::mono`])
+    pub grey_gain: f64,
     /// Quattro: exposure correction (EV) per white balance preset: Sigma's output corresponds to white balance gains normalised to the middle layer, our
     /// calibration to the smallest gain (dp Quattro) or not at all (sd Quattro, sd Quattro H). Empty for
     /// the other cameras.
@@ -815,6 +819,9 @@ impl Calibration {
             _ => 1.0,
         };
 
+        let smallest = camf.property("WhiteBalanceGains", &wb).and_then(|n| vec3(&camf, n)).map(|g| g[0].min(g[1]).min(g[2])).filter(|g| *g > 0.0);
+        let grey_gain = iso_gain / (model.count_scale() * smallest.unwrap_or(1.0));
+
         let base = ccm.scale(iso_gain);
         let tone_rows = camf.matrix("TCColorModeSettings").ok().map(|m| m.as_f64()).unwrap_or_default();
         let modes = COLOR_MODES
@@ -867,6 +874,7 @@ impl Calibration {
             wb_name: wb.clone(),
             wb_presets,
             iso_gain,
+            grey_gain,
             sigma_wb_ev: Vec::new(),
             pending_sharpen: 0.0,
             exposure_gain: 1.0,
@@ -1093,6 +1101,7 @@ impl Calibration {
             wb_name: wb,
             wb_presets,
             iso_gain,
+            grey_gain: iso_gain,
             sigma_wb_ev,
             pending_sharpen: 0.0,
             exposure_gain: 1.0,
@@ -1241,6 +1250,7 @@ impl Calibration {
             wb_name: wb,
             wb_presets,
             iso_gain,
+            grey_gain: iso_gain,
             sigma_wb_ev: Vec::new(),
             pending_sharpen: 0.0,
             exposure_gain: 1.0,
@@ -1322,6 +1332,12 @@ impl Calibration {
     pub fn wb_ratio(&self, s: &crate::Settings) -> [f64; 3] {
         let preset = self.wb(s.white_balance.as_deref()).gain;
         std::array::from_fn(|c| preset[c] / self.wb_gain[c] * s.wb_mult[c] as f64)
+    }
+
+    /// [`Self::wb_ratio`] for the output `s`: the grey base of Merrill always mixes with the shot white balance, so its
+    /// black and white does not follow the setting anywhere.
+    pub fn output_ratio(&self, s: &crate::Settings) -> [f64; 3] {
+        if s.monochrome && !self.is_prepared() { [1.0; 3] } else { self.wb_ratio(s) }
     }
 
     /// Camera → linear sRGB including temperature/tint fine adjustment. The fine adjustment

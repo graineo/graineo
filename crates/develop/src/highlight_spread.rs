@@ -104,6 +104,8 @@ pub struct Frame<'a> {
     pub offset: usize,
     pub width: usize,
     pub height: usize,
+    /// every pixel is the mean of `scale × scale` pixels of the sensor
+    pub scale: usize,
 }
 
 impl Frame<'_> {
@@ -111,6 +113,11 @@ impl Frame<'_> {
     pub(crate) fn at(&self, x: usize, y: usize) -> [f32; 3] {
         let p = self.offset + y * self.stride + 3 * x;
         [self.data[p], self.data[p + 1], self.data[p + 2]]
+    }
+
+    /// `n` pixels of the sensor in pixels of this frame, at least one.
+    pub(crate) fn scaled(&self, n: usize) -> usize {
+        n.div_ceil(self.scale)
     }
 
     #[inline]
@@ -128,10 +135,14 @@ pub fn estimate(frame: Frame<'_>, marks: &[u8], interpolated: impl Fn(usize, usi
         return Vec::new();
     }
     let level: [f32; 3] = std::array::from_fn(|c| ONSET[c] * saturated(&frame, marks, c));
+    let mut clock = crate::quattro_hi::Clock::start();
     let cells = Cells::new(&frame);
+    clock.lap("highlights: cells");
     let evidence = Evidence { frame: &frame, marks, cells: &cells, interpolated: &interpolated };
     let one = spread(evidence.first(level[2]), &cells);
+    clock.lap("highlights: first evidence");
     let two = spread(evidence.second(level[1], &one), &cells);
+    clock.lap("highlights: second evidence");
     let fields = Fields { frame: &frame, marks, cells: &cells, one: &one, two: &two, middle_level: level[1] };
     let mut estimated: Vec<(u32, [f32; 3])> = (0..h)
         .into_par_iter()
@@ -140,7 +151,9 @@ pub fn estimate(frame: Frame<'_>, marks: &[u8], interpolated: impl Fn(usize, usi
             (0..w).filter(move |x| marks[y * w + x] != 0).map(move |x| ((y * w + x) as u32, fields.pixel(x, y)))
         })
         .collect();
+    clock.lap("highlights: clipped pixels");
     crate::highlight_fringe::settle(&frame, marks, level, &mut estimated, |x, y, q| fields.light(x, y, q));
+    clock.lap("highlights: rims");
     estimated
 }
 
@@ -189,6 +202,9 @@ pub(crate) fn passes(a: [f32; 3], b: [f32; 3]) -> f32 {
 
 /// The grid of cells: the mean logarithms of each (weighted towards its bright pixels) and what passes between them.
 pub(crate) struct Cells {
+    /// edge length of a cell in pixels of the frame ([`CELL`] pixels of the sensor), and in [`CELL`]s
+    side: usize,
+    length: f32,
     pub(crate) width: usize,
     pub(crate) height: usize,
     pub(crate) mean: Vec<[f32; 3]>,
@@ -206,16 +222,17 @@ impl Cells {
     /// [`Self::new`] with the caller's rule for what passes between two neighbouring cells (their mean logarithms and
     /// both indices).
     pub(crate) fn with(frame: &Frame<'_>, pass: impl Fn(&[[f32; 3]], usize, usize) -> f32 + Sync) -> Self {
-        let (width, height) = (frame.width.div_ceil(CELL), frame.height.div_ceil(CELL));
+        let side = frame.scaled(CELL);
+        let (width, height) = (frame.width.div_ceil(side), frame.height.div_ceil(side));
         let mut mean = vec![[0f32; 3]; width * height];
         mean.par_chunks_mut(width).enumerate().for_each(|(cy, row)| {
             let mut total = vec![0f32; width];
-            for y in cy * CELL..((cy + 1) * CELL).min(frame.height) {
+            for y in cy * side..((cy + 1) * side).min(frame.height) {
                 for x in 0..frame.width {
                     let v = frame.at(x, y);
                     let k = (v[1].max(1.0) / 1000.0).powi(4);
-                    total[x / CELL] += k;
-                    for (m, v) in row[x / CELL].iter_mut().zip(v) {
+                    total[x / side] += k;
+                    for (m, v) in row[x / side].iter_mut().zip(v) {
                         *m += k * ln(v);
                     }
                 }
@@ -232,13 +249,13 @@ impl Cells {
                 if y == 0 { 1.0 } else { pass(&mean, y * width + x, (y - 1) * width + x) }
             })
             .collect();
-        Self { width, height, mean, across, down }
+        Self { side, length: (side * frame.scale) as f32 / CELL as f32, width, height, mean, across, down }
     }
 
     /// The four cells around pixel (x, y) and their shares: bilinear.
     fn beside(&self, x: usize, y: usize) -> [(usize, f32); 4] {
         let place = |p: usize, n: usize| {
-            let g = ((p as f32 + 0.5) / CELL as f32 - 0.5).max(0.0);
+            let g = ((p as f32 + 0.5) / self.side as f32 - 0.5).max(0.0);
             let i = (g as usize).min(n - 1);
             (i, (i + 1).min(n - 1), g - i as f32)
         };
@@ -263,7 +280,7 @@ pub(crate) type Sums<const N: usize> = Vec<[f32; N]>;
 pub(crate) fn spread<const N: usize>(mut sums: Sums<N>, cells: &Cells) -> Sums<N> {
     let (w, h) = (cells.width, cells.height);
     let mut out = vec![[0f32; N]; w * h];
-    let (mut share, mut distance) = (1.0, FIRST_DISTANCE);
+    let (mut share, mut distance) = (1.0, FIRST_DISTANCE / cells.length);
     while distance < w.max(h) as f32 {
         run_along(&mut sums, w, &cells.across, distance);
         let mut columns = transposed(&sums, w, h);
@@ -391,6 +408,27 @@ impl Second {
     }
 }
 
+/// The logarithms of the pixels of some rows of a frame: a pixel is asked for them once itself and four times by others.
+#[derive(Default)]
+struct Rows {
+    first: usize,
+    width: usize,
+    logs: Vec<[f32; 3]>,
+}
+
+impl Rows {
+    fn read(&mut self, frame: &Frame<'_>, rows: std::ops::Range<usize>) {
+        (self.first, self.width) = (rows.start, frame.width);
+        self.logs.clear();
+        self.logs.extend(rows.flat_map(|y| (0..frame.width).map(move |x| frame.logs(x, y))));
+    }
+
+    #[inline]
+    fn at(&self, x: usize, y: usize) -> [f32; 3] {
+        self.logs[(y - self.first) * self.width + x]
+    }
+}
+
 /// Collects the evidence of the pixels per cell.
 struct Evidence<'a, F> {
     frame: &'a Frame<'a>,
@@ -400,25 +438,28 @@ struct Evidence<'a, F> {
 }
 
 impl<F: Fn(usize, usize) -> bool + Sync> Evidence<'_, F> {
-    /// Weight of pixel (x, y) with the logarithms `q`: bright against `level`, flat over two pixels, like its cell; and
+    /// Weight of pixel (x, y): bright against `level`, flat over two pixels, like its cell; and
     /// the limit for its `r` ([`told`]), wide where it is flat.
-    fn weight(&self, x: usize, y: usize, q: [f32; 3], value: f32, level: f32) -> (f32, f32) {
+    fn weight(&self, rows: &Rows, x: usize, y: usize, value: f32, level: f32) -> (f32, f32) {
+        let q = rows.at(x, y);
         let step = |x: usize, y: usize| {
-            let v = self.frame.at(x, y);
-            (ln(v[1]) - q[1]).abs().max((ln(v[0]) - q[0]).abs())
+            let v = rows.at(x, y);
+            (v[1] - q[1]).abs().max((v[0] - q[0]).abs())
         };
-        let steps = (step(x - 2, y) + step(x + 2, y) + step(x, y - 2) + step(x, y + 2)).max(1e-3);
-        let cell = self.cells.mean[y / CELL * self.cells.width + x / CELL];
-        let weight = (value / level).min(1.0).powf(BRIGHT_POWER) / (1.0 + (steps / FLAT).powi(4)) * passes(q, cell) / (CELL * CELL) as f32;
+        let (d, side) = (self.frame.scaled(2), self.cells.side);
+        let steps = (step(x - d, y) + step(x + d, y) + step(x, y - d) + step(x, y + d)).max(1e-3);
+        let cell = self.cells.mean[y / side * self.cells.width + x / side];
+        let weight = (value / level).min(1.0).powf(BRIGHT_POWER) / (1.0 + (steps / FLAT).powi(4)) * passes(q, cell) / (side * side) as f32;
         (weight, STEEP_REST * (1.0 + (STEEP / steps).powi(4)))
     }
 
-    /// Sums `add(cell, x, y, values, logarithms)` over the pixels whose marks lie within `allowed`.
-    fn collect<const N: usize>(&self, allowed: u8, add: impl Fn(usize, usize, usize, [f32; 3], [f32; 3]) -> [f32; N] + Sync) -> Sums<N> {
-        let (w, h, gw) = (self.frame.width, self.frame.height, self.cells.width);
+    /// Sums `add(cell, x, y, values, logarithms of the rows)` over the pixels whose marks lie within `allowed`.
+    fn collect<const N: usize>(&self, allowed: u8, add: impl Fn(usize, usize, usize, [f32; 3], &Rows) -> [f32; N] + Sync) -> Sums<N> {
+        let (w, h, gw, side) = (self.frame.width, self.frame.height, self.cells.width, self.cells.side);
         let mut out = vec![[0f32; N]; gw * self.cells.height];
-        out.par_chunks_mut(gw).enumerate().for_each(|(cy, row)| {
-            for y in (cy * CELL).max(2)..((cy + 1) * CELL).min(h - 2) {
+        out.par_chunks_mut(gw).enumerate().for_each_init(Rows::default, |rows, (cy, row)| {
+            rows.read(self.frame, (cy * side).saturating_sub(2)..((cy + 1) * side + 2).min(h));
+            for y in (cy * side).max(2)..((cy + 1) * side).min(h - 2) {
                 for x in 2..w - 2 {
                     if self.marks[y * w + x] & !allowed != 0 {
                         continue;
@@ -427,8 +468,8 @@ impl<F: Fn(usize, usize) -> bool + Sync> Evidence<'_, F> {
                     if v.iter().zip(EVIDENCE_FLOOR).any(|(v, f)| *v < f) || (self.interpolated)(x, y) {
                         continue;
                     }
-                    let s = add(cy * gw + x / CELL, x, y, v, v.map(ln));
-                    row[x / CELL].iter_mut().zip(s).for_each(|(o, s)| *o += s);
+                    let s = add(cy * gw + x / side, x, y, v, rows);
+                    row[x / side].iter_mut().zip(s).for_each(|(o, s)| *o += s);
                 }
             }
         });
@@ -436,17 +477,19 @@ impl<F: Fn(usize, usize) -> bool + Sync> Evidence<'_, F> {
     }
 
     fn first(&self, level: f32) -> Sums<4> {
-        self.collect(0, |_, x, y, v, q| {
-            let (k, limit) = self.weight(x, y, q, v[2], level);
+        self.collect(0, |_, x, y, v, rows| {
+            let q = rows.at(x, y);
+            let (k, limit) = self.weight(rows, x, y, v[2], level);
             let cx = q[1] - q[0];
             [k, k * told(cx, q[2] - q[1] - CROSS * cx, limit), k * (q[1] - LOG_MID), k * cx]
         })
     }
 
     fn second(&self, level: f32, first: &Sums<4>) -> Sums<8> {
-        self.collect(TOP, |cell, x, y, v, q| {
+        self.collect(TOP, |cell, x, y, v, rows| {
+            let q = rows.at(x, y);
             let (cx, b) = (q[1] - q[0], q[0] - LOG_MID);
-            let (mut k, limit) = self.weight(x, y, q, v[1], level);
+            let (mut k, limit) = self.weight(rows, x, y, v[1], level);
             let r = if self.marks[y * self.frame.width + x] == 0 {
                 told(cx, q[2] - q[1] - CROSS * cx, limit)
             } else {

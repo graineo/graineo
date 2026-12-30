@@ -11,7 +11,9 @@ pub fn without_border(mut s: Settings) -> Settings {
     s
 }
 
-/// The tone equalizer's mask view is a display aid: never part of an output or a stored preview.
-pub fn without_tone_eq_mask(s: &mut Settings) {
+/// The tone equalizer's mask view and the pictures of sliders held with ⌥ are display aids: never part of an output or a
+/// stored preview.
+pub fn without_views(s: &mut Settings) {
     s.tone_eq_mask = false;
+    s.reveal = develop::reveal::Reveal::Off;
 }

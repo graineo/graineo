@@ -14,7 +14,7 @@ const FULL: usize = 4704;
 const PATCH: usize = 720;
 
 fn patch(edge: usize, value: f32) -> Linear {
-    Linear { mono: false, haze: None, toneq: None, fog: None, width: edge, height: edge, data: vec![value; edge * edge * 3], detail: None }
+    Linear { mono: false, haze: None, toneq: None, fog: None, highlights: None, width: edge, height: edge, data: vec![value; edge * edge * 3], detail: None }
 }
 
 fn lstar(y: f64) -> f64 {

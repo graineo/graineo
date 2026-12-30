@@ -1033,7 +1033,7 @@ fn restore_question(ctx: &egui::Context) {
 
 /// Setting "Grafikkarte verwenden" (`useGpu`, default on).
 pub(crate) fn gpu_setting() -> bool {
-    setting_bool("useGpu", true)
+    setting_bool("useGpu", true) && !crate::gpu_guard::held()
 }
 
 /// At start: hand the setting "Grafikkarte verwenden" to the computing crates (`GRAINEO_GPU=0` still wins; in the

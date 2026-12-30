@@ -2,7 +2,9 @@
 //! common photo apps. One state for all such sliders ([`crate::Settings::reveal`], set by the app while the button is
 //! down, `Off` on release).
 //!
-//! Two kinds of pictures:
+//! Three kinds of pictures:
+//! - **in the output stage** ([`of_return`]): what "Lichter zurückholen" brings back ([`crate::highlight_return::view`]). It
+//!   needs the counts before the tone curve, on the card and on the processor; film and look stage are left out.
 //! - **in the look stage** ([`Reveal::in_look`]): a grey picture of an intermediate step that only exists inside the
 //!   pipeline – the edge mask and the noise threshold of the sharpening ([`crate::detail_sharpen::reveal`]), the
 //!   glow's threshold and reach ([`crate::glow`]). The look stage stops after that step and shows it as it is.
@@ -33,6 +35,9 @@ pub enum Reveal {
     GlowThreshold,
     /// Glow "Größe": how far the glow spreads
     GlowSize,
+    /// "Lichter zurückholen": what is still white, brought back or clipped, on the dark grey photo. `film`: the photo has a
+    /// film, whose end is the white to look at (set by [`crate::Settings::effective`], which takes the film away)
+    HighlightReturn { film: bool },
 }
 
 impl Reveal {
@@ -77,6 +82,33 @@ pub fn effective(s: &crate::Settings) -> Reveal {
 /// Does the look stage show a grey picture of one of its steps for `s` (and skip the card chain and everything after)?
 pub fn in_look(s: &crate::Settings) -> bool {
     effective(s).in_look()
+}
+
+/// Is the picture of "Lichter zurückholen" shown for `s`?
+pub fn of_return(s: &crate::Settings) -> bool {
+    matches!(effective(s), Reveal::HighlightReturn { .. })
+}
+
+/// Is a picture of the output stage shown for `s`, which the look stage passes on as it is (this one or the tone
+/// equalizer's mask)?
+pub fn past_look(s: &crate::Settings) -> bool {
+    s.tone_eq_mask || of_return(s)
+}
+
+/// Does `s` look at a photo of another kind than the finished one (histogram and scopes keep the last finished one)?
+pub fn replaces_photo(s: &crate::Settings) -> bool {
+    in_look(s) || of_return(s)
+}
+
+/// The settings with the film [`crate::Settings::effective`] took away for the picture of "Lichter zurückholen": what the
+/// film is exposed with decides there.
+pub fn with_its_film(s: &crate::Settings) -> std::borrow::Cow<'_, crate::Settings> {
+    if s.reveal != (Reveal::HighlightReturn { film: true }) || s.film.active {
+        return std::borrow::Cow::Borrowed(s);
+    }
+    let mut own = s.clone();
+    own.film.active = true;
+    std::borrow::Cow::Owned(own)
 }
 
 /// Does the look stage stop after the sharpening (its mask or threshold shown)?
@@ -190,11 +222,26 @@ mod tests {
         assert!(after_sharpening(&with(Reveal::NoiseThreshold)));
     }
 
+    /// The film gives way to the picture, and its exposure comes back for the computation; also when done twice.
+    #[test]
+    fn the_picture_of_the_return_knows_the_film() {
+        let mut s = with(Reveal::HighlightReturn { film: false });
+        assert!(of_return(&s) && past_look(&s) && replaces_photo(&s) && !in_look(&s));
+        assert!(!with_its_film(&s.effective()).film.is_active());
+        s.film.active = true;
+        let e = s.effective().into_owned();
+        assert_eq!((e.film.is_active(), e.reveal), (false, Reveal::HighlightReturn { film: true }));
+        assert_eq!(*e.effective(), e);
+        assert!(with_its_film(&e).film.is_active());
+        s.bypass.film = true;
+        assert!(!with_its_film(&s.effective()).film.is_active(), "a film switched off is none");
+    }
+
     /// Never stored: the JSON of the settings is the same with and without it, and reading gives `Off`.
     #[test]
     fn never_serialized() {
         let plain = serde_json::to_string(&Settings::default()).unwrap();
-        for r in [Reveal::HighlightClip, Reveal::SharpenMask, Reveal::GlowSize] {
+        for r in [Reveal::HighlightClip, Reveal::SharpenMask, Reveal::GlowSize, Reveal::HighlightReturn { film: true }] {
             let json = serde_json::to_string(&with(r)).unwrap();
             assert_eq!(json, plain, "{r:?}");
             let back: Settings = serde_json::from_str(&json).unwrap();

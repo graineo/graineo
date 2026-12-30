@@ -187,3 +187,8 @@ spektrafilm format), both CC BY-SA 4.0, noted in each file's `metadata.modificat
 `info.card.tips` of 14 black-and-white profiles named a taking filter of the default look ("Grün (11), etwa 50 %")
 that `info.default_look` no longer had. The sentence is removed from the data; graineo writes it from
 `info.default_look` (`crates/develop/src/film/card.rs`, `look_filter`). No computed value changes.
+
+## Error scopes catch failed shader translations (2026-12-30)
+
+`crates/spektrafilm-gpu/src/wgpu_backend.rs`: the error scope around the pipelines also catches internal errors
+(`wgpu::ErrorFilter::Internal`), which is what a failed shader translation under Direct3D is. No computed value changes.

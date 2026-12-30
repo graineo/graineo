@@ -11,6 +11,7 @@
 //! Without the rebuild the frontend's own steps run unchanged (the hook returns `None`). The hook is handed to the
 //! preparation as a parameter ([`crate::merrill_source`]); its weight comes back with the preparation.
 
+use crate::highlight_spread::Frame;
 use rayon::prelude::*;
 
 /// Weight of the rebuilt areas of a preparation: `None` when the hook did not run (rebuild off), `Some(None)` when
@@ -25,7 +26,7 @@ pub fn weight_of(capture: &Capture, width: usize, height: usize) -> Option<Optio
     Some(c.as_ref().and_then(|x3f_core::HighlightWeight { width: w, height: h, data: v }| crate::highlight_post::Weight::centred_in(v.clone(), *w, *h, width, height)))
 }
 
-/// Fewest marked values of a layer that make a real clip; fewer: the layer counts as never clipped.
+/// Fewest marked values (of the full sensor) of a layer that make a real clip; fewer: the layer counts as never clipped.
 const MIN_MARKED: usize = 16;
 /// Marked values below this share of the median of a layer's marked values are stray marks (a defective pixel pair
 /// the camera's clip map marks, not a clipped one): a real clip lies at the sensor's saturation, which the spatial
@@ -45,46 +46,69 @@ const LEVEL_FLOOR: f64 = 0.35;
 
 /// The value from which a mark of a layer is a real clip, from its marked values (any order, reordered here): what is
 /// left after dropping those below `floor` ([`LEVEL_FLOOR`]) and the strays ([`STRAY_SHARE`] of the median); `None`
-/// when fewer than [`MIN_MARKED`] remain (never clipped).
-fn real_from(marked: &mut Vec<f32>, floor: f32) -> Option<f32> {
+/// when fewer than `fewest` remain (never clipped).
+fn real_from(marked: &mut Vec<f32>, floor: f32, fewest: usize) -> Option<f32> {
     marked.retain(|v| *v >= floor);
-    if marked.len() < MIN_MARKED {
+    if marked.len() < fewest {
         return None;
     }
     let mid = marked.len() / 2;
     let from = (STRAY_SHARE * *marked.select_nth_unstable_by(mid, f32::total_cmp).1).max(floor);
-    (marked.iter().filter(|v| **v >= from).count() >= MIN_MARKED).then_some(from)
+    (marked.iter().filter(|v| **v >= from).count() >= fewest).then_some(from)
 }
 
-/// The clip marks of the valid rectangle without the stray ones; `None` when nothing is clipped.
-fn clip_marks(input: &x3f_core::HighlightInput<'_>, w: usize, h: usize) -> Option<Vec<u8>> {
-    let [left, top, ..] = input.valid;
-    let marks_of = |y: usize| &input.clipped[(y + top) * input.width + left..][..w];
-    let values_of = |y: usize| &input.data[(y + top) * input.row_stride + 3 * left..][..3 * w];
-    if (0..h).into_par_iter().all(|y| marks_of(y).iter().all(|m| *m == 0)) {
-        return None;
+/// Drops the stray marks of a frame; `false` when nothing is clipped. `floor`: see [`LEVEL_FLOOR`], in counts.
+fn settle_marks(frame: &Frame<'_>, marks: &mut [u8], floor: f32) -> bool {
+    let w = frame.width;
+    if marks.par_iter().all(|m| *m == 0) {
+        return false;
     }
+    let fewest = MIN_MARKED.div_ceil(frame.scale * frame.scale);
+    let values_of = |y: usize| &frame.data[frame.offset + y * frame.stride..][..3 * w];
     let from: [Option<f32>; 3] = std::array::from_fn(|c| {
-        let mut marked: Vec<f32> = (0..h)
-            .into_par_iter()
-            .flat_map_iter(|y| marks_of(y).iter().zip(values_of(y).chunks_exact(3)).filter(move |(m, _)| **m >> c & 1 == 1).map(move |(_, v)| v[c]))
+        let mut marked: Vec<f32> = marks
+            .par_chunks(w)
+            .enumerate()
+            .flat_map_iter(|(y, row)| row.iter().zip(values_of(y).chunks_exact(3)).filter(move |(m, _)| **m >> c & 1 == 1).map(move |(_, v)| v[c]))
             .collect();
-        real_from(&mut marked, (LEVEL_FLOOR * input.threshold) as f32)
+        real_from(&mut marked, floor, fewest)
     });
     if from.iter().all(Option::is_none) {
-        return None;
+        return false;
     }
-    let mut marks = vec![0u8; w * h];
     marks.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
-        for ((out, m), v) in row.iter_mut().zip(marks_of(y)).zip(values_of(y).chunks_exact(3)) {
+        for (m, v) in row.iter_mut().zip(values_of(y).chunks_exact(3)) {
             for c in 0..3 {
-                if m >> c & 1 == 1 && from[c].is_some_and(|f| v[c] >= f) {
-                    *out |= 1 << c;
+                if !from[c].is_some_and(|f| v[c] >= f) {
+                    *m &= !(1 << c);
                 }
             }
         }
     });
-    Some(marks)
+    true
+}
+
+/// Rebuilds the clipped samples of white-balanced layers in counts: `size` pixels in `data`, rows `at[0]` values apart
+/// from `at[1]` on. Used by the exact preparation (`scale` 1) and by reduced pictures (every pixel the mean of
+/// `scale × scale`, marked when one of them is clipped). `interpolated`: pixels whose values were not measured. Returns
+/// the marks that count, or `None` when nothing was rebuilt.
+pub(crate) fn rebuild(data: &mut [f32], at: [usize; 2], size: [usize; 2], scale: usize, mut marks: Vec<u8>, floor: f32, interpolated: impl Fn(usize, usize) -> bool + Sync) -> Option<Vec<u8>> {
+    let ([stride, offset], [w, h]) = (at, size);
+    let frame = Frame { data, stride, offset, width: w, height: h, scale };
+    if !settle_marks(&frame, &mut marks, floor) {
+        return None;
+    }
+    let _running = crate::highlight_rebuild::Running::start();
+    let start = sysdirs::clock::Instant::now();
+    let estimated = crate::highlight_spread::estimate(frame, &marks, interpolated);
+    for (i, v) in &estimated {
+        let i = *i as usize;
+        data[offset + i / w * stride + 3 * (i % w)..][..3].copy_from_slice(v);
+    }
+    if crate::highlight_rebuild::debug() {
+        eprintln!("Merrill highlight rebuild at 1/{scale}: {} of {} px, {:.2?}", estimated.len(), w * h, start.elapsed());
+    }
+    (!estimated.is_empty()).then_some(marks)
 }
 
 /// The hook handed to the preparation ([`x3f_core::Reader::spp_source`]); it checks itself whether the rebuild is on.
@@ -92,33 +116,21 @@ pub fn hook(input: &mut x3f_core::HighlightInput<'_>) -> Capture {
     if !crate::highlight_rebuild::enabled_merrill() {
         return None;
     }
-    let start = sysdirs::clock::Instant::now();
     let [left, top, right, bottom] = input.valid;
     let (w, h) = (right + 1 - left, bottom + 1 - top);
-    let Some(marks) = clip_marks(input, w, h) else {
-        return Some(None);
-    };
-    let _running = crate::highlight_rebuild::Running::start();
-    let (stride, offset, width) = (input.row_stride, top * input.row_stride + 3 * left, input.width);
-    let frame = crate::highlight_spread::Frame { data: input.data, stride, offset, width: w, height: h };
+    let width = input.width;
+    let marks: Vec<u8> = (top..=bottom).flat_map(|y| &input.clipped[y * width + left..][..w]).copied().collect();
     // values the camera's defect lists replaced are interpolated: no evidence of colour
     let repaired = input.repaired;
-    let estimated = crate::highlight_spread::estimate(frame, &marks, |x, y| repaired.is_some_and(|r| r[(y + top) * width + x + left] != 0));
-    if estimated.is_empty() {
+    let at = [input.row_stride, top * input.row_stride + 3 * left];
+    let Some(marks) = rebuild(input.data, at, [w, h], 1, marks, (LEVEL_FLOOR * input.threshold) as f32, |x, y| repaired.is_some_and(|r| r[(y + top) * width + x + left] != 0)) else {
         return Some(None);
-    }
-    for (i, v) in &estimated {
-        let i = *i as usize;
-        input.data[offset + i / w * stride + 3 * (i % w)..][..3].copy_from_slice(v);
-    }
+    };
     // weight of the rebuilt areas for the sliders ([`crate::highlight_post`])
     let mask: Vec<bool> = marks.par_iter().map(|m| *m != 0).collect();
     let mut weight = vec![0f32; w * h];
     for (i, k) in crate::highlight_rebuild::seam_weight(&mask, w, h) {
         weight[i as usize] = k;
-    }
-    if crate::highlight_rebuild::debug() {
-        eprintln!("Merrill highlight rebuild: {} px, {:.2?}", estimated.len(), start.elapsed());
     }
     Some(Some(x3f_core::HighlightWeight { width: w, height: h, data: std::sync::Arc::new(weight) }))
 }
@@ -129,7 +141,7 @@ mod tests {
     fn stray_marks_are_no_clip() {
         // the marks kept of a layer at threshold 7000 (floor 2450)
         let kept = |marks: Vec<f32>| -> Vec<f32> {
-            let from = super::real_from(&mut marks.clone(), 2450.0);
+            let from = super::real_from(&mut marks.clone(), 2450.0, super::MIN_MARKED);
             marks.into_iter().filter(|v| from.is_some_and(|f| *v >= f)).collect()
         };
         // DP1 Merrill beach photo (top layer): 3 stray marks at 799, the real ones from ≈ 5480 to 6126

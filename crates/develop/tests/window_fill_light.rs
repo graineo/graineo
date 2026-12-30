@@ -41,7 +41,7 @@ fn a_part_with_fill_light_from_the_preview() {
         let session = develop::Session::open(path).unwrap();
         let window = develop::session::SppBase::window_of(key.clone(), part, path, [at[0], at[1]]).with_view_fill(session.view_fill());
         session.add_window(Arc::new(window));
-        let base = Arc::new(develop::session::SppBase::new(key.clone(), whole, path));
+        let base = develop::session::SppBase::new(key.clone(), whole, path);
         for fill in [0.0f32, 0.5, 1.0] {
             let s = develop::Settings { fill_light: fill, ..s0.clone() };
             let m = develop::region::margin(&s, [w, h]) + 1;
@@ -76,7 +76,7 @@ fn a_part_with_fill_light_from_the_preview() {
         // the whole base keeps its own map: a crop of it with Fill Light is not changed by the part
         let s = develop::Settings { fill_light: 1.0, ..s0.clone() };
         let full = develop::session::full_from_base(&session.cal, &base, &s).unwrap();
-        let again = develop::session::full_from_base(&session.cal, &Arc::new(develop::session::SppBase::new(key.clone(), base.counts.clone(), path)), &s).unwrap();
+        let again = develop::session::full_from_base(&session.cal, &develop::session::SppBase::new(key.clone(), base.counts.clone(), path), &s).unwrap();
         assert!(full.data == again.data);
     }
 }

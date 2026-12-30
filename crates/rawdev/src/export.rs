@@ -197,7 +197,7 @@ pub enum HdrPlan {
 pub fn hdr_plan(doc: &RawDoc, s: &Settings) -> Result<HdrPlan, String> {
     if let Some(m) = doc.hdr().filter(|m| m.w > 0 && m.h > 0 && doc.finished && doc.merged.is_none() && tone_unchanged(s)) {
         // the map (preview size, sensor orientation) in the export's geometry, as the scene would be
-        let gains = develop::Linear { width: m.w, height: m.h, data: m.log2.iter().flat_map(|&v| [v, v, v]).collect(), detail: None, haze: None, toneq: None, fog: None, mono: false };
+        let gains = develop::Linear { width: m.w, height: m.h, data: m.log2.iter().flat_map(|&v| [v, v, v]).collect(), detail: None, haze: None, toneq: None, fog: None, highlights: None, mono: false };
         let g = develop::geometry::apply_f32(gains, s, doc.orientation);
         let log2 = g.data.chunks_exact(3).map(|p| p[0]).collect();
         return Ok(HdrPlan::Original((log2, g.width, g.height)));

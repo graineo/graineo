@@ -85,6 +85,7 @@ mod lenscheck;
 mod baseline_compare;
 mod perf;
 mod gpu_b;
+mod gpu_warm_cmd;
 mod visual_eq;
 mod lens_measure;
 mod noise_measure;
@@ -96,6 +97,7 @@ mod lr_handover;
 mod gpu_measure;
 mod gpu_memory_test;
 mod sigma_out_cmd;
+mod highlight_return_cmd;
 mod classic_gpu_cmd;
 mod qa;
 mod bench_data;
@@ -153,6 +155,7 @@ fn cpu_info() -> Result<()> {
 
 fn main() -> Result<()> {
     sysdirs::declare_real_program();
+    pools::gpu_device::wait_for_setups();
     let args: Vec<String> = std::env::args().skip(1).collect();
     // the engine reads stored data, settings and finished images through the library
     rawdev::host::set(std::sync::Arc::new(library::engine_host::LibraryHost));
@@ -234,6 +237,10 @@ fn main() -> Result<()> {
     if args.first().map(String::as_str) == Some("wide-card") {
         return wide_card_cmd::run(&args[1..]);
     }
+    // too bright highlights brought back: off, automatic and full, see highlight_return_cmd.rs
+    if args.first().map(String::as_str) == Some("highlight-return") {
+        return highlight_return_cmd::run(&args[1..]);
+    }
     if args.first().map(String::as_str) == Some("sigma-out") {
         return sigma_out_cmd::run(&args[1..]);
     }
@@ -267,6 +274,7 @@ fn main() -> Result<()> {
     if cmd == "mask-refine" { return scene_cmd::mask_refine(&args[1..]); }
     if cmd == "scene-segments" { return scene_cmd::segments(&args[1..]); }
     if cmd == "mask-ref" { return scene_cmd::mask_ref(&args[1..]); }
+    if cmd == "gpu-warm" { return gpu_warm_cmd::run(&args[1]); }
     if cmd == "gpub" { return gpu_b::run(&args[1..]); }
     if cmd == "dcp-make" { return dcp_cmd::make(&args[1..]); }
     if cmd == "visual-eq" { return visual_eq::run(&args[1..]); }
@@ -1122,6 +1130,10 @@ fn develop_cmd(file: &str, out: &str, flags: &[String]) -> Result<()> {
         }
     }
     // after the loop: `--baseline` and `--settings` replace the settings
+    if reference && s.highlight_return.is_none() {
+        // the references hold the development itself, without the highlights the app brings back by itself
+        develop::highlight_return::set_own(&mut s, 0.0);
+    }
     if reference {
         s.sigma_engine = Some(develop::SppEngine::Reference);
     }

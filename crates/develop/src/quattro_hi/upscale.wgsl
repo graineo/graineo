@@ -60,8 +60,10 @@ fn calm_top(@builtin(global_invocation_id) band: vec3<u32>) {
         let weights = SETTINGS + CLASSES + k * span;
         var total = 0.0;
         var weight = 0.0;
-        for (var y = id.y - RADIUS; y <= id.y + RADIUS; y++) {
-            for (var x = id.x - RADIUS; x <= id.x + RADIUS; x++) {
+        for (var ky = 0u; ky < 2u * RADIUS + 1u; ky++) {
+            let y = id.y - RADIUS + ky;
+            for (var kx = 0u; kx < 2u * RADIUS + 1u; kx++) {
+                let x = id.x - RADIUS + kx;
                 let n = top[y * size.x + x];
                 let j = class_of(n);
                 let apart = max(j, k) - min(j, k);

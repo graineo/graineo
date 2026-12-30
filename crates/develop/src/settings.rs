@@ -674,6 +674,10 @@ pub struct Settings {
     pub contrast: f64,
     pub shadow: f64,
     pub highlight: f64,
+    /// Slider "Lichter zurückholen": see [`crate::highlight_return::choice`] for what a missing value means. Left out of the
+    /// stored JSON while missing, so existing photos stay byte-identical.
+    #[serde(rename = "highlightReturn", default, skip_serializing_if = "Option::is_none")]
+    pub highlight_return: Option<crate::highlight_return::HighlightReturn>,
     /// Fill Light −2 … +2
     pub fill_light: f32,
     /// Slider "Lichter-Farbe" 0 … 1 (0.5 = as rebuilt, 0 = neutral): colour of the rebuilt highlights of Foveon photos
@@ -1253,7 +1257,7 @@ fn presence_from_basic(v: &mut serde_json::Value) {
 /// `readerFormat` is above 1, 1.7 one above 2; so an older version never replaces a newer edit by its own reading of it.
 /// 2 = fields of 1.7, 3 = fields of 1.8 (halo-free sharpening, noise threshold, glow, lens deblur), 4 = fields of 1.11
 /// (atmosphere), 5 = fields of 1.12 (film grain without a film).
-pub const READER_FORMAT: u64 = 5;
+pub const READER_FORMAT: u64 = 6;
 
 impl Settings {
     /// graineo's start values of a finished image (JPEG, HEIC/HEIF, TIFF, PNG …) on top of these settings: neutral, the
@@ -1342,10 +1346,12 @@ impl Settings {
         self.grain_kind == GrainKind::Film && self.grain_amount > 0.0
     }
 
-    /// `readerFormat` stored with this edit: none (old edit), 2 (fields of 1.7), 3 (fields of 1.8), 4 (fields of 1.11)
-    /// or 5 (fields of 1.12).
+    /// `readerFormat` stored with this edit: none (old edit), 2 (fields of 1.7), 3 (fields of 1.8), 4 (fields of 1.11),
+    /// 5 (fields of 1.12) or 6 (the slider "Lichter zurückholen" of 1.12.3, which 1.12 would drop).
     pub fn reader_format(&self) -> Option<u64> {
-        if self.needs_reader_format_112() {
+        if self.highlight_return.is_some() {
+            Some(6)
+        } else if self.needs_reader_format_112() {
             Some(5)
         } else if self.needs_reader_format_111() {
             Some(4)
@@ -1483,6 +1489,7 @@ impl Default for Settings {
             contrast: 0.0,
             shadow: 0.0,
             highlight: 0.0,
+            highlight_return: None,
             fill_light: 0.0,
             highlight_colour: 0.5,
             highlight_structure: 0.5,
@@ -1605,7 +1612,8 @@ impl Settings {
     pub fn effective(&self) -> std::borrow::Cow<'_, Settings> {
         // with a film chosen the film carries the grain: the effects grain (no control shown then) does not act
         let film_grain_owns = self.film.is_active() && self.grain_amount != 0.0;
-        if !self.bypass.any() && !self.tone_eq_mask && !film_grain_owns {
+        let return_shown = crate::reveal::of_return(self) && self.film.is_active();
+        if !self.bypass.any() && !self.tone_eq_mask && !film_grain_owns && !return_shown {
             return std::borrow::Cow::Borrowed(self);
         }
         let d = Settings::default();
@@ -1625,6 +1633,7 @@ impl Settings {
             s.contrast = d.contrast;
             s.highlight = d.highlight;
             s.shadow = d.shadow;
+            s.highlight_return = d.highlight_return;
             s.fill_light = d.fill_light;
             s.highlight_colour = d.highlight_colour;
             s.highlight_structure = d.highlight_structure;
@@ -1690,6 +1699,11 @@ impl Settings {
         if b.film {
             s.film.active = false;
         }
+        // the picture of "Lichter zurückholen" is shown as it is too, but looks at what the film is exposed with
+        if return_shown && s.film.is_active() {
+            s.film.active = false;
+            s.reveal = crate::reveal::Reveal::HighlightReturn { film: true };
+        }
         if b.layers {
             s.layer_matrix = None;
         }
@@ -1754,6 +1768,7 @@ impl Settings {
             s.contrast = d.contrast;
             s.highlight = d.highlight;
             s.shadow = d.shadow;
+            s.highlight_return = d.highlight_return;
             s.fill_light = d.fill_light;
             s.raw.whites = d.raw.whites;
             s.raw.blacks = d.raw.blacks;
@@ -1848,7 +1863,7 @@ impl Settings {
     /// Is a black-and-white photo's film exposed from the layers, if the camera has them ([`crate::analog::applies`])?
     /// Its base then has to be the colour one: the grey base no longer holds the layers.
     pub fn mono_film_wants_layers(&self) -> bool {
-        self.mono_film_from_layers && self.film.is_active() && self.film.layer_exposure && crate::film::stock(&self.film.stock).is_some_and(|f| f.monochrome)
+        self.mono_film_from_layers && crate::reveal::with_its_film(self).film.is_active() && self.film.layer_exposure && crate::film::stock(&self.film.stock).is_some_and(|f| f.monochrome)
     }
 
     /// Strength in percent of the neural denoising these settings ask for on a Foveon photo, whether or not the network

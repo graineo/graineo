@@ -68,6 +68,15 @@ pub fn drift_from_camera(d: &Data) -> Drift {
 pub struct Input {
     /// mean of (code − dark level) over the whole area, per layer (before scaling)
     pub mean: [f64; 3],
+    /// how a stored code went into the scaled ones: minus `dark`, times `factor`
+    pub scale: Scale,
+}
+
+/// The scaling of [`input_factor`] per layer (without a reduction factor the codes stay as they are).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Scale {
+    pub dark: [i32; 3],
+    pub factor: f64,
 }
 
 /// Input factor: with a reduction factor ≠ 1 listed by the camera (`LinLUT_ReductionFactor`, times 1.3
@@ -102,7 +111,8 @@ pub fn input_factor(img: &mut [i32], w: usize, h: usize, dr: &Drift, factor: f64
         }
     }
     let n = h as f64;
-    Input { mean: [sum[0] / n, sum[1] / n, sum[2] / n] }
+    let scale = if change { Scale { dark, factor: f64::from(scale) / Q14 } } else { Scale { dark: [0; 3], factor: 1.0 } };
+    Input { mean: [sum[0] / n, sum[1] / n, sum[2] / n], scale }
 }
 
 /// Mean of every fourth pixel (starting at the third row and column).

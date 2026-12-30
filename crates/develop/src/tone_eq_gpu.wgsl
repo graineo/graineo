@@ -15,7 +15,7 @@
 // κ² of the mid level's texture gate, 39 coarse level on, 40–43 its σ, τ, reach (blocks) and 1/κ², 44 its inner 1/κ²,
 // 45 offset of its block means, 46/47 their grid size, 48 block size in analysed pixels, 49 offset of its block
 // spreads, 50 zone EV from which up the added table decides by the coarse level, 51 weight of the pixel itself in
-// the coarse level's mean (offsets relative to o).
+// the coarse level's mean, 54 sums of the local mean relative to the pixel (offsets relative to o).
 // Tables: 512 entries per EV.
 fn teq_table(off: u32, len: u32, t: f32) -> f32 {
     let tt = clamp(t, 0.0, f32(len - 1u));
@@ -63,6 +63,9 @@ fn teq_local_mean(o: u32, level: u32, fx0: f32, fy0: f32, l: f32) -> vec2<f32> {
     let xb = min(i32(floor(fx + r)), gw - 1);
     let ya = i32(max(ceil(fy - r), 0.0));
     let yb = min(i32(floor(fy + r)), gh - 1);
+    // sums relative to the pixel (tone_eq.rs DetailLevel::centred) or absolute
+    var zero = 0.0;
+    if (b[o + 54u] > 0.5) { zero = l; }
     var sw = 0.0;
     var sg = 0.0;
     var sgg = 0.0;
@@ -81,18 +84,19 @@ fn teq_local_mean(o: u32, level: u32, fx0: f32, fy0: f32, l: f32) -> vec2<f32> {
                 let u = b[spread_off + u32(cy * gw + cx)] * inner;
                 w = w / (1.0 + u * u);
             }
+            let v = g - zero;
             sw += w;
-            sg += w * g;
-            sgg += w * g * g;
+            sg += w * v;
+            sgg += w * v * v;
         }
     }
     // the pixel itself counts with its weight (coarse level, tone_eq.rs DetailLevel::self_weight)
     sw += self_w;
-    sg += self_w * l;
-    sgg += self_w * l * l;
+    sg += self_w * (l - zero);
+    sgg += self_w * (l - zero) * (l - zero);
     if (sw > 1e-6) {
         let m = sg / sw;
-        return vec2<f32>(m, max(sgg / sw - m * m, 0.0));
+        return vec2<f32>(m + zero, max(sgg / sw - m * m, 0.0));
     }
     return vec2<f32>(l, 0.0);
 }

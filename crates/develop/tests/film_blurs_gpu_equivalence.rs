@@ -30,7 +30,7 @@ fn picture() -> Linear {
             data.extend(v);
         }
     }
-    Linear { mono: false, haze: None, toneq: None, fog: None, width: w, height: h, data, detail: None }
+    Linear { mono: false, haze: None, toneq: None, fog: None, highlights: None, width: w, height: h, data, detail: None }
 }
 
 #[test]

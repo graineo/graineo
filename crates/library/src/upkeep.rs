@@ -670,6 +670,8 @@ pub trait Pacer: Send + Sync {
 pub enum Event {
     /// capture dates were committed (the grid sorts by them)
     CaptureDates,
+    /// photos got a location: a place name or location fields of the file (the place filters read them)
+    Places,
     /// the search index was built
     IndexBuilt,
     /// the post-processing is done
@@ -861,6 +863,9 @@ fn post_process(s: &Shared, full_index: bool) -> Result<(), String> {
     if let Some(_piece) = next(Chore::Care) {
         named = crate::places::backfill_known(&db, 100_000, stop, &|_| {}).unwrap_or_default().named;
     }
+    if !named.is_empty() {
+        s.pacer.changed(Event::Places);
+    }
     stage("places known");
     // without a search index the search finds nothing: build it first (stepwise, `search::build_index`)
     let without_index = db.info("search_index").is_none();
@@ -906,6 +911,9 @@ fn post_process(s: &Shared, full_index: bool) -> Result<(), String> {
         };
         done += pass.done;
         report_open(Chore::Header, total.saturating_sub(done));
+        if pass.located > 0 || !pass.named.is_empty() {
+            s.pacer.changed(Event::Places);
+        }
         named.extend(pass.named);
         if pass.exif > 0 {
             s.pacer.changed(Event::CaptureDates);

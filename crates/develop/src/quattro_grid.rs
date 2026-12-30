@@ -16,6 +16,7 @@ use rayon::prelude::*;
 use crate::quattro_nr::Px;
 
 /// Stored sensor values of a Quattro file in the units of Sigma's first stage.
+#[derive(Clone)]
 pub struct RawGrid {
     /// grid (bottom, middle, mean of the 2 × 2 top block), `gw × gh`
     pub grid: Vec<Px>,

@@ -170,8 +170,9 @@ fn rows_black(img: &[i32], w: usize, h: usize, d: &Data, dr: &Drift, cf: [f64; 3
 }
 
 /// The sensor correction after the dark level (`dr`): row black level, flare, column filter, post
-/// polynomial, spatial gain times layer gain, limit 32000.
-pub fn sensor(img: &mut [i32], w: usize, h: usize, d: &Data, cal: &Calibration, dr: &Drift) -> Result<(), String> {
+/// polynomial, spatial gain times layer gain, limit 32000. With `levels` (codes of each layer before the correction) the
+/// result tells what a flat area of these codes becomes at every pixel; empty without.
+pub fn sensor(img: &mut [i32], w: usize, h: usize, d: &Data, cal: &Calibration, dr: &Drift, levels: Option<[i32; 3]>) -> Result<Vec<[f32; 3]>, String> {
     let mut cf = if d.present("ColumnFilterRGB") { d.triple("ColumnFilterRGB", [0.0; 3]) } else { [f64::from(d.number("ColumnFilter")); 3] };
     // one column filter for all layers (SD9/SD10): the second layer takes a smaller share, own
     // measurement against the SD10 reference export ([`COLUMN_G`])
@@ -201,7 +202,32 @@ pub fn sensor(img: &mut [i32], w: usize, h: usize, d: &Data, cal: &Calibration, 
     let gain = cal.amplification.permanent;
     let columns = grid.as_ref().map_or(2, |g| g.columns.max(2));
     let sgx = ((w + columns - 2) / (columns - 1)).max(1);
-    img.par_chunks_mut(w * 3).enumerate().for_each(|(y, row)| {
+    let mut corrected = vec![[0f32; 3]; if levels.is_some() { w * h } else { 0 }];
+    // post polynomial (squares, cross products (rg, rb, gb), cubes), then the gain
+    let finish = |v: [i64; 3], node: &[f32], x: usize| -> [i64; 3] {
+        let q: [i64; 3] = std::array::from_fn(|c| (v[c] * v[c]) >> 14);
+        let k3: [i64; 3] = std::array::from_fn(|c| (v[c] * q[c]) >> 14);
+        let cross = [(v[0] * v[1]) >> 14, (v[2] * v[0]) >> 14, (v[1] * v[2]) >> 14];
+        let i = x / sgx;
+        let (i0, i1) = (i.min(columns - 1), (i + 1).min(columns - 1));
+        let rest = (x % sgx) as f64;
+        std::array::from_fn(|c| {
+            let k = c * 9;
+            let mut val = 0.0f64;
+            for j in 0..3 {
+                val += pp[k + j] * q[j] as f64 + pp[k + 3 + j] * cross[j] as f64 + pp[k + 6 + j] * k3[j] as f64;
+            }
+            let g = (f64::from(node[i0 * 3 + c]) * (sgx as f64 - rest) + f64::from(node[i1 * 3 + c]) * rest) / sgx as f64;
+            (((v[c] as f64 + val.floor()) * g * gain[c]).floor() as i64).min(32000)
+        })
+    };
+    let mut none: Vec<&mut [[f32; 3]]> = Vec::new();
+    if levels.is_some() {
+        none.extend(corrected.chunks_mut(w));
+    } else {
+        none.resize_with(h, || &mut []);
+    }
+    img.par_chunks_mut(w * 3).zip(none).enumerate().for_each(|(y, (row, flat))| {
         let l = drift_at(dr, y, h);
         let mut node = vec![1.0f32; columns * 3];
         if let Some(g) = &grid {
@@ -218,29 +244,17 @@ pub fn sensor(img: &mut [i32], w: usize, h: usize, d: &Data, cal: &Calibration, 
                 let corr = f64::from(diff) * cf[c] + square * cq[c] - l.mean[c] - l.slope[c] * (x as f64 / w as f64 - 0.5) - black[y][c] - scatter[c];
                 v[c] = i64::from(p) + corr.floor() as i64;
             }
-            // post polynomial: squares, cross products (rg, rb, gb), cubes
-            let q: [i64; 3] = std::array::from_fn(|c| (v[c] * v[c]) >> 14);
-            let k3: [i64; 3] = std::array::from_fn(|c| (v[c] * q[c]) >> 14);
-            let cross = [(v[0] * v[1]) >> 14, (v[2] * v[0]) >> 14, (v[1] * v[2]) >> 14];
-            let i = x / sgx;
-            let (i0, i1) = (i.min(columns - 1), (i + 1).min(columns - 1));
-            let rest = (x % sgx) as f64;
+            let o = finish(v, &node, x);
             for c in 0..3 {
-                let k = c * 9;
-                let mut val = 0.0f64;
-                for j in 0..3 {
-                    val += pp[k + j] * q[j] as f64 + pp[k + 3 + j] * cross[j] as f64 + pp[k + 6 + j] * k3[j] as f64;
-                }
-                let g = (f64::from(node[i0 * 3 + c]) * (sgx as f64 - rest) + f64::from(node[i1 * 3 + c]) * rest) / sgx as f64;
-                let mut o = ((v[c] as f64 + val.floor()) * g * gain[c]).floor() as i64;
-                if o > 32000 {
-                    o = 32000;
-                }
-                row[x * 3 + c] = o as i16 as i32;
+                row[x * 3 + c] = o[c] as i16 as i32;
+            }
+            if let Some(level) = levels {
+                let v = std::array::from_fn(|c| i64::from(level[c]) + (-l.mean[c] - l.slope[c] * (x as f64 / w as f64 - 0.5) - black[y][c] - scatter[c]).floor() as i64);
+                flat[x] = finish(v, &node, x).map(|o| o as f32);
             }
         }
     });
-    Ok(())
+    Ok(corrected)
 }
 
 // ---- defective pixels ----

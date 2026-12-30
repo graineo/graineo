@@ -484,7 +484,8 @@ pub fn update_files(db: &Db, files: &[i64]) -> Result<usize, String> {
 pub enum Cmp {
     /// contains (folded)
     Text(String),
-    /// exactly this value (folded), written `field:="value"`; only for the text fields of [`EXACT_FIELDS`]
+    /// exactly this value (folded), written `field:="value"`; only for the text fields of [`EXACT_FIELDS`]. Country,
+    /// region and city hold the key of [`crate::geo`] instead, a path of `place` stays as written
     Exact(String),
     Number(&'static str, f64),
     Between(f64, f64),
@@ -638,7 +639,12 @@ fn compare(field: &str, value: &str) -> Cmp {
     // exact comparison of a text field: `camera:="Canon EOS R"` (the quotes only keep the spaces together)
     if EXACT_FIELDS.contains(&field) {
         if let Some(r) = value.strip_prefix('=') {
-            return Cmp::Exact(fold_text(r.trim()));
+            return Cmp::Exact(match geo_level(field) {
+                Some(crate::geo::COUNTRY) => crate::geo::country_key(r),
+                Some(_) => crate::geo::key(r),
+                None if field == "place" && crate::geo::parse_path(r).is_some() => r.trim().to_string(),
+                None => fold_text(r.trim()),
+            });
         }
     }
     Cmp::Text(fold_text(value))
@@ -921,7 +927,28 @@ fn name_ok(name: &str, t: &str, exact: bool) -> bool {
 }
 
 /// Text fields that know the exact comparison `field:="value"` (the others only know "contains").
-pub const EXACT_FIELDS: [&str; 9] = ["camera", "lens", "format", "keyword", "person", "place", "album", "folder", "name"];
+pub const EXACT_FIELDS: [&str; 12] = ["camera", "lens", "format", "keyword", "person", "place", "country", "region", "city", "album", "folder", "name"];
+
+/// Level of a location field ([`crate::geo`]).
+fn geo_level(field: &str) -> Option<usize> {
+    match field {
+        "country" => Some(crate::geo::COUNTRY),
+        "region" => Some(crate::geo::REGION),
+        "city" => Some(crate::geo::CITY),
+        _ => None,
+    }
+}
+
+/// Test of a location field: exact by the key the filters group by, else "contains"; a country is also found by any
+/// of its names and codes.
+fn geo_ok(z: &Row, level: usize, cmp: &Cmp) -> bool {
+    let Some(p) = z.geo.as_ref().and_then(|g| g.parts[level].as_ref()) else { return false };
+    match cmp {
+        Cmp::Exact(t) => p.key == *t,
+        Cmp::Text(t) => fold_text(&p.text).contains(t.as_str()) || level == crate::geo::COUNTRY && crate::countries::code_of_folded(t).is_some_and(|c| p.key == c),
+        _ => false,
+    }
+}
 
 /// The value of a text comparison and whether it has to match exactly.
 fn text_of(cmp: &Cmp) -> Option<(&str, bool)> {
@@ -1061,7 +1088,7 @@ fn images_with_keywords(db: &Db) -> HashSet<i64> {
 /// Fields only the catalogue knows (keywords, people, places, albums, has/no, AI and aesthetic ranks, edit and import
 /// times): without a catalogue they find nothing.
 pub fn catalog_only(field: &str) -> bool {
-    matches!(canon(field), "keyword" | "person" | "place" | "album" | "has" | "no" | "ai" | "edited" | "imported") || canon(field).starts_with("aesthetic")
+    matches!(canon(field), "keyword" | "person" | "place" | "country" | "region" | "city" | "album" | "has" | "no" | "ai" | "edited" | "imported") || canon(field).starts_with("aesthetic")
 }
 
 /// Does the query ask for something only the catalogue knows ([`catalog_only`])?
@@ -1164,6 +1191,11 @@ fn eval_term(k: &Context, kind: &Kind, index: &HashMap<i64, usize>) -> Vec<bool>
                 None => vec![false; n],
             },
             "place" => match text_of(cmp) {
+                // a place of the filter column by its path ("France > ? > Paris")
+                Some((t, true)) if crate::geo::parse_path(t).is_some() => {
+                    let path = crate::geo::parse_path(t).unwrap_or_default();
+                    k.rows.iter().map(|z| z.geo.as_ref().is_some_and(|g| g.within(&path))).collect()
+                }
                 Some((t, exact)) => with_jpegs(in_catalog(&|db| place_images(db, t, exact))),
                 None => vec![false; n],
             },
@@ -1186,6 +1218,7 @@ fn eval_term(k: &Context, kind: &Kind, index: &HashMap<i64, usize>) -> Vec<bool>
                 .rows
                 .iter()
                 .map(|z| match f.as_str() {
+                    "country" | "region" | "city" => geo_level(f).is_some_and(|level| geo_ok(z, level, cmp)),
                     "lens" => text_ok(z.lens.as_deref(), cmp),
                     // the stored text or its display name ("PENTAX K-1" and "Pentax K-1" both find the camera)
                     "camera" => text_ok(z.camera.as_deref(), cmp) || z.camera.as_deref().is_some_and(|c| text_ok(Some(&raw::camera_label(c)), cmp)),

@@ -222,7 +222,7 @@ impl Gpu {
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("look stage"), entries: &entries });
         let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
         // compile inside an error scope: if the driver cannot build a shader, the processor computes
-        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let scope = pools::gpu_scope::ErrorScope::open(&device);
         let modules: Vec<(&str, wgpu::ShaderModule)> = MODULES
             .iter()
             // SAFETY (loops, audited December 2026): `look_gpu_contrast.wgsl` counts with strict bounds and step 1
@@ -251,7 +251,7 @@ impl Gpu {
                 (*entry, p)
             })
             .collect();
-        if let Some(e) = pollster::block_on(scope.pop()) {
+        if let Some(e) = scope.pop() {
             return Err(pools::NoDevice::Failed(format!("shader not usable: {e}")));
         }
         let dummies = (0..SLOTS).map(|_| device.create_buffer(&wgpu::BufferDescriptor { label: Some("look dummy"), size: 16, usage: wgpu::BufferUsages::STORAGE, mapped_at_creation: false })).collect();

@@ -661,7 +661,7 @@ impl App {
         // Sigma colour mode of the open photo the given seconds after it is shown (outdated intermediate images after a
         // change, see `spp_accept.rs`); `nr=0.75@8` sets both noise sliders, `ev=0.5@9` adds exposure (`preview_hold.rs`);
         // for latency measurements (`GRAINEO_EDIT_LOG=1`): `evset=0.3` sets exposure, `mix=4:1:0.5` a colour mixer point
-        // (range, property, value), `clarity=`, `vibrance=` (−1 … 1) and `teq=` (tone equalizer "Ausgleich", EV)
+        // (range, property, value), `return=` "Lichter zurückholen" (0 … 1, `auto`), `clarity=`, `vibrance=` (−1 … 1) and `teq=` (tone equalizer "Ausgleich", EV)
         if let (Ok(spec), Some(i)) = (engine::env::var("GRAINEO_SET_MONO"), self.current.as_ref().map(|c| c.index).filter(|_| self.loading.is_none())) {
             static STEP: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
             let steps: Vec<(String, f64)> = spec.split(',').filter_map(|p| p.rsplit_once('@').and_then(|(m, t)| Some((m.trim().to_string(), t.trim().parse().ok()?)))).collect();
@@ -684,6 +684,12 @@ impl App {
                             if let (Ok(n), Ok(t), Ok(v)) = (n.parse::<usize>(), t.parse::<usize>(), v.parse::<f32>()) {
                                 s.hsl[n.min(7)][t.min(2)] = v.clamp(-1.0, 1.0);
                             }
+                        }
+                    } else if let Some(v) = what.strip_prefix("return=") {
+                        // slider "Lichter zurückholen": 0 … 1 or `auto`
+                        match v.parse::<f32>() {
+                            Ok(v) => develop::highlight_return::set_own(s, v),
+                            Err(_) => develop::highlight_return::set_auto(s),
                         }
                     } else if let Some(v) = what.strip_prefix("clarity=").and_then(|v| v.parse::<f32>().ok()) {
                         s.clarity = v;

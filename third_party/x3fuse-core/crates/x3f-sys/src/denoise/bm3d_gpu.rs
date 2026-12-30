@@ -26,7 +26,7 @@ pub(super) struct Resources {
 impl Resources {
     pub(super) fn new(gpu: &Gpu) -> std::result::Result<Self, String> {
         let device = &gpu.device;
-        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let scope = x3f_base::error_scope::ErrorScope::open(device);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("x3f BM3D"),
             source: wgpu::ShaderSource::Wgsl(include_str!("bm3d.wgsl").into()),
@@ -109,7 +109,7 @@ impl Resources {
                 })
                 .collect::<Vec<_>>(),
         });
-        if let Some(error) = pollster::block_on(scope.pop()) {
+        if let Some(error) = scope.pop() {
             return Err(error.to_string());
         }
         let coefficients: Vec<f32> = bm3d::dct_basis()

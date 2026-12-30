@@ -570,7 +570,8 @@ fn raw_geometry(s: &Settings) -> Settings {
 /// Shot data and preview for the own DNG.
 fn dng_parts(session: &mut Session, s: &Settings) -> (dng::ShotInfo, Option<tiffw::Ifd>) {
     let shot = dng::ShotInfo::from_props(&session.props, &session.cal.camera);
-    let (small, _) = session.preview_linear(1024);
+    let (small, factor) = session.preview_linear(1024);
+    let small = session.with_highlights(small, factor);
     let mut t = s.effective().into_owned();
     t.fill_light = 0.0;
     t.view = crate::View::Developed;

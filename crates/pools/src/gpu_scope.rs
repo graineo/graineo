@@ -8,11 +8,39 @@
 //! book never learnt from it. With [`JobScope`] the job ends with one verdict: out of memory → the budget is lowered
 //! once ([`crate::gpu_error`] with the out-of-memory message), a validation error → one error line; the follow-up
 //! errors stay in the scope.
+//!
+//! [`ErrorScope`] is the plain scope of a setup or a job: every GPU path uses it instead of `push_error_scope`, because a
+//! scope for validation errors alone misses a pipeline the driver's compiler refused.
 
-/// The scopes of one job (out of memory outside, validation inside). Not `Send`: a job pushes and pops on one thread.
+/// The error scope of one setup or one job on the graphics card: validation errors of wgpu and internal ones. An
+/// internal error is what the driver's shader compiler reports (Direct3D: FXC) for a shader wgpu itself accepted; a
+/// validation scope alone lets it pass, and the pipeline that was not built would be used. Out-of-memory errors go on
+/// to the uncaptured handler of the device. Not `Send`: opened and popped on one thread.
+pub struct ErrorScope {
+    // popped in reverse order of opening
+    internal: wgpu::ErrorScopeGuard,
+    validation: wgpu::ErrorScopeGuard,
+}
+
+impl ErrorScope {
+    pub fn open(device: &wgpu::Device) -> ErrorScope {
+        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+        ErrorScope { internal, validation }
+    }
+
+    /// Closes the scope; the error it caught, the internal one first (the cause of later validation errors).
+    pub fn pop(self) -> Option<wgpu::Error> {
+        let internal = pollster::block_on(self.internal.pop());
+        let validation = pollster::block_on(self.validation.pop());
+        internal.or(validation)
+    }
+}
+
+/// The scopes of one job (out of memory outside, [`ErrorScope`] inside). Not `Send`: a job pushes and pops on one thread.
 pub struct JobScope {
     source: &'static str,
-    validation: Option<wgpu::ErrorScopeGuard>,
+    errors: Option<ErrorScope>,
     oom: Option<wgpu::ErrorScopeGuard>,
 }
 
@@ -28,8 +56,7 @@ impl JobScope {
     /// Opens the scopes on `device` for the job named `source` (the name in the log line).
     pub fn open(device: &wgpu::Device, source: &'static str) -> JobScope {
         let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
-        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        JobScope { source, validation: Some(validation), oom: Some(oom) }
+        JobScope { source, errors: Some(ErrorScope::open(device)), oom: Some(oom) }
     }
 
     /// Closes the scopes and reports what they caught (one line, see the module); `true` when the job had no error.
@@ -39,7 +66,7 @@ impl JobScope {
 
     fn verdict(&mut self) -> Verdict {
         // inner scope first (scopes are a stack)
-        let invalid = self.validation.take().and_then(|s| pollster::block_on(s.pop()));
+        let invalid = self.errors.take().and_then(ErrorScope::pop);
         let oom = self.oom.take().and_then(|s| pollster::block_on(s.pop()));
         let verdict = match (oom, invalid) {
             (Some(e), _) => Verdict::OutOfMemory(e.to_string()),
@@ -61,7 +88,7 @@ impl JobScope {
 impl Drop for JobScope {
     /// A job that ended early (a failed upload, no readback) still reports what its scopes caught.
     fn drop(&mut self) {
-        if self.validation.is_some() || self.oom.is_some() {
+        if self.errors.is_some() || self.oom.is_some() {
             let _ = self.verdict();
         }
     }

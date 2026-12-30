@@ -54,6 +54,11 @@ impl ColorDq {
         Some(Self { tables, mask: size - 1 })
     }
 
+    /// Mask of the table index and the three tables one after the other, for the graphics card (`own.wgsl`, `quiet`).
+    pub(crate) fn pack(&self) -> (u32, Vec<f32>) {
+        (self.mask as u32, self.tables.iter().flatten().map(|v| f32::from(*v)).collect())
+    }
+
     #[inline]
     pub fn apply(&self, q: [f32; 3]) -> [f32; 3] {
         let residual: [i32; 3] = std::array::from_fn(|c| {

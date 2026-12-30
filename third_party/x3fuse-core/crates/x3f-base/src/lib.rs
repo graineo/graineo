@@ -13,6 +13,8 @@ mod options;
 pub mod wasm_fma;
 pub mod adapter_pick;
 pub mod device_lost;
+#[cfg(feature = "gpu")]
+pub mod error_scope;
 #[doc(hidden)]
 pub mod fixtures;
 pub mod gpu_error_count;

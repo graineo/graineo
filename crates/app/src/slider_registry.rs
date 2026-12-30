@@ -1,7 +1,7 @@
 //! Register of the Edit panel's sliders that can be favourites ([`crate::favorites`]): a stable English id → a
 //! function that draws the slider on the photo's settings, its reset and the photo kinds it exists for. The original
 //! place in its section and the section "Favoriten" both draw a slider through [`draw`], so both are the same control
-//! (same value, range, help card, double-click reset, ⌥ fine steps).
+//! (same value, range, help card, double-click reset, ⇧ fine steps).
 //!
 //! The ids are stored in `settings.json` (`sliderFavorites`): never rename one. A slider that exists for one kind of
 //! photo only (Sigma or other cameras) keeps its id; [`Entry::available`] hides it for the other kind.
@@ -243,6 +243,10 @@ fn highlights(ui: &mut egui::Ui, s: &mut Settings, doc: Option<&RawFacts>) -> bo
             locked(ui, lock, |ui| shadows_highlights(s, |s| lr::slider(ui, "Lichter", &mut s.highlight, tone_range(lr::HistRegion::Highlights, false), 0.0, 0.05)))
         }
     }
+}
+
+fn highlight_return(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
+    crate::highlight_return_ui::slider(ui, s)
 }
 
 /// Shadows or Highlights moved by `slider`: an edit of version 3 or later with both at 0 takes the current kernels ([`develop::process::shadows_highlights_touched`]).
@@ -641,6 +645,7 @@ pub static ENTRIES: &[Entry] = &[
     Entry { id: "tone.exposure", label: "Belichtung", section: "Tonwert", kind: For::Both, draw: exposure, reset: reset_field!(exposure), group: None, when: always },
     Entry { id: "tone.contrast", label: "Kontrast", section: "Tonwert", kind: For::Both, draw: contrast, reset: reset_field!(contrast), group: None, when: always },
     Entry { id: "tone.highlights", label: "Lichter", section: "Tonwert", kind: For::Both, draw: highlights, reset: reset_field!(highlight), group: None, when: always },
+    Entry { id: "tone.highlight_return", label: crate::highlight_return_ui::LABEL, section: "Tonwert", kind: For::Sigma, draw: highlight_return, reset: reset_field!(highlight_return), group: None, when: always },
     Entry { id: "tone.shadows", label: "Tiefen", section: "Tonwert", kind: For::Both, draw: shadows, reset: reset_field!(shadow), group: None, when: always },
     Entry { id: "tone.whites", label: "Weiß", section: "Tonwert", kind: For::Both, draw: whites, reset: reset_field!(raw.whites), group: None, when: always },
     Entry { id: "tone.blacks", label: "Schwarz", section: "Tonwert", kind: For::Both, draw: blacks, reset: reset_field!(raw.blacks), group: None, when: always },

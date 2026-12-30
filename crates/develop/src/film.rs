@@ -35,6 +35,8 @@ mod contact_sheet;
 mod tools;
 mod light_points;
 mod tonal;
+mod white;
+pub use white::{known_white_level, white_level};
 mod scan;
 mod lut;
 mod color_tune;
@@ -651,11 +653,8 @@ pub fn backend_name() -> &'static str {
 pub const F64: bool = cfg!(feature = "film-f64");
 
 fn gpu() -> Option<&'static dyn ComputeBackend> {
-    static GPU: OnceLock<Option<Box<dyn ComputeBackend>>> = OnceLock::new();
-    pools::wait::gpu_setup(&GPU, "film", || {
-        spektrafilm_gpu::wgpu_backend::WgpuBackend::new().map(|b| Box::new(b) as Box<dyn ComputeBackend>)
-    })
-    .as_deref()
+    static GPU: pools::GpuPath<Box<dyn ComputeBackend>> = pools::GpuPath::new("film");
+    GPU.get(|_| spektrafilm_gpu::wgpu_backend::WgpuBackend::new().map(|b| Box::new(b) as Box<dyn ComputeBackend>).ok_or(pools::NoDevice::NoCard)).map(|b| &**b)
 }
 
 /// The film computation on the GPU failed once (see [`develop_with`]): the CPU computes from then on.
@@ -1120,7 +1119,7 @@ fn flat_sigma(fs: &FilmSettings, grain: f32, noise: f32, edge: usize, corr: Corr
         let v = 0.184 * (1.0 + noise * u).max(0.0);
         [v, v, v]
     }).collect();
-    let scene = Linear { mono: false, haze: None, toneq: None, fog: None, width: n, height: n, data, detail: None };
+    let scene = Linear { mono: false, haze: None, toneq: None, fog: None, highlights: None, width: n, height: n, data, detail: None };
     let edge = edge.max(4 * n);
     let geo = Geo { full_w: edge, full_h: edge * 2 / 3, off_x: edge / 2 - n / 2, off_y: edge / 3 - n / 2, scale: 1.0, camera: 0, detail: None };
     let img = develop_with(&scene, &FilmSettings { active: true, grain, sensor_noise: None, ..fs.clone() }, geo, corr)?;
@@ -1205,6 +1204,32 @@ pub struct Correction {
     pub m: f32,
 }
 
+/// The settings the neutral balance is computed with: those of the photo, without the print sliders and the paper tone
+/// (a wanted tint on top of the balance, which must not take it out again) and without what cannot change an even grey area (grain, print border, film format), so that these
+/// sliders do not compute it again.
+fn balance_settings(fs: &FilmSettings) -> FilmSettings {
+    let d = FilmSettings::default();
+    FilmSettings {
+        active: true,
+        print_exposure: 0.0,
+        print_warmth: 0.0,
+        print_tint: 0.0,
+        paper_tone: 0.0,
+        grain: 0.0,
+        grain_size: d.grain_size,
+        grain_model: d.grain_model,
+        grain_balance: d.grain_balance,
+        sensor_noise: None,
+        print_border: d.print_border,
+        print_border_bottom: d.print_border_bottom,
+        film_border: d.film_border,
+        film_strip: d.film_strip,
+        paper_white: d.paper_white,
+        format_mm: d.format_mm,
+        ..fs.clone()
+    }
+}
+
 /// Neutral balance for these settings (cached; new ≈ 30–150 ms).
 pub fn correction(fs: &FilmSettings) -> Result<Correction, String> {
     if !fs.auto_balance {
@@ -1218,16 +1243,28 @@ pub fn correction(fs: &FilmSettings) -> Result<Correction, String> {
     if !scan && film.monochrome && stock(&paper).is_some_and(|p| p.monochrome) {
         return Ok(Correction::default()); // black and white on black and white: nothing to filter
     }
-    let key = format!("{}|{paper}|{scan}|{}|{}|{}|{}|{}|{}", fs.stock, fs.exposure, fs.film_gamma, fs.paper_gamma, fs.paper_matte, fs.film_dev, fs.paper_grade);
-    let key = format!("{key}|{}|{}|{}|{}",fs.preflash,fs.preflash_warmth,fs.preflash_tint,fs.look_datasheet);
+    let probe_fs = balance_settings(fs);
+    // the whole settings the probe computes with: a new field takes part by itself
+    let key = format!("{probe_fs:?}");
     static CACHE: Mutex<Vec<(String, Correction)>> = Mutex::new(Vec::new());
     if let Some((_, c)) = CACHE.lock().unwrap().iter().find(|(k, _)| *k == key) {
         return Ok(*c);
     }
+    let c = search_balance(fs, &probe_fs, scan)?;
+    let mut cache = CACHE.lock().unwrap();
+    // one entry per film and settings state; room for all film tiles and the open film's slider positions
+    if cache.len() >= 128 {
+        cache.remove(0);
+    }
+    cache.push((key, c));
+    Ok(c)
+}
+
+/// The search behind [`correction`], without its cache.
+fn search_balance(fs: &FilmSettings, probe_fs: &FilmSettings, scan: bool) -> Result<Correction, String> {
     let t_total = sysdirs::clock::Instant::now();
-    let probe_fs = FilmSettings { print_exposure: 0.0, print_warmth: 0.0, print_tint: 0.0, ..fs.clone() };
     let probe = |c: Correction| -> Result<[f32; 3], String> {
-        let g = gray_with(&probe_fs, c)?;
+        let g = gray_with(probe_fs, c)?;
         Ok(g.map(|v| srgb_decode(v).max(1e-5)))
     };
     let mut c = Correction::default();
@@ -1280,13 +1317,13 @@ pub fn correction(fs: &FilmSettings) -> Result<Correction, String> {
     if timing() {
         eprintln!("film: neutral balance in {:.1?}", t_total.elapsed());
     }
-    let mut cache = CACHE.lock().unwrap();
-    // one entry per film and settings state; room for all film tiles and the open film's slider positions
-    if cache.len() >= 128 {
-        cache.remove(0);
-    }
-    cache.push((key, c));
     Ok(c)
+}
+
+#[cfg(test)]
+fn balance_of(fs: &FilmSettings) -> Result<Correction, String> {
+    let (_, _, scan) = resolve(fs)?;
+    search_balance(fs, &balance_settings(fs), scan)
 }
 
 /// The film's default look (`default_look` of the profile); empty in "Datasheet" mode (datasheet values only).
@@ -1421,7 +1458,7 @@ pub fn gray_response(fs: &FilmSettings) -> Result<[f32; 3], String> {
 
 fn gray_with(fs: &FilmSettings, corr: Correction) -> Result<[f32; 3], String> {
     let (w, h) = (16, 16);
-    let scene = Linear { mono: false, haze: None, toneq: None, fog: None, width: w, height: h, data: vec![0.184; w * h * 3], detail: None };
+    let scene = Linear { mono: false, haze: None, toneq: None, fog: None, highlights: None, width: w, height: h, data: vec![0.184; w * h * 3], detail: None };
     let fs = FilmSettings { active: true, grain: 0.0, ..fs.clone() };
     let img = develop_with(&scene, &fs, Geo::full(w * 256, h * 256), corr)?;
     let c = ((h / 2) * w + w / 2) * 3;
@@ -1435,6 +1472,38 @@ fn srgb_decode(v: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The neutral balance does not depend on what was computed before: every setting that changes it has its own entry.
+    #[test]
+    fn neutral_balance_does_not_depend_on_the_order() {
+        let print = FilmSettings { active: true, auto_balance: true, stock: "kodak_portra_400".into(), ..FilmSettings::default() };
+        let slide = FilmSettings { stock: "kodak_kodachrome_64".into(), ..print.clone() };
+        let changed = [
+            ("couplers", print.clone(), FilmSettings { couplers: 2.0, ..print.clone() }),
+            ("push", print.clone(), FilmSettings { push: 2.0, ..print.clone() }),
+            ("scan levels", slide.clone(), FilmSettings { scan_black: 0.03, scan_white: 0.8, ..slide.clone() }),
+        ];
+        for (name, plain, other) in changed {
+            // straight from the search, without the cache
+            let (fresh_plain, fresh_other) = (balance_of(&plain).unwrap(), balance_of(&other).unwrap());
+            assert_ne!(fresh_plain, fresh_other, "{name}: changes the balance");
+            for _ in 0..2 {
+                assert_eq!(correction(&plain).unwrap(), fresh_plain, "{name}: plain");
+                assert_eq!(correction(&other).unwrap(), fresh_other, "{name}: changed");
+            }
+        }
+        // a wanted paper tone is not balanced away, whichever comes first
+        let toned = FilmSettings { stock: "kodak_portra_400".into(), paper: Some("ilford_multigrade_iv_rc".into()), paper_tone: 1.0, ..print.clone() };
+        if resolve(&toned).is_ok() {
+            assert_eq!(correction(&toned).unwrap(), correction(&FilmSettings { paper_tone: 0.0, ..toned.clone() }).unwrap());
+        }
+        // what is left out of the key really has no effect
+        let same = FilmSettings { grain: 2.0, grain_size: 2.0, grain_model: GRAIN_EVEN.into(), print_border: 5.0, film_border: true, paper_white: 2, format_mm: 120.0, ..print.clone() };
+        for c in [Correction::default(), Correction { ev: 0.0, y: 10.0, m: -5.0 }] {
+            let (a, b) = (gray_with(&print, c).unwrap(), gray_with(&same, c).unwrap());
+            assert!(a.iter().zip(b).all(|(a, b)| (a - b).abs() < 2e-4), "{a:?} {b:?}");
+        }
+    }
 
     /// Grain model: stored choice wins; otherwise "film" for negatives, "even" for slide film.
     #[test]
@@ -1520,7 +1589,7 @@ mod tests {
         }
         let (w, h) = (360, 240);
         let data = (0..w * h * 3).map(|i| 0.02 + 0.6 * ((i / 3) % w) as f32 / w as f32 + 0.1 * (i % 3) as f32).collect();
-        let full = Linear { mono: false, haze: None, toneq: None, fog: None, width: w, height: h, data, detail: None };
+        let full = Linear { mono: false, haze: None, toneq: None, fog: None, highlights: None, width: w, height: h, data, detail: None };
         let fs = FilmSettings { active: true, stock: "kodak_portra_400".into(), format_mm: 4.0, ..FilmSettings::default() };
         let whole = develop(&full, &fs, Geo::full(w, h)).unwrap();
         let (x, y, cw, ch) = (150, 90, 60, 50);
@@ -1558,7 +1627,7 @@ mod tests {
         let (w, h) = (n * p, p);
         let lin = |v: u8| { let v = v as f32 / 255.0; if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) } };
         let data = (0..w * h).flat_map(|i| CC[(i % w) / p].map(lin)).collect();
-        let img = Linear { mono: false, haze: None, toneq: None, fog: None, width: w, height: h, data, detail: None };
+        let img = Linear { mono: false, haze: None, toneq: None, fog: None, highlights: None, width: w, height: h, data, detail: None };
         let measure = |stock: &str| {
             let fs = FilmSettings { active: true, stock: stock.into(), grain: 0.0, ..FilmSettings::default() };
             let out = develop(&img, &fs, Geo::full(w, h)).unwrap();

@@ -1084,6 +1084,7 @@ const FIELDS: &[(&str, &str, bool)] = &[
     ("layer_matrix", "Schichtmischer", false),
     ("highlight_neutralize", "Lichter neutral", false),
     ("highlight_colour", "Lichter-Farbe", false),
+    ("highlightReturn", "Lichter zurückholen", false),
     ("highlight_structure", "Lichter-Detail", false),
     ("hsl", "Farbmischer", false),
     ("hsl_width", "Farbmischer", false),

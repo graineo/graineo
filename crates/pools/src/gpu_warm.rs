@@ -107,6 +107,7 @@ pub fn progress() -> Option<f32> {
 /// computes) and asks `first` for the format of the photo opened first, whose paths go next. Stops when the card may
 /// no longer compute or was lost. Call on a thread of its own; returns the number of paths warmed.
 pub fn run(first: &dyn Fn() -> Option<Format>, pause: &dyn Fn()) -> usize {
+    let before = crate::gpu_device::wait_for_setups_here(true);
     let mut left = order(None);
     TOTAL.store(left.len(), Ordering::Relaxed);
     DONE.store(0, Ordering::Relaxed);
@@ -129,6 +130,7 @@ pub fn run(first: &dyn Fn() -> Option<Format>, pause: &dyn Fn()) -> usize {
             eprintln!("[{}] gpu timing: warm-up {} {:.1} ms", crate::gpu_timing::stamp(), w.label, t.elapsed().as_secs_f64() * 1e3);
         }
     }
+    crate::gpu_device::wait_for_setups_here(before);
     RUNNING.store(false, Ordering::Release);
     crate::gpu_device::save_pipeline_cache();
     done

@@ -24,3 +24,18 @@ graineo-dev places-build <directory with cities1000.txt, admin1CodesASCII.txt, c
 ```
 
 The binary format is documented at the top of `crates/library/src/places.rs`.
+
+# Country names
+
+`countries.tsv` is the table behind `crates/library/src/countries.rs`: per country its ISO 3166-1 codes (two and three
+letters) and its names in 14 languages. The place filters use it to treat "Germany", "Deutschland", "DE" and "DEU" as
+one country.
+
+- Names and three-letter codes: Unicode CLDR 48.0.0 (<https://github.com/unicode-org/cldr-json>, `territories.json` of
+  the languages, `codeMappings.json`), Unicode License V3 (`LICENSES/Unicode-3.0-CLDR.txt`), retrieved on 2026-12-29.
+- The first name of each country is the English one of GeoNames (from `places.bin.zst`, CC BY 4.0, see above).
+- Changes: reduced to the countries of GeoNames; names that fit two countries are left out.
+
+```sh
+scripts/country-names-update.py <directory with codeMappings.json and en.json, de.json …> crates/library/data/places.bin.zst crates/library/data/countries.tsv
+```

@@ -4,6 +4,9 @@
 // vignette (crop coordinates from a coarse grid), grain (the same lattice hash in 64-bit arithmetic) and matte.
 // Follows `look_pixel::cpu` step by step. One thread per pair of pixels: the six 16-bit values of a pair fill three
 // whole words, so no two threads write the same word.
+//
+// Direct3D: its shader compiler (FXC) unrolls every loop that writes a vector component picked by the loop variable
+// (`o[k] = …`), and with it all loops around it, and gives up on this shader. So the channels are written out here.
 
 // parameter words (see `look_pixel::Plan::params`)
 @group(0) @binding(0) var<storage, read> P: array<u32>;
@@ -43,17 +46,17 @@ fn modulo(x: f32, m: f32) -> f32 {
 }
 
 // ---------------------------------------------------------------- tone curve (`curve::CurveLut::apply`)
+fn curve_channel(c: f32, k: u32) -> f32 {
+    let f = clamp(c, 0.0, 1.0) * f32(CURVE_N - 1u);
+    let i = min(u32(f), CURVE_N - 2u);
+    let t = f - f32(i);
+    let a = T[k * CURVE_N + i];
+    let b = T[k * CURVE_N + i + 1u];
+    return a + (b - a) * t;
+}
+
 fn curve(c: vec3<f32>) -> vec3<f32> {
-    var o = vec3<f32>(0.0);
-    for (var k = 0u; k < 3u; k = k + 1u) {
-        let f = clamp(c[k], 0.0, 1.0) * f32(CURVE_N - 1u);
-        let i = min(u32(f), CURVE_N - 2u);
-        let t = f - f32(i);
-        let a = T[k * CURVE_N + i];
-        let b = T[k * CURVE_N + i + 1u];
-        o[k] = a + (b - a) * t;
-    }
-    return o;
+    return vec3<f32>(curve_channel(c.x, 0u), curve_channel(c.y, 1u), curve_channel(c.z, 2u));
 }
 
 // ---------------------------------------------------------------- colour mixer of process 1 (`look::apply_hsl`)
@@ -226,11 +229,7 @@ fn legacy_grade(c: vec3<f32>, l: f32) -> vec3<f32> {
     let ws = 1.0 - smoothstep_(0.0, pivot, l);
     let wh = smoothstep_(pivot, 1.0, l);
     let wm = max(1.0 - ws - wh, 0.0);
-    var o = c;
-    for (var k = 0u; k < 3u; k = k + 1u) {
-        o[k] = o[k] + ws * pf(22u + k) + wm * pf(25u + k) + wh * pf(28u + k);
-    }
-    return o;
+    return c + ws * vec3<f32>(pf(22u), pf(23u), pf(24u)) + wm * vec3<f32>(pf(25u), pf(26u), pf(27u)) + wh * vec3<f32>(pf(28u), pf(29u), pf(30u));
 }
 
 // ---------------------------------------------------------------- grain (`look::value_noise`, 64-bit hash)
@@ -402,15 +401,16 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) g
 @compute @workgroup_size(256)
 fn main_f32(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
     let pair = P[3] + id.x + id.y * groups.x * 256u;
-    let n = P[2];
-    for (var k = 0u; k < 2u; k = k + 1u) {
-        let p = pair * 2u + k;
-        if p >= n {
-            return;
-        }
-        let c = pixel_c(p, vec3<f32>(bitcast<f32>(src[3u * p]), bitcast<f32>(src[3u * p + 1u]), bitcast<f32>(src[3u * p + 2u])));
-        dst[3u * p] = bitcast<u32>(c.x);
-        dst[3u * p + 1u] = bitcast<u32>(c.y);
-        dst[3u * p + 2u] = bitcast<u32>(c.z);
+    float_pixel(pair * 2u);
+    float_pixel(pair * 2u + 1u);
+}
+
+fn float_pixel(p: u32) {
+    if p >= P[2] {
+        return;
     }
+    let c = pixel_c(p, vec3<f32>(bitcast<f32>(src[3u * p]), bitcast<f32>(src[3u * p + 1u]), bitcast<f32>(src[3u * p + 2u])));
+    dst[3u * p] = bitcast<u32>(c.x);
+    dst[3u * p + 1u] = bitcast<u32>(c.y);
+    dst[3u * p + 2u] = bitcast<u32>(c.z);
 }

@@ -42,14 +42,14 @@ impl Gpu {
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("resize"), entries: &entries });
         let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
         // compile inside an error scope: if the driver cannot build the shader, the processor computes
-        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let scope = pools::gpu_scope::ErrorScope::open(&device);
         // SAFETY (loops of `resize.wgsl`): `i < n` and `j < 2` with step 1 – end whatever the tables hold.
         let module = unsafe { pools::trusted_shader(&device, "resize", include_str!("resize.wgsl")) };
         let pipe = |entry: &str| {
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(entry), layout: Some(&pl), module: &module, entry_point: Some(entry), compilation_options: Default::default(), cache: pools::pipeline_cache() })
         };
         let (vertical, horizontal) = (pipe("vertical"), pipe("horizontal"));
-        if let Some(e) = pollster::block_on(scope.pop()) {
+        if let Some(e) = scope.pop() {
             return Err(pools::NoDevice::Failed(format!("shader not usable: {e}")));
         }
         let max_buffer = dev.max_buffer;
@@ -116,7 +116,7 @@ pub fn resize(img: &Rgb16, nw: usize, nh: usize, filter: crate::resize::ResizeFi
         layout: &g.layout,
         entries: &[&cfg_buf, &src, &vbuf, &hbuf, &tmp, &dst].iter().enumerate().map(|(i, b)| wgpu::BindGroupEntry { binding: i as u32, resource: b.as_entire_binding() }).collect::<Vec<_>>(),
     });
-    let scope = g.device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let scope = pools::gpu_scope::ErrorScope::open(&g.device);
     let mut enc = g.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("resize") });
     {
         let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("resize"), timestamp_writes: None });
@@ -130,7 +130,7 @@ pub fn resize(img: &Rgb16, nw: usize, nh: usize, filter: crate::resize::ResizeFi
     let index = g.queue.submit([enc.finish()])?;
     let sl = readback.slice(..(dst_words * 4) as u64);
     let mapped = pools::gpu_queue::map_read(&g.device, sl, &index, pools::gpu_stage::PATIENCE, "export scaling");
-    if let Some(e) = pollster::block_on(scope.pop()) {
+    if let Some(e) = scope.pop() {
         eprintln!("export scaling on the GPU failed, the processor computes: {e}");
         return None;
     }

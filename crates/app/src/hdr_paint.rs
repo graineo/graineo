@@ -398,6 +398,8 @@ fn number(i: usize) -> String {
 #[derive(Default)]
 struct Textures {
     base_key: String,
+    /// quarter turns of the photo: the frames are kept as they lie on the sensor, shown upright like it
+    q: u8,
     thumbs: Vec<egui::TextureHandle>,
     /// (area bounds, frame textures) of the chooser
     crops: Option<([usize; 4], Vec<egui::TextureHandle>)>,
@@ -431,10 +433,10 @@ fn ask_frames(base_key: &str, n: usize, crop: Option<[usize; 4]>) {
 }
 
 /// Each frame (interface): send the pictures of the frames asked for while drawing.
-pub(crate) fn send_frame_requests(worker: &engine::jobs::Worker<crate::photo_display::Received>) {
+pub(crate) fn send_frame_requests(worker: &engine::jobs::Worker<crate::photo_display::Received>, id: engine::DocId) {
     let Some((base_key, n, crop)) = FRAME_ASK.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
     *FRAME_SENT.lock().unwrap_or_else(|e| e.into_inner()) = Some((base_key.clone(), n, crop));
-    worker.send(engine::jobs::Job::MergeFrames { base_key, n, crop });
+    worker.send(engine::jobs::Job::MergeFrames { id, base_key, n, crop });
 }
 
 /// Answer of `Job::MergeFrames` (`pics: None`: the frames are not in the cache).
@@ -473,9 +475,9 @@ fn frames_preview(info: &Info) -> Option<[usize; 2]> {
     }
 }
 
-fn frame_thumbs(ctx: &Context, info: &Info) -> Vec<egui::TextureHandle> {
+fn frame_thumbs(ctx: &Context, info: &Info, q: u8) -> Vec<egui::TextureHandle> {
     let mut g = TEXTURES.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(t) = g.as_ref().filter(|t| t.base_key == info.base_key && t.thumbs.len() == info.sources.len()) {
+    if let Some(t) = g.as_ref().filter(|t| t.base_key == info.base_key && t.q == q && t.thumbs.len() == info.sources.len()) {
         return t.thumbs.clone();
     }
     let pics = FRAME_PICS.lock().unwrap_or_else(|e| e.into_inner());
@@ -484,15 +486,15 @@ fn frame_thumbs(ctx: &Context, info: &Info) -> Vec<egui::TextureHandle> {
         ask_frames(&info.base_key, info.sources.len(), None);
         return Vec::new();
     };
-    let thumbs: Vec<egui::TextureHandle> = p.thumbs.iter().enumerate().map(|(i, img)| ctx.load_texture(format!("hdr-frame-{i}"), crate::render_display::pixels_image(&img), egui::TextureOptions::LINEAR)).collect();
-    *g = Some(Textures { base_key: info.base_key.clone(), thumbs: thumbs.clone(), crops: None });
+    let thumbs: Vec<egui::TextureHandle> = p.thumbs.iter().enumerate().map(|(i, img)| ctx.load_texture(format!("hdr-frame-{i}"), crate::render_display::pixels_image(&img.turned(q)), egui::TextureOptions::LINEAR)).collect();
+    *g = Some(Textures { base_key: info.base_key.clone(), q, thumbs: thumbs.clone(), crops: None });
     thumbs
 }
 
 /// The crops of one area (bounds in preview pixels) from every frame, as shot.
-fn area_crops(ctx: &Context, info: &Info, bounds: [usize; 4]) -> Vec<egui::TextureHandle> {
+fn area_crops(ctx: &Context, info: &Info, bounds: [usize; 4], q: u8) -> Vec<egui::TextureHandle> {
     let mut g = TEXTURES.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((_, c)) = g.as_ref().filter(|t| t.base_key == info.base_key).and_then(|t| t.crops.as_ref()).filter(|(b, _)| *b == bounds) {
+    if let Some((_, c)) = g.as_ref().filter(|t| t.base_key == info.base_key && t.q == q).and_then(|t| t.crops.as_ref()).filter(|(b, _)| *b == bounds) {
         return c.clone();
     }
     let pics = FRAME_PICS.lock().unwrap_or_else(|e| e.into_inner());
@@ -501,8 +503,8 @@ fn area_crops(ctx: &Context, info: &Info, bounds: [usize; 4]) -> Vec<egui::Textu
         ask_frames(&info.base_key, info.sources.len(), Some(bounds));
         return Vec::new();
     };
-    let crops: Vec<egui::TextureHandle> = images.iter().enumerate().map(|(i, img)| ctx.load_texture(format!("hdr-crop-{i}"), crate::render_display::pixels_image(&img), egui::TextureOptions::LINEAR)).collect();
-    if let Some(t) = g.as_mut().filter(|t| t.base_key == info.base_key) {
+    let crops: Vec<egui::TextureHandle> = images.iter().enumerate().map(|(i, img)| ctx.load_texture(format!("hdr-crop-{i}"), crate::render_display::pixels_image(&img.turned(q)), egui::TextureOptions::LINEAR)).collect();
+    if let Some(t) = g.as_mut().filter(|t| t.base_key == info.base_key && t.q == q) {
         t.crops = Some((bounds, crops.clone()));
     }
     crops
@@ -526,15 +528,18 @@ fn settings_hash(s: &crate::Settings) -> u64 {
     h.finish()
 }
 
-/// Answer of `Job::MergePeek` (`image: None`: not rendered).
+/// Answer of `Job::MergePeek` (`image: None`: not rendered, the frames are not kept yet – asked for again while held).
 pub(crate) fn peek_arrived(base_key: String, i: usize, settings: u64, image: Option<engine::pixels::Pixels>) {
     let k = (base_key, i, settings);
     let mut g = PEEK.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(p) = g.as_mut() {
-        if p.key == k {
-            p.image = image.map(|im| crate::render_display::pixels_image(&im));
-        }
-        p.busy = false;
+    let Some(p) = g.as_mut() else { return };
+    p.busy = false;
+    if p.key != k {
+        return;
+    }
+    match image {
+        Some(im) => p.image = Some(crate::render_display::pixels_image(&im)),
+        None => *g = None,
     }
 }
 
@@ -585,6 +590,8 @@ struct PeekDetail {
     images: Vec<Option<egui::ColorImage>>,
     tex: Vec<Option<egui::TextureHandle>>,
     busy: bool,
+    /// a frame was answered
+    came: bool,
     /// the job's ticket ([`PEEK_TICKET`])
     ticket: u64,
 }
@@ -614,10 +621,13 @@ pub(crate) fn peek_detail_arrived(ticket: u64, frame: Option<(usize, Option<engi
     let Some(p) = g.as_mut().filter(|p| p.ticket == ticket) else { return };
     match frame {
         Some((i, img)) => {
+            p.came = true;
             if let Some(slot) = p.images.get_mut(i) {
                 *slot = img.map(|im| crate::render_display::pixels_image(&im));
             }
         }
+        // (nothing at all: the frames were not kept yet, or the document was replaced; asked for again)
+        None if !p.came => *g = None,
         None => p.busy = false,
     }
 }
@@ -655,7 +665,7 @@ pub fn peek_detail(ctx: &Context, worker: &engine::jobs::Worker<crate::photo_dis
         let n = info.sources.len();
         // (a newer ticket stops the job of the old region before its next frame)
         let ticket = next_ticket();
-        *g = Some(PeekDetail { key: (info.base_key.clone(), sh, r), images: vec![None; n], tex: vec![None; n], busy: true, ticket: ticket.key() });
+        *g = Some(PeekDetail { key: (info.base_key.clone(), sh, r), images: vec![None; n], tex: vec![None; n], busy: true, came: false, ticket: ticket.key() });
         worker.send(engine::jobs::Job::MergePeekDetail { id, base_key: info.base_key.clone(), n, region: r, settings: settings.clone(), ticket, held: HELD.clone() });
     }
     let p = g.as_mut().filter(|p| p.key.0 == info.base_key && p.key.1 == sh)?;
@@ -806,8 +816,9 @@ fn source_ev(info: &Info, i: usize) -> Option<f64> {
     exif(i).zip(exif(info.reference)).map(|(a, b)| a - b).or_else(|| info.ev.get(i).copied())
 }
 
-/// The panel. Returns a photo to take in as a frame (ticked candidate or dropped from the filmstrip).
-pub fn panel(ui: &mut egui::Ui, info: &Info) -> Option<i64> {
+/// The panel. Returns a photo to take in as a frame (ticked candidate or dropped from the filmstrip). `q`: quarter
+/// turns of the photo.
+pub fn panel(ui: &mut egui::Ui, info: &Info, q: u8) -> Option<i64> {
     let ctx = ui.ctx().clone();
     let mut s = sync(&ctx, info);
     let mut take_in = None;
@@ -862,7 +873,7 @@ pub fn panel(ui: &mut egui::Ui, info: &Info) -> Option<i64> {
         let (r, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
         crate::help::question_mark(ui, r.center(), ui.id().with("hdr-frames-help"), true, "Aufnahmen", "", &crate::help::HDR_FRAMES, "");
     });
-    let thumbs = frame_thumbs(&ctx, info);
+    let thumbs = frame_thumbs(&ctx, info, q);
     // the way out of a change of the frames that was cancelled or failed: back to the frames of the picture shown
     let mut restore = false;
     if !info.in_step && info.busy {
@@ -1142,6 +1153,40 @@ static RESTORE: Mutex<Option<i64>> = Mutex::new(None);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The pictures of the frames lie as on the sensor and are shown upright like the photo.
+    #[test]
+    fn frame_pictures_stand_upright() {
+        let _lock = crate::ui_test::app_lock();
+        let ctx = Context::default();
+        let i = Info { base_key: "upright".into(), ..info() };
+        let n = i.sources.len();
+        let pics = |size: [usize; 2]| Some(([40, 30], vec![engine::pixels::Pixels::from_rgb(size, &vec![9; size[0] * size[1] * 3]); n]));
+        frames_arrived(i.base_key.clone(), n, None, pics([8, 6]));
+        frames_arrived(i.base_key.clone(), n, Some([1, 2, 10, 4]), pics([10, 4]));
+        for (q, small, crop) in [(0, [8, 6], [10, 4]), (1, [6, 8], [4, 10]), (3, [6, 8], [4, 10])] {
+            assert_eq!(frame_thumbs(&ctx, &i, q)[0].size(), small);
+            assert_eq!(area_crops(&ctx, &i, [1, 2, 10, 4], q)[0].size(), crop);
+        }
+    }
+
+    /// Looked at before the frames are kept: no picture then is no answer for ever.
+    #[test]
+    fn a_frame_that_was_not_there_is_asked_for_again() {
+        let _lock = crate::ui_test::app_lock();
+        *PEEK.lock().unwrap() = Some(Peek { key: ("again".into(), 1, 7), tex: None, image: None, busy: true });
+        peek_arrived("again".into(), 1, 7, None);
+        assert!(PEEK.lock().unwrap().is_none());
+        let of = |came| PeekDetail { key: ("again".into(), 7, [0; 4]), images: vec![None], tex: vec![None], busy: true, came, ticket: 5 };
+        *PEEK_DETAIL.lock().unwrap() = Some(of(false));
+        peek_detail_arrived(5, None);
+        assert!(PEEK_DETAIL.lock().unwrap().is_none());
+        // (frames that cannot be rendered are not tried for ever)
+        *PEEK_DETAIL.lock().unwrap() = Some(of(false));
+        peek_detail_arrived(5, Some((0, None)));
+        peek_detail_arrived(5, None);
+        assert!(PEEK_DETAIL.lock().unwrap().take().is_some_and(|p| !p.busy));
+    }
 
     fn info() -> Info {
         Info {
@@ -1521,9 +1566,9 @@ pub fn overlay(ui: &egui::Ui, resp: &egui::Response, painter: &egui::Painter, re
             let (x0, y0) = (px(b[0], pw), px(b[1], ph));
             let (x1, y1) = (px(b[2], pw).max(x0 + 1), px(b[3], ph).max(y0 + 1));
             let bounds = [x0, y0, (x1 - x0).max(1), (y1 - y0).max(1)];
-            let crops = area_crops(&ctx, info, bounds);
+            let crops = area_crops(&ctx, info, bounds, frame.q);
             let screen_bb = egui::Rect::from_two_pos(to_screen([b[0], b[1]]), to_screen([b[2], b[3]]));
-            let ar = bounds[2] as f32 / bounds[3] as f32;
+            let ar = if frame.q % 2 == 1 { bounds[3] as f32 / bounds[2] as f32 } else { bounds[2] as f32 / bounds[3] as f32 };
             let tile = if ar >= 1.0 { egui::vec2(110.0, 110.0 / ar) } else { egui::vec2(80.0 * ar, 80.0) };
             let n = crops.len();
             let title = ctx.fonts_mut(|f| f.layout_no_wrap(crate::tr("Aus Aufnahme").to_string(), egui::FontId::proportional(10.5), crate::lr::TEXT_STRONG())).size().x;
@@ -1730,7 +1775,8 @@ impl crate::App {
             ui.label(egui::RichText::new(crate::tr("Dieses Foto ist kein zusammengefügtes Foto.")).color(lr::TEXT_DIM()));
             return;
         };
-        if let Some(file) = panel(ui, &info) {
+        let q = self.current.as_ref().map_or(0, |c| develop::geometry::quarters(&self.entries[c.index].settings, c.loaded.cal.orientation));
+        if let Some(file) = panel(ui, &info, q) {
             self.merge_take_in(&info, file);
         }
     }
@@ -2137,6 +2183,8 @@ mod job_tests {
         let former_pics = |crop: Option<[usize; 4]>| -> Vec<egui::ColorImage> {
             let (meta, frames) = rawdev::merged::frames(&src.base_key, n).unwrap();
             let gain = frames.get(meta.summary.reference).map(|f| gain_of(f)).unwrap_or(1.0);
+            let m = doc.shot_to_srgb();
+            let as_shot = |px: &[[f32; 3]], k: f32| as_shot(px, k).into_iter().map(|p| raw::color::mulv(&m, p)).collect::<Vec<_>>();
             frames
                 .iter()
                 .enumerate()
@@ -2157,7 +2205,7 @@ mod job_tests {
         let [pw, ph] = rawdev::merged::frames(&src.base_key, n).unwrap().0.preview;
         for crop in [None, Some([pw / 4, ph / 4, pw / 2, ph / 2])] {
             let got = std::sync::Mutex::new(None);
-            engine::jobs::run_inner(engine::jobs::Job::MergeFrames { base_key: src.base_key.clone(), n, crop }, &|r| {
+            engine::jobs::run_inner(engine::jobs::Job::MergeFrames { id, base_key: src.base_key.clone(), n, crop }, &|r| {
                 if let engine::jobs::JobResult::MergeFrames { pics, crop: c, .. } = r {
                     assert_eq!(c, crop);
                     *got.lock().unwrap() = pics;

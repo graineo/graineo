@@ -3,6 +3,7 @@
 //! a selection the library's context menu), and the fine adjustment of the colour grading that only the current
 //! kernels have.
 
+use develop::process::Camera;
 use develop::{GradeFine, Settings};
 
 use crate::lr;
@@ -17,7 +18,8 @@ pub fn version_label(process: u8) -> &'static str {
         develop::process::V18 => "1.8",
         develop::process::V19 => "1.9",
         develop::process::V20 => "1.11",
-        _ => "1.12.2",
+        develop::process::V21 => "1.12.2",
+        _ => "1.12.3",
     }
 }
 
@@ -41,6 +43,27 @@ pub fn already_current(n: usize) -> String {
     }
 }
 
+/// What a menu shows for the update of the photos it belongs to.
+#[derive(Debug, PartialEq)]
+pub enum Offer {
+    Update,
+    /// greyed, with the reason
+    Current(String),
+    /// no entry: nothing in the newer versions reaches these cameras
+    Hidden,
+}
+
+/// The entry for photos of these cameras, `outdated`: the update would change one of them.
+pub fn offer(cameras: &[Camera], outdated: bool) -> Offer {
+    if outdated {
+        Offer::Update
+    } else if cameras.contains(&Camera::Foveon) {
+        Offer::Current(already_current(cameras.len()))
+    } else {
+        Offer::Hidden
+    }
+}
+
 /// Process version of a stored edit (JSON of `graineo:DevelopSettings` / the library): only the field is read; an
 /// edit without it is version 1 ([`develop::process::legacy`]).
 pub fn stored_process(json: &str) -> Option<u8> {
@@ -52,10 +75,19 @@ pub fn stored_process(json: &str) -> Option<u8> {
     serde_json::from_str::<Stored>(json).ok().map(|s| s.process)
 }
 
-/// Would the update change one of these photos (their stored edits, `None`: no edit of their own, which starts on the
-/// current kernels)?
-pub fn any_outdated<'a>(stored: impl IntoIterator<Item = Option<&'a str>>) -> bool {
-    stored.into_iter().flatten().filter_map(|json| serde_json::from_str::<Settings>(json).ok()).any(|s| develop::process::outdated(&s))
+/// The changes that reach a photo by its camera name as the library stores it.
+pub fn camera_of(name: &str) -> Camera {
+    match crate::sigma_refresh::group_of(name, None) {
+        None => Camera::Other,
+        Some(crate::sigma_refresh::Group::Classic) => Camera::Classic,
+        Some(_) => Camera::Foveon,
+    }
+}
+
+/// Would the update change one of these photos (camera and stored edit, `None`: no edit of its own, which starts on
+/// the current kernels)?
+pub fn any_outdated(photos: impl IntoIterator<Item = (Camera, Option<String>)>) -> bool {
+    photos.into_iter().filter_map(|(c, json)| Some((c, serde_json::from_str::<Settings>(&json?).ok()?))).any(|(c, s)| develop::process::outdated_for(&s, c))
 }
 
 /// [`any_outdated`] for the photos `key` (file and copy), computed by `compute` at most once a second while the key
@@ -84,8 +116,8 @@ pub fn updated(s: &Settings) -> Settings {
 /// Symbol in the header of the Edit tray, only while the photo has an older process version: nothing is allocated
 /// otherwise, and as the header lays out its buttons from the right, the others keep their places. Returns the click;
 /// the update is one step in the history ([`crate::App::update_process_one`], ⌘Z takes it back).
-pub fn head_button(ui: &mut egui::Ui, s: &Settings, sigma: bool, enabled: bool) -> bool {
-    if !develop::process::outdated_for(s, sigma) {
+pub fn head_button(ui: &mut egui::Ui, s: &Settings, camera: Camera, enabled: bool) -> bool {
+    if !develop::process::outdated_for(s, camera) {
         return false;
     }
     let r = lr::ghost_icon_button(ui, lr::Icon::ArrowCircleUp, lr::ICON_BUTTON, 15.0, false, enabled);
@@ -93,9 +125,13 @@ pub fn head_button(ui: &mut egui::Ui, s: &Settings, sigma: bool, enabled: bool) 
     r.clicked() && enabled
 }
 
-/// Entry of the menu ⋮ in the header of the editing trays: greyed while the photo uses the current kernels already.
-pub fn menu_entry(ui: &mut egui::Ui, s: &Settings, sigma: bool) -> bool {
-    lr::menu_item_icon_why(ui, lr::Icon::ArrowCircleUp, &update_label(), develop::process::outdated_for(s, sigma), &already_current(1))
+/// Entry of the menu ⋮ in the header of the editing trays ([`offer`]).
+pub fn menu_entry(ui: &mut egui::Ui, s: &Settings, camera: Camera) -> bool {
+    match offer(&[camera], develop::process::outdated_for(s, camera)) {
+        Offer::Hidden => false,
+        Offer::Update => lr::menu_item_icon_why(ui, lr::Icon::ArrowCircleUp, &update_label(), true, ""),
+        Offer::Current(why) => lr::menu_item_icon_why(ui, lr::Icon::ArrowCircleUp, &update_label(), false, &why),
+    }
 }
 
 /// "Feineinstellung" of the colour grading (closed at first): brilliance and saturation per tonal range, transition.
@@ -152,10 +188,16 @@ pub fn grade_fine_saturation(ui: &mut egui::Ui, f: &mut GradeFine) {
 
 impl crate::App {
     /// "Auf Bildberechnung 1.8 umstellen" for one photo (menu ⋯ of the photo toolbar): one undoable step.
-    /// Is photo `i` from a Sigma camera (X3F)? Only those can render differently after the update from 1.9 or 1.11
-    /// ([`develop::process::outdated_for`]).
-    pub(crate) fn is_sigma_entry(&self, i: usize) -> bool {
-        self.entries[i].path.extension().is_some_and(|e| e.eq_ignore_ascii_case("x3f"))
+    /// The changes since 1.9 that reach photo `i` ([`develop::process::outdated_for`]).
+    pub(crate) fn process_camera(&self, i: usize) -> Camera {
+        let path = &self.entries[i].path;
+        if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("x3f") || e.eq_ignore_ascii_case("x3i")) {
+            Camera::Other
+        } else if develop::quattro::is_classic_cached(path) {
+            Camera::Classic
+        } else {
+            Camera::Foveon
+        }
     }
 
     pub(crate) fn update_process_one(&mut self, i: usize) {
@@ -183,15 +225,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn update_is_offered_only_to_cameras_it_reaches() {
+        assert_eq!(offer(&[Camera::Other, Camera::Classic], false), Offer::Hidden);
+        assert_eq!(offer(&[Camera::Other], true), Offer::Update, "edits before 1.8 differ for every camera");
+        assert!(matches!(offer(&[Camera::Other, Camera::Foveon], false), Offer::Current(_)));
+    }
+
+    #[test]
     fn process_names_follow_the_app_version() {
         assert_eq!(version_label(develop::process::LEGACY), "1.6");
         assert_eq!(version_label(develop::process::MODERN), "1.7");
         assert_eq!(version_label(develop::process::V18), "1.8");
         assert_eq!(version_label(develop::process::V19), "1.9");
         assert_eq!(version_label(develop::process::V20), "1.11");
-        assert_eq!(version_label(develop::process::CURRENT), "1.12.2");
+        assert_eq!(version_label(develop::process::V21), "1.12.2");
+        assert_eq!(version_label(develop::process::CURRENT), "1.12.3");
         assert!(display_name(develop::process::MODERN).ends_with(" 1.7"));
-        assert!(update_label().contains("1.12.2"));
+        assert!(update_label().contains("1.12.3"));
     }
 
     /// New and unedited photos start on the current kernels; only Lightroom hand-overs stay on process 1.
@@ -228,7 +278,7 @@ mod tests {
                 ui.with_layout(eframe::egui::Layout::right_to_left(eframe::egui::Align::Min), |ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
                     let (right, top) = (ui.cursor().right(), ui.cursor().top());
-                    clicked |= head_button(ui, &s, true, true);
+                    clicked |= head_button(ui, &s, Camera::Foveon, true);
                     width = right - ui.cursor().right();
                     at = eframe::egui::pos2(right - lr::ICON_BUTTON / 2.0, top + lr::ICON_BUTTON / 2.0);
                 });
@@ -257,16 +307,20 @@ mod tests {
         assert_eq!(stored_process(r#"{"exposure":0.2}"#), Some(develop::process::LEGACY));
         assert_eq!(stored_process(r#"{"readerFormat":3,"process":3,"exposure":0.2}"#), Some(develop::process::V18));
         assert_eq!(stored_process("kaputt"), None);
-        let current = r#"{"process":6}"#;
-        assert!(!any_outdated([None, Some(current)]), "unedited and current photos: nothing to do");
-        assert!(any_outdated([Some(current), Some(r#"{"process":2}"#)]));
-        assert!(any_outdated([Some(r#"{"process":3}"#)]), "1.8 edits are offered the update");
-        assert!(!any_outdated([Some(r#"{"process":4}"#), Some(r#"{"process":5}"#), Some(r#"{"process":5,"monochrome":true}"#)]), "edits whose picture the update does not change get no offer");
-        assert!(any_outdated([Some(r#"{"process":5,"monochrome":true,"shadow":0.4}"#)]), "black and white with Shadows set");
-        assert!(any_outdated([Some(r#"{"process":5,"shadow":0.4}"#)]), "colour with Shadows set: glints");
-        assert!(any_outdated([Some(r#"{"process":4,"shadow":0.4}"#)]), "1.9 edit with Shadows set may render differently");
-        assert!(any_outdated([None, Some("{}")]));
-        assert!(already_current(1).contains("1.12.2") && already_current(4).contains("1.12.2") && already_current(1) != already_current(4));
+        let offered = |camera, json: &str| any_outdated([(Camera::Foveon, None), (camera, Some(json.to_string()))]);
+        let all = [Camera::Other, Camera::Classic, Camera::Foveon];
+        for camera in all {
+            assert!(!offered(camera, r#"{"process":7}"#), "unedited and current photos: nothing to do");
+            assert!(offered(camera, r#"{"process":3}"#), "1.8 edits are offered the update");
+            assert!(offered(camera, "{}"));
+            assert!(!offered(camera, r#"{"process":6,"highlightReturn":0.0}"#));
+        }
+        // the highlights come back by themselves only on Merrill, SD1 and Quattro
+        assert_eq!(all.map(|c| offered(c, r#"{"process":6}"#)), [false, false, true]);
+        // local Shadows and Highlights: every Sigma camera
+        assert_eq!(all.map(|c| offered(c, r#"{"process":5,"shadow":0.4,"highlightReturn":0.0}"#)), [false, true, true]);
+        assert_eq!(["X-T5", "SD14", "SIGMA DP2 Merrill", "SIGMA SD1", "sd Quattro H"].map(camera_of), [Camera::Other, Camera::Classic, Camera::Foveon, Camera::Foveon, Camera::Foveon]);
+        assert!(already_current(1).contains("1.12.3") && already_current(4).contains("1.12.3") && already_current(1) != already_current(4));
     }
 
     /// Updating changes only the process version; an edit already current is left out of the command (no empty step).

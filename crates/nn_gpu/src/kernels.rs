@@ -155,7 +155,7 @@ impl Kernels {
 pub(crate) fn kernels() -> Result<&'static Kernels, GpuError> {
     // SAFETY: see `Kernels::new`
     KERNELS.state(|dev| unsafe { Kernels::new(dev) }).map_err(|e| match e {
-        NoDevice::NoCard => GpuError::Unavailable,
+        NoDevice::NoCard | NoDevice::Building => GpuError::Unavailable,
         NoDevice::Failed(m) => GpuError::Failed(m.clone()),
     })
 }

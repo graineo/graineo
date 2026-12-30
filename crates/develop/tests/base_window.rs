@@ -61,7 +61,7 @@ fn window_equals_the_whole_base() {
                 let session = develop::Session::open(path).unwrap();
                 let window = Arc::new(develop::session::SppBase::window_of(key.clone(), part, path, [at[0], at[1]]));
                 session.add_window(window);
-                let base = Arc::new(develop::session::SppBase::new(key.clone(), whole.clone(), path));
+                let base = develop::session::SppBase::new(key.clone(), whole.clone(), path);
                 for sharp in [0.0, 1.0] {
                     let s = develop::Settings { sigma_sharpness: sharp, ..s.clone() };
                     let m = develop::region::margin(&s, [w, h]) + 1;

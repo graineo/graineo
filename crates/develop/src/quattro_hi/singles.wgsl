@@ -111,8 +111,10 @@ fn singles(@builtin(global_invocation_id) id: vec3<u32>) {
         if (centre <= high && centre >= low && !(ranks == 3u && p(x - 2u, y - 2u) == p(x - 2u, y - 1u) && p(x - 2u, y - 1u) == p(x - 2u, y))) {
             var larger = 0u;
             var smaller = 0u;
-            for (var yy = y - 2u; yy <= y + 2u; yy++) {
-                for (var xx = x - 2u; xx <= x + 2u; xx++) {
+            for (var ky = 0u; ky < 5u; ky++) {
+                let yy = y - 2u + ky;
+                for (var kx = 0u; kx < 5u; kx++) {
+                    let xx = x - 2u + kx;
                     let v = p(xx, yy);
                     larger += select(0u, 1u, v > centre);
                     smaller += select(0u, 1u, v < centre);
@@ -125,8 +127,10 @@ fn singles(@builtin(global_invocation_id) id: vec3<u32>) {
         } else {
             var around: array<f32, 24>;
             var n = 0u;
-            for (var xx = x - 2u; xx <= x + 2u; xx++) {
-                for (var yy = y - 2u; yy <= y + 2u; yy++) {
+            for (var kx = 0u; kx < 5u; kx++) {
+                let xx = x - 2u + kx;
+                for (var ky = 0u; ky < 5u; ky++) {
+                    let yy = y - 2u + ky;
                     if (xx != x || yy != y) {
                         around[n] = p(xx, yy);
                         n++;

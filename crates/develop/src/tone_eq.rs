@@ -333,6 +333,7 @@ impl Grid {
         let (x0, x1) = ((fx - r).ceil().max(0.0) as usize, ((fx + r).floor() as usize).min(gw - 1));
         let (y0, y1) = ((fy - r).ceil().max(0.0) as usize, ((fy + r).floor() as usize).min(gh - 1));
         let inv_tau = 1.0 / level.tau;
+        let zero = if level.centred { l } else { 0.0 };
         let (mut sw, mut sg, mut sgg) = (0f32, 0f32, 0f32);
         for cy in y0..=y1 {
             let wy = 1.0 - (cy as f32 - fy).abs() / r;
@@ -353,6 +354,7 @@ impl Grid {
                     let u = spreads[cy * gw + cx] * level.inner_inv_kappa2;
                     w /= 1.0 + u * u;
                 }
+                let v = v - zero;
                 sw += w;
                 sg += w * v;
                 sgg += w * v * v;
@@ -362,12 +364,12 @@ impl Grid {
         // object in dark surroundings) the mean stays on the pixel instead of following the few unlike blocks
         if level.self_weight > 0.0 {
             sw += level.self_weight;
-            sg += level.self_weight * l;
-            sgg += level.self_weight * l * l;
+            sg += level.self_weight * (l - zero);
+            sgg += level.self_weight * (l - zero) * (l - zero);
         }
         if sw > 1e-6 {
             let m = sg / sw;
-            (m, (sgg / sw - m * m).max(0.0))
+            (m + zero, (sgg / sw - m * m).max(0.0))
         } else {
             (l, 0.0)
         }
@@ -450,6 +452,12 @@ impl Mask {
     pub fn full(grid: Arc<Grid>) -> Self {
         let (width, height) = (grid.width, grid.height);
         Self { grid, x0: 0.0, y0: 0.0, step: 1.0, width, height }
+    }
+
+    /// The mask of a picture of `width × height` whose first pixel lies at `at` of the analysed image and whose pixels are
+    /// `step` of its pixels wide.
+    pub(crate) fn placed(grid: Arc<Grid>, at: [f32; 2], step: f32, width: usize, height: usize) -> Self {
+        Self { grid, x0: at[0], y0: at[1], step, width, height }
     }
 
     /// The mask of the same image part with other mask settings ([`Grid::rederive`]).
@@ -669,7 +677,8 @@ pub const PACK_COARSE_FROM: usize = 50;
 pub const PACK_COARSE_SELF: usize = 51;
 pub const PACK_GLINT_SIGMA: usize = 52;
 pub const PACK_GLINT_INV_KAPPA2: usize = 53;
-pub const PACK_HEADER: usize = 54;
+pub const PACK_CENTRED: usize = 54;
+pub const PACK_HEADER: usize = 55;
 /// Table resolution of [`ExtraCurve`] (entries per EV, as the fine adjustment).
 pub const EXTRA_PER_EV: usize = LUT_PER_EV;
 
@@ -835,6 +844,10 @@ pub struct DetailLevel {
     pub texture_kappa2: f32,
     /// Weight of the pixel's own value in the local mean (in units of a fully like block at the centre); 0 = off
     pub self_weight: f32,
+    /// Sums of the local mean relative to the pixel instead of absolute. The spread is a small difference of large
+    /// squares otherwise: rounding then moved the texture gate (κ² 0.005) by up to 0.0025 EV, differently on the card
+    /// and on the processor. Off where edits already rendered with the absolute sums.
+    pub centred: bool,
 }
 
 /// Share of the mid level's removal at a pixel whose cell means spread by `spread` (EV²): `spread / (spread + κ²)`,
@@ -1125,6 +1138,7 @@ impl<'a> Apply<'a> {
             (PACK_COARSE_SELF, coarse.map_or(0.0, |l| l.self_weight)),
             (PACK_GLINT_SIGMA, self.detail.as_ref().map_or(1.0, |l| l.fine_above().sigma)),
             (PACK_GLINT_INV_KAPPA2, self.detail.as_ref().map_or(0.0, |l| l.fine_above().inv_kappa2)),
+            (PACK_CENTRED, if fine.is_some_and(|l| l.centred) { 1.0 } else { 0.0 }),
         ];
         for (i, val) in header {
             v[i] = val;

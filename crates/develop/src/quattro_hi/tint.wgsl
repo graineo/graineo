@@ -150,29 +150,8 @@ fn finite(v: f32) -> bool {
     return v == v && abs(v) <= 3.4028235e38;
 }
 
-// fine correction of the colour mode by hue (quattro_color.rs `Axes::apply`)
-fn fine(p: vec3<f32>) -> vec3<f32> {
-    let cb = (-43.0 / 256.0) * p.x + (-85.0 / 256.0) * p.y + (128.0 / 256.0) * p.z;
-    let cr = (128.0 / 256.0) * p.x + (-107.0 / 256.0) * p.y + (-21.0 / 256.0) * p.z;
-    if (cb == 0.0 && cr == 0.0) {
-        return p;
-    }
-    var deg = degrees(atan2(cr, cb));
-    deg = deg - 360.0 * floor(deg / 360.0);
-    let i = min(u32(deg / 18.0), 19u);
-    let t = (deg - 18.0 * f32(i)) / 18.0;
-    let shift = s[21u + i] + t * (s[22u + i] - s[21u + i]);
-    let sat = s[42u + i] + t * (s[43u + i] - s[42u + i]);
-    let sn = sin(radians(shift));
-    let cs = cos(radians(shift));
-    let dcb = sat * (cs * cb - sn * cr) - cb;
-    let dcr = sat * (sn * cb + cs * cr) - cr;
-    var q = p;
-    for (var k = 0u; k < 3u; k++) {
-        q[k] += s[64u + 3u * k] * dcb + s[65u + 3u * k] * dcr;
-    }
-    return q;
-}
+// the numbers of the fine correction (`quattro_axes.wgsl`)
+fn axis(i: u32) -> f32 { return s[21u + i]; }
 
 @compute @workgroup_size(16, 16)
 fn clamp_chroma(@builtin(global_invocation_id) id: vec3<u32>) {
@@ -221,7 +200,7 @@ fn clamp_chroma(@builtin(global_invocation_id) id: vec3<u32>) {
         rgb = vec3<f32>(balanced[3u * i], balanced[3u * i + 1u], balanced[3u * i + 2u]);
     }
     if (s[20] != 0.0) {
-        rgb = fine(rgb);
+        rgb = hue_axes(rgb);
     }
     colour[3u * i] = rgb.x;
     colour[3u * i + 1u] = rgb.y;

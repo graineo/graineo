@@ -808,7 +808,7 @@ pub fn ensure_sigma(session: &develop::Session, s: &Settings, keep_going: &(dyn 
 }
 
 fn empty(width: usize, height: usize) -> develop::Linear {
-    develop::Linear { mono: false, haze: None, toneq: None, fog: None, width, height, data: Vec::new(), detail: None }
+    develop::Linear { mono: false, haze: None, toneq: None, fog: None, highlights: None, width, height, data: Vec::new(), detail: None }
 }
 
 /// Make the network available to Sigma's development (`develop::ai_denoise`); call once at program start.

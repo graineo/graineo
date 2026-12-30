@@ -699,6 +699,7 @@ fn measure_sigma(ctx: &mut Ctx, photo: &mut Photo, fam: Family, path: &Path, gpu
             photo.iso = session.props.get("ISO").and_then(|v| v.trim().parse::<f64>().ok()).map(|v| v.round() as u32);
         }
         let (small, factor) = ctx.time(photo, "first_linear", "first picture: linearise to 2400 px", "CPU", || session.preview_linear(engine::jobs::PREVIEW_EDGE))?;
+        let small = ctx.time(photo, "first_highlights", "first picture: reconstructed highlights", "CPU", || session.with_highlights(small, factor))?;
         let developed = ctx.time(photo, "first_develop", "first picture: own pipeline (noise reduction)", "CPU", || Preview::developed(small, factor, &session.cal, &s))?;
         let cal = session.cal.clone();
         ctx.time(photo, "first_render", "first picture: output", "CPU", || drop(developed.render(&cal, &s)))?;
@@ -731,7 +732,7 @@ fn measure_sigma(ctx: &mut Ctx, photo: &mut Photo, fam: Family, path: &Path, gpu
             })?;
             lin.map_err(failed)?
         };
-        let base = Arc::new(develop::session::SppBase::new(key.clone(), lin, path));
+        let base = develop::session::SppBase::new(key.clone(), lin, path);
         let matrix = base.matrix(&cal);
         ctx.time(photo, "fitted", "fitted view from the exact base (2400 px + output)", "CPU", || drop(Preview::from_spp(&base, matrix, engine::jobs::PREVIEW_EDGE).render(&cal, &s)))?;
         ctx.time(photo, "full", "full resolution (100 %) from the exact base", "CPU", || drop(develop::session::full_from_base(&cal, &base, &s)))?;

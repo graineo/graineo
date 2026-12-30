@@ -643,6 +643,7 @@ impl LibraryView {
                     },
                     move |b, _, r| {
                         b.text_generation += 1;
+                        b.follow_location(field);
                         b.manage_message = Some(match r {
                             Ok(()) => crate::trf!("Rückgängig: {a}", a = label),
                             Err(e) => crate::trf!("Nicht gespeichert: {e}", e = e),

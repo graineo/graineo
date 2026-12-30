@@ -2313,6 +2313,15 @@ impl crate::Device for super::Device {
             super::PipelineCache,
         >,
     ) -> Result<super::ComputePipeline, crate::PipelineError> {
+        // graineo: one after another, none begun when the program is ending
+        let _one = super::shader_store::one_at_a_time();
+        let ending = || {
+            crate::PipelineError::Linkage(wgt::ShaderStages::COMPUTE, "the program is ending".into())
+        };
+        if super::shader_store::closing() {
+            return Err(ending());
+        }
+        let started = std::time::Instant::now();
         let blob_cs = self.load_shader(
             &desc.stage,
             desc.layout,
@@ -2321,6 +2330,9 @@ impl crate::Device for super::Device {
             false,
         )?;
 
+        let compiled = started.elapsed();
+        // graineo: the program does not end while the driver is at work
+        let _making = super::shader_store::Making::start().ok_or_else(ending)?;
         let pair = {
             profiling::scope!("ID3D12Device::CreateComputePipelineState");
             unsafe {
@@ -2338,6 +2350,8 @@ impl crate::Device for super::Device {
             }
         };
 
+        drop(_making);
+        super::shader_store::report(&desc.stage.entry_point, compiled, started.elapsed());
         let raw: Direct3D12::ID3D12PipelineState = pair.map_err(|err| {
             crate::PipelineError::Linkage(wgt::ShaderStages::COMPUTE, err.to_string())
         })?;

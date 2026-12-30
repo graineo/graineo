@@ -7,12 +7,16 @@
 //! table, and the 16-bit result stays on the card for the look chain ([`crate::look::apply_resident`]): one upload of
 //! the base, output → look, one read back at the end.
 //!
-//! The plan of the stage is built by [`crate::gpu_output`] (lib.rs), which also decides whether the card may compute:
+//! The plan of the stage is built by [`crate::counts_output`] (lib.rs), which also decides whether the card may compute:
 //! only the steps of this kernel (Fill Light, colour remap, monochrome mix, saturation/vibrance, highlight gamut, the
 //! tables or the fine curve, the Q12 or float output matrix, dehaze, the tone equalizer's gain, highlight
 //! neutralisation); anything else (Sigma sharpness, noise brake, SPP fringe correction, the tone equalizer's mask view
 //! or zone histogram, Classic output, grey base, film, wide or scene output) keeps the processor path for the whole
 //! stage. `GRAINEO_SIGMA_OUT_GPU=0` switches the card off (reference checks).
+//!
+//! The fast preview (own pipeline, sensor layers instead of counts) takes the same stage with a few steps of its own
+//! ([`Own`], built in [`crate::own_output`]). Each kind of picture has its own kernel ([`Kernel`]) from shared text, compiled
+//! when it is first needed: the compiler of Direct3D takes far longer than twice as long for a kernel of twice the size.
 //!
 //! The table path is bit-identical to the processor where the input of the tone index is computed the same way
 //! (default sliders, colour mode and white balance of the base); with Fill Light, a remap or saturation the card's
@@ -44,8 +48,15 @@ pub(crate) const F_FOVEON_2003: u32 = 8192;
 /// the fog first ([`crate::fog`]), its pack behind the tone equalizer packs in `b`
 pub(crate) const F_FOG: u32 = 16384;
 
+/// too bright highlights brought back ([`crate::highlight_return`]), the pack behind the fog in `b`
+pub(crate) const F_RETURN: u32 = 32768;
+/// with [`F_RETURN`]: the picture of what it brings back instead of the photo ([`crate::highlight_return::view`])
+pub(crate) const F_VIEW: u32 = 65536;
+
 /// Number of parameter values (layout in `sigma_out_gpu.wgsl`).
-const PARAMS: usize = 118;
+const PARAMS: usize = 119;
+/// p[118]: offset of the pack of the return in `b` (bit pattern; with [`F_RETURN`])
+const RETURN_OFFSET: usize = 118;
 /// p[117]: offset of the fog pack in the buffer of the tone equalizer packs (bit pattern; with [`F_FOG`])
 const FOG_OFFSET: usize = 117;
 /// First parameter of the look "Foveon 2003" ([`crate::foveon_2003::PACKED`] values).
@@ -53,7 +64,7 @@ const LOOK_2003: usize = 105;
 /// Chroma gains of the colour separation of the Classic output step (3 values at 114; flag bit 3 of parameter 102).
 const CLASSIC_SEPARATION: usize = 114;
 
-/// What one rendering asks of the kernel (built in [`crate::gpu_output`]).
+/// What one rendering asks of the kernel (built in [`crate::counts_output`]).
 pub(crate) struct Plan<'a> {
     pub flags: u32,
     pub max_count: f32,
@@ -84,6 +95,42 @@ pub(crate) struct Plan<'a> {
     pub look_2003: Option<crate::foveon_2003::Look>,
     /// the fog ([`crate::fog::pack`], with [`F_FOG`]); travels behind the tone equalizer packs
     pub fog: Option<Vec<f32>>,
+    /// highlights brought back ([`crate::highlight_return::Return::pack`], with [`F_RETURN`]); behind the fog
+    pub back: Option<Vec<f32>>,
+    /// the source holds the layers of the own pipeline: its steps before the shared ones
+    pub own: Option<Own>,
+}
+
+/// The steps only the own pipeline has (`sigma_out_gpu/own.wgsl`).
+pub(crate) struct Own {
+    /// gains of the layers
+    pub gain: [f32; 3],
+    /// clipped layers glide to neutral
+    pub glide: bool,
+    /// the colour fades towards the common white point: layers to share of it
+    pub fade: Option<[f32; 3]>,
+    /// fine correction of the colour mode ([`crate::quattro_color::Axes::numbers`]) and whether it acts on the finished picture
+    pub axes: Option<([f32; 51], bool)>,
+    /// colour noise tables ([`crate::sigma_out::ColorDq::pack`]); behind the return in `b`
+    pub quiet: Option<(u32, Vec<f32>)>,
+}
+
+impl Own {
+    /// Parameters from [`PARAMS`] on; `quiet_at`: offset of the tables in `b`.
+    fn params(&self, quiet_at: u32) -> [f32; 60] {
+        let u = f32::from_bits;
+        let mut p = [0f32; 60];
+        let steps = [self.glide, self.fade.is_some(), self.axes.as_ref().is_some_and(|a| !a.1), self.axes.as_ref().is_some_and(|a| a.1), self.quiet.is_some()];
+        p[0] = u(steps.iter().enumerate().map(|(i, on)| u32::from(*on) << i).sum());
+        p[1..4].copy_from_slice(&self.gain);
+        p[4..7].copy_from_slice(&self.fade.unwrap_or_default());
+        if let Some((n, _)) = &self.axes {
+            p[7..58].copy_from_slice(n);
+        }
+        p[58] = u(quiet_at);
+        p[59] = u(self.quiet.as_ref().map_or(0, |q| q.0));
+        p
+    }
 }
 
 /// Sigma's Classic output step ([`crate::classic_new::output`]) of one rendering: after the steps up to the Fill Light
@@ -120,19 +167,34 @@ impl Plan<'_> {
         if self.fog.is_some() { self.tone_eq.as_ref().map_or(1, |v| v.len()) as u32 } else { 0 }
     }
 
-    /// The words of the buffer `b`: tone equalizer packs, then the fog.
+    /// Where the pack of the return starts in the buffer `b`: behind the fog.
+    fn return_offset(&self) -> u32 {
+        (self.tone_eq.as_ref().map_or(1, |v| v.len()) + self.fog.as_ref().map_or(0, |v| v.len())) as u32
+    }
+
+    fn quiet(&self) -> Option<&(u32, Vec<f32>)> {
+        self.own.as_ref().and_then(|o| o.quiet.as_ref())
+    }
+
+    /// The words of the buffer `b`: tone equalizer packs, then the fog, the return of the highlights, the noise tables.
     fn b_words(&self) -> Option<Vec<f32>> {
-        if self.tone_eq.is_none() && self.fog.is_none() {
+        if self.tone_eq.is_none() && self.fog.is_none() && self.back.is_none() && self.quiet().is_none() {
             return None;
         }
         let mut v = self.tone_eq.clone().unwrap_or_else(|| vec![0.0]);
         if let Some(f) = &self.fog {
             v.extend_from_slice(f);
         }
+        if let Some(r) = &self.back {
+            v.extend_from_slice(r);
+        }
+        if let Some((_, q)) = self.quiet() {
+            v.extend_from_slice(q);
+        }
         Some(v)
     }
 
-    fn params(&self, w: u32, h: u32, src_w: u32, x0: u32, y0: u32) -> [f32; PARAMS] {
+    fn params(&self, w: u32, h: u32, src_w: u32, x0: u32, y0: u32) -> Vec<f32> {
         let mut p = [0f32; PARAMS];
         let u = f32::from_bits;
         p[..6].copy_from_slice(&[u(w), u(h), u(src_w), u(x0), u(y0), u(self.flags)]);
@@ -179,10 +241,12 @@ impl Plan<'_> {
             // p[104] stays 0: the shader's `rounded_mul` ORs it into products (see there)
         }
         p[FOG_OFFSET] = f32::from_bits(self.fog_offset());
+        p[RETURN_OFFSET] = f32::from_bits(self.return_offset());
         if let Some(look) = &self.look_2003 {
             p[LOOK_2003..LOOK_2003 + crate::foveon_2003::PACKED].copy_from_slice(&look.pack());
         }
-        p
+        let own = self.own.as_ref().map(|o| o.params(self.return_offset() + self.back.as_ref().map_or(0, |v| v.len()) as u32));
+        p.into_iter().chain(own.into_iter().flatten()).collect()
     }
 }
 
@@ -191,18 +255,32 @@ pub fn enabled() -> bool {
     pools::gpu_allowed() && !SUSPENDED.load(std::sync::atomic::Ordering::Relaxed) && pools::exec::stage(pools::Stage::SigmaOut)
 }
 
-/// With `GRAINEO_GPU_TIMING=1`: why the output of this render stays on the processor although the card is allowed,
-/// once per change of the reason (`gpu timing: sigma output on the processor: <reason>`).
-pub(crate) fn note_processor(reason: &'static str) {
-    static LAST: std::sync::Mutex<&str> = std::sync::Mutex::new("");
-    if !pools::gpu_timing::enabled() {
-        return;
-    }
-    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+/// A step of this stage on the card, or the reason why the processor has to compute it. Every way out carries a reason, so
+/// none can go unnoticed; [`settled`] is where it ends.
+pub(crate) type OnCard<T> = Result<T, &'static str>;
+
+static REASON: Mutex<&'static str> = Mutex::new("");
+
+/// Why the last output that stayed on the processor did (tests; empty: none yet).
+pub fn processor_reason() -> &'static str {
+    *REASON.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The picture from the card, or `None` with the reason noted: with `GRAINEO_GPU_TIMING=1` it is printed once per change
+/// (`gpu timing: sigma output on the processor: <reason>`).
+pub(crate) fn settled<T>(r: OnCard<T>) -> Option<T> {
+    let reason = match r {
+        Ok(t) => return Some(t),
+        Err(e) => e,
+    };
+    let mut last = REASON.lock().unwrap_or_else(|e| e.into_inner());
     if *last != reason {
         *last = reason;
-        eprintln!("[{}] gpu timing: sigma output on the processor: {reason}", pools::gpu_timing::stamp());
+        if pools::gpu_timing::enabled() {
+            eprintln!("[{}] gpu timing: sigma output on the processor: {reason}", pools::gpu_timing::stamp());
+        }
     }
+    None
 }
 
 /// Does the Merrill noise reduction leave its result on the card for this stage (`x3f_base::gpu_host::keep_result`)?
@@ -231,25 +309,93 @@ pub fn card_runs() -> u64 {
 /// Smallest output (pixels) worth the card: below it the processor is as fast as the transfer.
 pub const MIN_PIXELS: usize = 256 * 256;
 
+/// The kernels of the stage.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Kernel {
+    /// counts of Sigma's base, 16 bit
+    Counts,
+    /// the same with the wide-gamut output
+    CountsWide,
+    /// the older Foveon cameras (their own output step)
+    Classic,
+    /// the own pipeline (fast preview), 16 bit
+    Own,
+    /// the same with the wide-gamut output
+    OwnWide,
+}
+
 struct Pipe {
     layout: wgpu::BindGroupLayout,
     pipeline: wgpu::ComputePipeline,
-    /// the wide-gamut output (`main_wide`)
-    pipeline_wide: wgpu::ComputePipeline,
     /// Sigma's gamma table (constant), as u32 per entry
     gamma: wgpu::Buffer,
     /// bound for an absent Fill Light map
     dummy: wgpu::Buffer,
 }
 
-static PIPE: pools::GpuPath<Pipe> = pools::GpuPath::new("Sigma output stage");
+static COUNTS: pools::GpuPath<Pipe> = pools::GpuPath::new("Sigma output stage");
+static COUNTS_WIDE: pools::GpuPath<Pipe> = pools::GpuPath::new("Sigma output stage, wide");
+static CLASSIC: pools::GpuPath<Pipe> = pools::GpuPath::new("Sigma output stage, older cameras");
+static OWN: pools::GpuPath<Pipe> = pools::GpuPath::new("Sigma output stage, fast preview");
+static OWN_WIDE: pools::GpuPath<Pipe> = pools::GpuPath::new("Sigma output stage, fast preview, wide");
 
-/// Warm-up entry of this path ([`pools::gpu_warm`]).
-pub(crate) static WARM: pools::Warm = pools::Warm { label: "Sigma output stage", formats: &[pools::WarmFormat::Sigma], run: || { let _ = PIPE.get(setup); } };
+const EXACT: &[pools::WarmFormat] = &[pools::WarmFormat::Merrill, pools::WarmFormat::Quattro];
 
-fn setup(dev: &'static GpuDevice) -> Result<Pipe, pools::NoDevice> {
+/// Warm-up entries of this path ([`pools::gpu_warm`]), the first picture of a photo first.
+pub(crate) static WARM: [pools::Warm; 5] = [
+    pools::Warm { label: "Sigma output stage, fast preview", formats: EXACT, run: || { let _ = Kernel::Own.pipe(); } },
+    pools::Warm { label: "Sigma output stage", formats: EXACT, run: || { let _ = Kernel::Counts.pipe(); } },
+    pools::Warm { label: "Sigma output stage, older cameras", formats: &[pools::WarmFormat::Classic], run: || { let _ = Kernel::Classic.pipe(); } },
+    pools::Warm { label: "Sigma output stage, fast preview, wide", formats: EXACT, run: || { let _ = Kernel::OwnWide.pipe(); } },
+    pools::Warm { label: "Sigma output stage, wide", formats: EXACT, run: || { let _ = Kernel::CountsWide.pipe(); } },
+];
+
+impl Kernel {
+    fn of(plan: &Plan) -> Self {
+        match (plan.own.is_some(), plan.flags & F_WIDE != 0) {
+            (true, false) => Self::Own,
+            (true, true) => Self::OwnWide,
+            (false, true) => Self::CountsWide,
+            (false, false) if plan.flags & F_CLASSIC != 0 => Self::Classic,
+            (false, false) => Self::Counts,
+        }
+    }
+
+    fn pipe(self) -> Option<&'static Pipe> {
+        let path = match self {
+            Self::Counts => &COUNTS,
+            Self::CountsWide => &COUNTS_WIDE,
+            Self::Classic => &CLASSIC,
+            Self::Own => &OWN,
+            Self::OwnWide => &OWN_WIDE,
+        };
+        path.get(move |dev| setup(dev, self))
+    }
+
+    /// The text of the kernel: the shared steps, its own ones and the entry.
+    fn text(self) -> String {
+        let head = [include_str!("sigma_out_gpu/head.wgsl"), crate::fog::GPU_WGSL].join("\n");
+        let own = [include_str!("sigma_out_gpu/own.wgsl"), crate::quattro_color::AXES_WGSL].join("\n");
+        let (steps, entry) = match self {
+            Self::Counts => (head + include_str!("sigma_out_gpu/counts.wgsl"), include_str!("sigma_out_gpu/entry.wgsl")),
+            Self::CountsWide => (head + include_str!("sigma_out_gpu/counts.wgsl"), include_str!("sigma_out_gpu/entry_wide.wgsl")),
+            Self::Classic => (head + include_str!("sigma_out_gpu/classic.wgsl"), include_str!("sigma_out_gpu/entry.wgsl")),
+            Self::Own => (own, include_str!("sigma_out_gpu/entry.wgsl")),
+            Self::OwnWide => (own, include_str!("sigma_out_gpu/entry_wide.wgsl")),
+        };
+        [include_str!("sigma_out_gpu.wgsl"), crate::tone_eq::GPU_WGSL, &steps, entry].join("\n")
+    }
+}
+
+/// The text of every kernel with its name.
+#[cfg(test)]
+pub(crate) fn kernel_texts() -> Vec<(String, String)> {
+    [Kernel::Counts, Kernel::CountsWide, Kernel::Classic, Kernel::Own, Kernel::OwnWide].map(|k| (format!("sigma output {k:?}"), k.text())).into()
+}
+
+fn setup(dev: &'static GpuDevice, kernel: Kernel) -> Result<Pipe, pools::NoDevice> {
     pools::gpu_device::validated(&dev.device, || {
-        let module = dev.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("sigma output"), source: wgpu::ShaderSource::Wgsl(format!("{}\n{}", include_str!("sigma_out_gpu.wgsl"), [crate::tone_eq::GPU_WGSL, crate::fog::GPU_WGSL].join("\n")).into()) });
+        let module = dev.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("sigma output"), source: wgpu::ShaderSource::Wgsl(kernel.text().into()) });
         let entries: Vec<_> = (0..8u32)
             .map(|binding| wgpu::BindGroupLayoutEntry {
                 binding,
@@ -260,13 +406,16 @@ fn setup(dev: &'static GpuDevice) -> Result<Pipe, pools::NoDevice> {
             .collect();
         let layout = dev.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("sigma output"), entries: &entries });
         let pl = dev.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
-        let pipeline_for = |entry: &str| dev.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("sigma output"), layout: Some(&pl), module: &module, entry_point: Some(entry), compilation_options: Default::default(), cache: pools::pipeline_cache() });
-        let (pipeline, pipeline_wide) = (pipeline_for("main"), pipeline_for("main_wide"));
-        // Sigma's gamma table, then the constant tables of the Classic output step
-        let table: Vec<u32> = crate::gamma_lut().iter().map(|&v| u32::from(v)).chain(crate::classic_new::output::gpu::constant_tables()).collect();
+        let entry = if matches!(kernel, Kernel::CountsWide | Kernel::OwnWide) { "main_wide" } else { "main" };
+        let pipeline = dev.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("sigma output"), layout: Some(&pl), module: &module, entry_point: Some(entry), compilation_options: Default::default(), cache: pools::pipeline_cache() });
+        // Sigma's gamma table, for the older cameras then the constant tables of their output step
+        let mut table: Vec<u32> = crate::gamma_lut().iter().map(|&v| u32::from(v)).collect();
+        if kernel == Kernel::Classic {
+            table.extend(crate::classic_new::output::gpu::constant_tables());
+        }
         let gamma = pools::buffer_init(&dev.device, Some("sigma gamma"), bytemuck::cast_slice(&table), wgpu::BufferUsages::STORAGE);
         let dummy = pools::buffer_init(&dev.device, Some("sigma no fill"), &[0u8; 16], wgpu::BufferUsages::STORAGE);
-        Pipe { layout, pipeline, pipeline_wide, gamma, dummy }
+        Pipe { layout, pipeline, gamma, dummy }
     })
 }
 
@@ -489,33 +638,37 @@ const PATIENCE: Duration = pools::gpu_stage::PATIENCE;
 /// Runs the stage for `region` (`[x, y, w, h]`, clipped; `None` = whole image) of `counts` with the Fill Light map
 /// `fill` of the whole image. `keep`: leave `counts` and `fill` on the card for the next rendering. `None`: the card
 /// cannot (the caller computes on the processor).
-pub(crate) fn run(counts: &Linear, region: Option<[usize; 4]>, fill: Option<&[f32]>, plan: &Plan, keep: bool) -> Option<Output> {
-    if !enabled() || counts.data.len() != counts.width * counts.height * 3 || counts.width == 0 || counts.height == 0 {
-        return None;
+pub(crate) fn run(counts: &Linear, region: Option<[usize; 4]>, fill: Option<&[f32]>, plan: &Plan, keep: bool) -> OnCard<Output> {
+    if !enabled() {
+        return Err("switched off");
+    }
+    if counts.data.len() != counts.width * counts.height * 3 || counts.width == 0 || counts.height == 0 {
+        return Err("no picture");
     }
     let [x, y, w, h] = region.unwrap_or([0, 0, counts.width, counts.height]);
     let (x, y) = (x.min(counts.width - 1), y.min(counts.height - 1));
     let (w, h) = (w.min(counts.width - x).max(1), h.min(counts.height - y).max(1));
     if w * h < MIN_PIXELS {
-        return None;
+        return Err("small picture");
     }
     let fill = fill.filter(|m| plan.flags & F_FILL != 0 && m.len() == counts.width * counts.height);
     if plan.flags & F_FILL != 0 && fill.is_none() {
-        return None;
+        return Err("fill light map of another size");
     }
-    let dev = pools::shared_gpu().ok()?;
-    let pipe = PIPE.get(setup)?;
+    let dev = pools::shared_gpu().map_err(|_| "no graphics card")?;
+    let pipe = Kernel::of(plan).pipe().ok_or("shader not ready")?;
     // the card's turn by precedence (`pools::card`); a caller holding it already passes
-    let _turn = pools::card::turn("sigma output")?;
+    let _turn = pools::card::turn("sigma output").ok_or("no turn on the card")?;
     match record(dev, pipe, counts, [x, y, w, h], fill, plan, keep) {
         Ok(o) => {
             CARD_RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            Some(o)
+            Ok(o)
         }
-        Err(GpuError::Unavailable | GpuError::TooLarge) => None,
+        Err(GpuError::Unavailable) => Err("card not available"),
+        Err(GpuError::TooLarge) => Err("no room on the card"),
         Err(e) => {
             eprintln!("Sigma output stage: GPU failed, the processor computes: {e:?}");
-            None
+            Err("the card failed")
         }
     }
 }
@@ -570,7 +723,7 @@ fn record(dev: &GpuDevice, pipe: &Pipe, counts: &Linear, [x, y, w, h]: [usize; 4
     let mut enc = dev.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("sigma output") });
     {
         let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("sigma output"), timestamp_writes: None });
-        pass.set_pipeline(if wide { &pipe.pipeline_wide } else { &pipe.pipeline });
+        pass.set_pipeline(&pipe.pipeline);
         pass.set_bind_group(0, &bind, &[]);
         pass.dispatch_workgroups(gx, gy, 1);
     }

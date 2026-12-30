@@ -55,6 +55,7 @@ cargo test --release -p develop --features spp-gpu   # develop: with the GPU pat
 - **View and export must match.** Preview, zoomed view and export of the same photo have to look the same.
 - **GPU code needs a processor version** that gives the same picture and takes over when there is no card, too little memory or an error. Keep data on the card between steps instead of reading it back. The rules are under “GPU and processor” in [ARCHITECTURE.md](ARCHITECTURE.md).
 - **Add a test that compares both,** ideally on a small synthetic picture so that it runs everywhere. `crates/rawdev/tests/gpu_xtrans_small.rs` is a good example.
+- **A new shader file or entry point must translate for Direct3D, Vulkan and Metal.** The tests with `translate` in their name check that without a graphics card: `cargo test --release -p develop translate`. Add your shader there. Please avoid writing to a vector component picked by a loop variable (`v[i] = …`): the Direct3D compiler unrolls every loop around it and may refuse the shader.
 - **A result does not have to be bit-identical** to the old one (apart from the Sigma reference path), but say how large the difference is: mean and largest difference, and which photos and settings you compared.
 - **Look at the result at 100 % and larger,** including fine texture. Numbers alone miss a lot.
 - **For speed,** give times before and after, median of several runs, with computer, memory, photo size and settings, and say what you did not measure. Please mention the memory use too: many people run graineo with 16 GB or less.

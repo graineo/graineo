@@ -192,6 +192,8 @@ pub struct Turn {
     /// the outermost turn of this thread (nested ones only count the depth)
     outer: bool,
     purpose: Purpose,
+    /// the program does not end while the job is in the driver; given back after the card (field order)
+    _work: Option<crate::ending::Work>,
 }
 
 /// Waits for the card for a job of this thread's [`purpose`]; `None` after [`PATIENCE`] (the caller computes on the
@@ -204,13 +206,19 @@ pub fn turn(what: &'static str) -> Option<Turn> {
 pub fn turn_as(p: Purpose, what: &'static str) -> Option<Turn> {
     if HELD.with(Cell::get) > 0 {
         HELD.with(|h| h.set(h.get() + 1));
-        return Some(Turn { outer: false, purpose: p });
+        return Some(Turn { outer: false, purpose: p, _work: None });
     }
     // test hook GRAINEO_GPU_FAIL (lost@…, oom-once …): every job asks, also those that need no room check
     crate::gpu::test_faults();
     let t = Instant::now();
     let got = acquire(p, PATIENCE);
     log_wait(what, p, t, "waited");
+    // the program is ending: no new job on the card
+    let work = got.then(|| crate::ending::begin(crate::ending::Kind::Job)).flatten();
+    if got && work.is_none() {
+        release();
+        return None;
+    }
     if !got {
         crate::compute_path::note_fallback_for(p, crate::compute_path::Reason::CardBusy);
         eprintln!("gpu: {what} did not get the card within {} s, computing on the processor", PATIENCE.as_secs());
@@ -224,7 +232,7 @@ pub fn turn_as(p: Purpose, what: &'static str) -> Option<Turn> {
     // the one moment nothing of a job is on the card: what is really free, for this job's plan
     crate::gpu_ledger::process_book().measure(Instant::now());
     *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some((what, p));
-    Some(Turn { outer: true, purpose: p })
+    Some(Turn { outer: true, purpose: p, _work: work })
 }
 
 /// Jobs so far, and the one of this thread's outermost turn (0: none).
@@ -285,6 +293,9 @@ impl Turn {
 /// keeps per-job state on its path must key it by thread (a yielded job of the same path may run meanwhile).
 pub fn between_slices() -> Result<(), String> {
     crate::abandon::check()?;
+    if crate::ending::closing() {
+        return Err("the program is ending".into());
+    }
     let Some((p, what, true)) = OUTER.with(Cell::get) else { return Ok(()) };
     if HELD.with(Cell::get) != 1 || !lock(card()).above(p) {
         return Ok(());

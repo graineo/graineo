@@ -124,8 +124,7 @@ pub(crate) fn bar(ui: &mut egui::Ui, band: &mut DepthBand, ranks: &str) -> bool 
         }
         if resp.dragged() {
             if let Some(g) = ui.ctx().data_mut(|d| d.get_temp::<Option<Grip>>(id)).flatten() {
-                let fine = if ui.input(|i| i.modifiers.alt) { 0.1 } else { 1.0 };
-                *band = drag(*band, g, resp.drag_delta().x / px * fine);
+                *band = drag(*band, g, resp.drag_delta().x / px * crate::drag_keys::speed(ui, 0.1));
             }
         }
         if resp.drag_stopped() {
@@ -144,7 +143,7 @@ pub(crate) fn bar(ui: &mut egui::Ui, band: &mut DepthBand, ranks: &str) -> bool 
             let x = rect.left() + t * rect.width();
             ui.painter().line_segment([egui::pos2(x, rect.top() - HIST_H), egui::pos2(x, rect.bottom())], Stroke::new(1.0, lr::TEXT_STRONG()));
         }
-        lr::hover_tip(ui, &resp, crate::tr("Tiefenbereich: Mitte ziehen verschiebt ihn, die Griffe ändern Kern und weichen Übergang (⌥ fein) · Doppelklick: Standard"));
+        lr::hover_tip(ui, &resp, crate::tr("Tiefenbereich: Mitte ziehen verschiebt ihn, die Griffe ändern Kern und weichen Übergang (⇧ fein) · Doppelklick: Standard"));
     });
     ui.horizontal(|ui| {
         // no gap between the inset and the label line: the spacing would push the line's right end out of the panel

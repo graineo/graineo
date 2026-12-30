@@ -85,7 +85,7 @@ mod tests {
 
     fn counts(w: usize, h: usize) -> Linear {
         let data = (0..w * h * 3).map(|i| 0.05 + 0.4 * (((i / 3) * 37 % 101) as f32 / 101.0)).collect();
-        Linear { mono: false, haze: None, toneq: None, fog: Some(crate::fog::FogRef::whole(w, h)), width: w, height: h, data, detail: None }
+        Linear { mono: false, haze: None, toneq: None, fog: Some(crate::fog::FogRef::whole(w, h)), highlights: None, width: w, height: h, data, detail: None }
     }
 
     fn settings() -> Settings {

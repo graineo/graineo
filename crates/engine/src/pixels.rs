@@ -21,6 +21,42 @@ impl Pixels {
         }
         Pixels { size, rgba }
     }
+
+    /// The picture turned by `q` quarter turns clockwise.
+    pub fn turned(&self, q: u8) -> Self {
+        let [w, h] = self.size;
+        let size = if q % 2 == 1 { [h, w] } else { [w, h] };
+        let mut rgba = Vec::with_capacity(self.rgba.len());
+        for y in 0..size[1] {
+            for x in 0..size[0] {
+                let (sx, sy) = match q % 4 {
+                    0 => (x, y),
+                    1 => (y, h - 1 - x),
+                    2 => (w - 1 - x, h - 1 - y),
+                    _ => (w - 1 - y, x),
+                };
+                rgba.extend_from_slice(&self.rgba[(sy * w + sx) * 4..][..4]);
+            }
+        }
+        Pixels { size, rgba }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The same turn as that of photos ([`rotate_rgb`]).
+    #[test]
+    fn pictures_turn_like_photos() {
+        let (w, h) = (3, 2);
+        let rgb: Vec<u8> = (0..w * h * 3).map(|v| v as u8).collect();
+        let p = Pixels::from_rgb([w, h], &rgb);
+        for q in 0..4 {
+            let (tw, th, turned) = rotate_rgb(w, h, rgb.clone(), q);
+            assert_eq!(p.turned(q), Pixels::from_rgb([tw, th], &turned), "{q} quarter turns");
+        }
+    }
 }
 
 /// Rotates an RGB image by `q` quarter turns clockwise ([`raw::rgb8::rotate`], the one pixel rotation).

@@ -213,7 +213,7 @@ pub(super) fn read(buffer: &wgpu::Buffer, cells: usize) -> Option<Vec<Px>> {
     let card = CARD.get(GridCard::open)?;
     let bytes = (cells * 12) as u64;
     let errors_before = pools::gpu_errors();
-    let scope = card.device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let scope = pools::gpu_scope::ErrorScope::open(&card.device);
     let readback = card.device.create_buffer(&wgpu::BufferDescriptor { label: Some("quattro grid readback"), size: bytes, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
     let mut encoder = card.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
     encoder.copy_buffer_to_buffer(buffer, 0, &readback, 0, bytes);
@@ -242,7 +242,7 @@ fn run(card: &GridCard, grid: &[Px], w: usize, h: usize, p: &GridDenoise, keep: 
     }
     let _turn = pools::card::turn("quattro grid")?;
     let errors_before = pools::gpu_errors();
-    let scope = card.device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let scope = pools::gpu_scope::ErrorScope::open(&card.device);
     let (hw, hh) = (grid_denoise::half_size(w), grid_denoise::half_size(h));
     let mut run = Run { card, job: card.pool.job(&card.device), encoder: card.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None }), last: None };
     let input = run.job.filled(&card.queue, "quattro grid", bytemuck::cast_slice(grid), wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);

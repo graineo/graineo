@@ -27,7 +27,7 @@ impl Kernels {
     /// (which would send every GPU job of the job in progress to the processor); then the preparation stays on the
     /// processor.
     pub(super) fn new(device: &wgpu::Device) -> std::result::Result<Kernels, String> {
-        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let scope = x3f_base::error_scope::ErrorScope::open(device);
         let storage = |binding, read_only| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::COMPUTE,
@@ -69,7 +69,7 @@ impl Kernels {
                 cache: None,
             })
         });
-        match pollster::block_on(scope.pop()) {
+        match scope.pop() {
             Some(error) => Err(error.to_string()),
             None => Ok(Kernels { layout, pipelines }),
         }

@@ -8,7 +8,7 @@
 //! the mixer, see [`collect`]).
 //!
 //! Operation: pressing anywhere in the band takes the nearest point, dragging moves it up or down (relative, the point
-//! never jumps to the pointer; ⌥ fine). Double-click resets the nearest point. A click selects the point; the value
+//! never jumps to the pointer; ⇧ fine). Double-click resets the nearest point. A click selects the point; the value
 //! row below then shows it, and a double-click on the value (or Enter while the band has the focus) opens a number
 //! field. With the focus: ↑/↓ step the value (⇧ coarse, ⌥ fine), ←/→ select the neighbour, Esc ends the selection.
 //! The mouse wheel never changes a value (it scrolls the tray).
@@ -26,6 +26,7 @@ use eframe::egui::{self, Color32, Stroke};
 use develop::Settings;
 use engine::hue_hist::{hue_chroma, hue_histogram, premix_key};
 
+use crate::drag_keys::{self, Grab};
 use crate::lr;
 
 /// Number of colour ranges (points).
@@ -41,7 +42,7 @@ const VALUE_H: f32 = 24.0;
 /// Keyboard steps.
 const KEY_STEP: f32 = 0.01;
 const BIG_STEP: f32 = 0.1;
-/// Dragging: one band height = this change of the value (the full range −1 … +1); with ⌥ a fifth.
+/// Dragging: one band height = this change of the value (the full range −1 … +1); with ⇧ a fifth.
 const DRAG_PER_HEIGHT: f32 = 2.0;
 const FINE: f32 = 0.2;
 
@@ -197,7 +198,7 @@ fn clock() -> u64 {
 }
 
 fn recent(drawn: u64, now: u64) -> bool {
-    drawn != 0 && now.saturating_sub(drawn) <= 1
+    drawn != 0 && crate::drawn_pass::recent(drawn, now)
 }
 
 /// Is the pipette on (and the band on screen)? Then a click on the photo selects a point instead of zooming.
@@ -473,7 +474,7 @@ pub fn show(ui: &mut egui::Ui, hsl: &mut [[f32; 3]; NODES], width: &mut [f32; NO
     }
 
     let pointer = ui.input(|i| i.pointer.interact_pos().or(i.pointer.hover_pos()));
-    let alt = ui.input(|i| i.modifiers.alt);
+    let fine = drag_keys::fine(ui);
     if enabled {
         if resp.double_clicked() {
             if let Some(q) = pointer {
@@ -490,17 +491,18 @@ pub fn show(ui: &mut egui::Ui, hsl: &mut [[f32; 3]; NODES], width: &mut [f32; NO
         }
         if resp.drag_started() {
             if let (Some(n), Some(q)) = (sel, pointer) {
-                ui.data_mut(|d| d.insert_temp(drag_id, (n, hsl[n][tb], q.y)));
+                ui.data_mut(|d| d.insert_temp(drag_id, (n, Grab::new(hsl[n][tb], q.y, fine))));
             }
         }
         if resp.dragged() {
-            if let (Some((n, v0, y0)), Some(q)) = (ui.data(|d| d.get_temp::<(usize, f32, f32)>(drag_id)), pointer) {
-                let k = if alt { FINE } else { 1.0 };
-                hsl[n][tb] = snap(v0 + (y0 - q.y) / rect.height() * DRAG_PER_HEIGHT * k);
+            if let (Some((n, mut grab)), Some(q)) = (ui.data(|d| d.get_temp::<(usize, Grab<f32>)>(drag_id)), pointer) {
+                let down = grab.moved(hsl[n][tb], q.y, fine, FINE);
+                hsl[n][tb] = snap(grab.from - down / rect.height() * DRAG_PER_HEIGHT);
+                ui.data_mut(|d| d.insert_temp(drag_id, (n, grab)));
             }
         }
         if resp.drag_stopped() {
-            ui.data_mut(|d| d.remove::<(usize, f32, f32)>(drag_id));
+            ui.data_mut(|d| d.remove::<(usize, Grab<f32>)>(drag_id));
         }
     }
 
@@ -666,7 +668,7 @@ pub fn show(ui: &mut egui::Ui, hsl: &mut [[f32; 3]; NODES], width: &mut [f32; NO
 const BELL_H: f32 = 0.42;
 
 /// Bell of range `k` (its weight over the hue, the same as the calculation) at the bottom of the band, with two
-/// handles where the weight is one half: dragging one apart widens the range symmetrically (⌥ fine), a double-click
+/// handles where the weight is one half: dragging one apart widens the range symmetrically (⇧ fine), a double-click
 /// resets the width.
 fn bell(ui: &mut egui::Ui, painter: &egui::Painter, rect: egui::Rect, k: usize, width: &mut [f32; NODES], smooth: bool, enabled: bool, id: egui::Id) {
     let x_at = |hue: f32| rect.left() + rect.width() * hue_to_x(hue);
@@ -704,7 +706,7 @@ fn bell(ui: &mut egui::Ui, painter: &egui::Painter, rect: egui::Rect, k: usize, 
         painter.add(egui::Shape::line(line, Stroke::new(1.0, Color32::from_white_alpha(170))));
     }
     // the handles
-    let alt = ui.input(|i| i.modifiers.alt);
+    let fine = drag_keys::fine(ui);
     for right in [false, true] {
         let hue = handle_hue(k, width[k], right);
         let c = egui::pos2(x_at(hue), y_at(0.5));
@@ -713,12 +715,13 @@ fn bell(ui: &mut egui::Ui, painter: &egui::Painter, rect: egui::Rect, k: usize, 
         if r.double_clicked() {
             width[k] = develop::look::HSL_WIDTH_DEFAULT;
         } else if r.drag_started() {
-            ui.data_mut(|d| d.insert_temp(hid, (width[k], r.interact_pointer_pos().map_or(c.x, |p| p.x))));
+            ui.data_mut(|d| d.insert_temp(hid, Grab::new(width[k], r.interact_pointer_pos().map_or(c.x, |p| p.x), fine)));
         } else if r.dragged() {
-            if let (Some((w0, x0)), Some(p)) = (ui.data(|d| d.get_temp::<(f32, f32)>(hid)), r.interact_pointer_pos()) {
-                // the handle follows the pointer; ⌥: a fifth of the movement
-                let dx = (p.x - x0) * if alt { FINE } else { 1.0 };
-                let start = x_at(handle_hue(k, w0, right));
+            if let (Some(mut grab), Some(p)) = (ui.data(|d| d.get_temp::<Grab<f32>>(hid)), r.interact_pointer_pos()) {
+                // the handle follows the pointer; ⇧: a fifth of the movement
+                let dx = grab.moved(width[k], p.x, fine, FINE);
+                ui.data_mut(|d| d.insert_temp(hid, grab));
+                let start = x_at(handle_hue(k, grab.from, right));
                 let hue_now = x_to_hue((start + dx - rect.left()) / rect.width());
                 width[k] = width_from_handle(k, hue_now, right);
             }

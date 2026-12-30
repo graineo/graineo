@@ -75,7 +75,7 @@ pub enum Job {
     /// Start the neural denoising of this photo in the background (nothing when it is done, running or not wanted)
     AiDenoise { id: crate::DocId, settings: Settings },
     /// Pictures of the frames of merge `base_key` (thumbnails, or the crops of one area), [`crate::hdr_frames::frame_pictures`]
-    MergeFrames { base_key: String, n: usize, crop: Option<[usize; 4]> },
+    MergeFrames { id: crate::DocId, base_key: String, n: usize, crop: Option<[usize; 4]> },
     /// State of merge `file` for the HDR tool (`hdr_paint::MergeStatus`): its job, the cache, the stored recipe, the
     /// motion plane of `base_key` when `motion`
     MergeStatus { file: i64, key: String, base_key: String, motion: bool, revision: u64 },
@@ -915,7 +915,7 @@ pub fn terminal_result(job: &Job) -> Option<JobResult> {
         // the merged photo counts the documents being built (`hdr_live::BUILDING`)
         Job::MergePixels { source, full, .. } => Some(JobResult::MergeBuilt { file: source.file, key: source.key.clone(), loaded: None, with_full: *full }),
         // the tool waits for the single exposure and the sharp crops (`hdr_paint`: `busy`)
-        Job::MergeFrames { base_key, n, crop } => Some(JobResult::MergeFrames { base_key: base_key.clone(), n: *n, crop: *crop, pics: None }),
+        Job::MergeFrames { base_key, n, crop, .. } => Some(JobResult::MergeFrames { base_key: base_key.clone(), n: *n, crop: *crop, pics: None }),
         // the tool asks again once its request is answered (`hdr_paint::send_status_request`)
         Job::MergeStatus { file, key, base_key, revision, .. } => Some(JobResult::MergeStatus(Box::new(crate::merge_status::MergeStatus { file: *file, key: key.clone(), base_key: base_key.clone(), revision: *revision, ..Default::default() }))),
         Job::MergeAutoTone { file, key, .. } => Some(JobResult::MergeAutoTone { file: *file, key: key.clone(), values: None }),
@@ -1425,6 +1425,8 @@ fn previews_with(session: &Session, settings: &Settings, base_follows: bool) -> 
     let mut sensor = Preview::plain(small.clone(), factor);
     sensor.rescue_rows = session.rescue_rows(factor, small.height).map(Arc::new);
     let sensor = Arc::new(sensor);
+    // the first picture shows the reconstructed highlights of the exact one, not a neutral white that changes later
+    let small = session.with_highlights(small, factor);
     // with the lens profile correction of Sigma's base: same geometry before and after the base arrives; a Merrill photo
     // whose fast base follows within half a second opens without the own noise reduction (`preview_hold.rs`)
     let developed = if crate::preview_hold::first_preview_denoised(&session.cal, settings, &session.path, base_follows) {
@@ -1527,7 +1529,7 @@ fn classic_exact_preview(session: &Session, settings: &Settings) -> Option<Arc<P
         // only a conversion of the finished chain (tens of milliseconds): computed, not read from or written to the
         // disk cache (≈ 50 MB per photo, slower to read than to compute)
         develop::spp::working_key(&session.path, &key, &AtomicBool::new(false)).map(|counts| {
-            let base = Arc::new(develop::session::SppBase::new(key, counts, &session.path));
+            let base = develop::session::SppBase::new(key, counts, &session.path);
             session.install_spp_base(base.clone());
             base
         })
@@ -1639,7 +1641,7 @@ fn install_spp_with_preview(session: &Mutex<Session>, key: develop::SppKey, coun
         let s = session.lock().unwrap_or_else(|e| e.into_inner());
         (s.cal.mode(key.mode.as_deref()).cam_to_srgb, s.path.clone())
     };
-    let base = Arc::new(develop::session::SppBase::new(key, counts, &path));
+    let base = develop::session::SppBase::new(key, counts, &path);
     let preview = Preview::from_spp(&base, matrix, PREVIEW_EDGE);
     session.lock().unwrap_or_else(|e| e.into_inner()).install_spp_base(base);
     preview
@@ -1665,11 +1667,11 @@ pub fn log_gate_wait(name: &str, since: sysdirs::clock::Instant) {
 pub fn run_inner(mut job: Job, send: &(dyn Fn(JobResult) + Sync)) {
     // the tone equalizer mask is a screen view: files, prints, thumbnails and comparison tiles never show it
     match &mut job {
-        Job::Export { items, .. } => items.iter_mut().for_each(|(_, s, ..)| crate::output::without_tone_eq_mask(s)),
-        Job::Thumbnails { images, .. } => images.iter_mut().for_each(|(_, _, _, s, _)| crate::output::without_tone_eq_mask(s)),
-        Job::Variants { list, .. } => list.iter_mut().for_each(|(_, s)| crate::output::without_tone_eq_mask(s)),
-        Job::Contact { rows, .. } => rows.iter_mut().flat_map(|(_, r)| r.iter_mut()).for_each(|(_, s)| crate::output::without_tone_eq_mask(s)),
-        Job::FilmThumbs { settings, .. } => crate::output::without_tone_eq_mask(settings),
+        Job::Export { items, .. } => items.iter_mut().for_each(|(_, s, ..)| crate::output::without_views(s)),
+        Job::Thumbnails { images, .. } => images.iter_mut().for_each(|(_, _, _, s, _)| crate::output::without_views(s)),
+        Job::Variants { list, .. } => list.iter_mut().for_each(|(_, s)| crate::output::without_views(s)),
+        Job::Contact { rows, .. } => rows.iter_mut().flat_map(|(_, r)| r.iter_mut()).for_each(|(_, s)| crate::output::without_views(s)),
+        Job::FilmThumbs { settings, .. } => crate::output::without_views(settings),
         _ => {}
     }
     match job {
@@ -1889,8 +1891,8 @@ pub fn run_inner(mut job: Job, send: &(dyn Fn(JobResult) + Sync)) {
             }
             send(JobResult::MergeBuilt { file, key, loaded: loaded.map(|l| Box::new(l.into_data())), with_full: full });
         }
-        Job::MergeFrames { base_key, n, crop } => {
-            let pics = crate::hdr_frames::frame_pictures(&base_key, n, crop);
+        Job::MergeFrames { id, base_key, n, crop } => {
+            let pics = crate::docs::get(id).and_then(|e| e.foreign).and_then(|doc| crate::hdr_frames::frame_pictures(&doc, &base_key, n, crop));
             send(JobResult::MergeFrames { base_key, n, crop, pics });
         }
         Job::MergeStatus { file, key, base_key, motion, revision } => send(JobResult::MergeStatus(Box::new(crate::merge_status::read_status(file, key, base_key, motion, revision)))),
@@ -5012,7 +5014,7 @@ mod wire_tests {
             Job::MergePeek { id: id, base_key: "k".into(), n: 3, i: 3, settings: s.clone(), settings_hash: 7 },
             Job::MergePeekDetail { id: id, base_key: "k".into(), n: 3, region: [1, 2, 3, 4], settings: s.clone(), ticket: crate::live::Latest::new(4, crate::live::Counter::new(4)), held: crate::live::Choice::default() },
             Job::AiDenoise { id: id, settings: s.clone() },
-            Job::MergeFrames { base_key: "k".into(), n: 3, crop: Some([1, 2, 3, 4]) },
+            Job::MergeFrames { id: id, base_key: "k".into(), n: 3, crop: Some([1, 2, 3, 4]) },
             Job::MergeStatus { file: 7, key: "k".into(), base_key: "b".into(), motion: true, revision: 2 },
             Job::MergeAutoTone { id: id, file: 9, key: "k".into(), settings: s.clone(), strength: 0.5 },
             Job::ScanBounds { key: 7, image: 9, path: PathBuf::from("/x/a.X3F"), id: id, settings: s.clone() },

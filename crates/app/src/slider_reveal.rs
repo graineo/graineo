@@ -1,6 +1,7 @@
 //! ⌥ while dragging a slider shows where it acts, only while the button is down ([`develop::reveal`]): exposure,
 //! highlights and whites the clipped highlights, shadows and blacks the crushed shadows, the sharpening its luminance,
-//! edge mask or noise threshold, the glow its threshold or reach. ⌥ also takes fine steps as everywhere.
+//! edge mask or noise threshold, the glow its threshold or
+//! reach, "Lichter zurückholen" what is still white, brought back or clipped. The speed of the drag stays ([`crate::drag_keys`]).
 //!
 //! The owner of [`develop::Settings::reveal`]: which slider has which picture ([`of`], the one place for sliders of
 //! the register; the sharpening options under the detail graph pass theirs to [`row`]), where such a slider was drawn
@@ -14,6 +15,7 @@ use develop::Settings;
 pub fn of(id: &str) -> Reveal {
     match id {
         "tone.exposure" | "tone.highlights" | "tone.whites" => Reveal::HighlightClip,
+        "tone.highlight_return" => Reveal::HighlightReturn { film: false },
         "tone.shadows" | "tone.blacks" => Reveal::ShadowClip,
         "sharpening.amount" => Reveal::Luminance,
         "effects.glow_size" => Reveal::GlowSize,
@@ -25,19 +27,21 @@ pub fn of(id: &str) -> Reveal {
 /// The line of the help card under a slider with a picture (translation key; the plain line otherwise).
 pub fn controls(kind: Reveal) -> Option<&'static str> {
     Some(match kind {
-        Reveal::HighlightClip => "Klicken zum Eintippen · waagerecht ziehen zum Verstellen · Doppelklick: zurücksetzen · ⌥ beim Ziehen: fein, zeigt ausgefressene Lichter · ↑/↓ über dem Regler",
-        Reveal::ShadowClip => "Klicken zum Eintippen · waagerecht ziehen zum Verstellen · Doppelklick: zurücksetzen · ⌥ beim Ziehen: fein, zeigt abgesoffene Tiefen · ↑/↓ über dem Regler",
-        Reveal::Luminance => "Klicken zum Eintippen · waagerecht ziehen zum Verstellen · Doppelklick: zurücksetzen · ⌥ beim Ziehen: fein, zeigt das Schärfen in Graustufen · ↑/↓ über dem Regler",
-        Reveal::SharpenMask => "Klicken zum Eintippen · waagerecht ziehen zum Verstellen · Doppelklick: zurücksetzen · ⌥ beim Ziehen: fein, zeigt die Maske (weiß = wird geschärft) · ↑/↓ über dem Regler",
-        Reveal::NoiseThreshold => "Klicken zum Eintippen · waagerecht ziehen zum Verstellen · Doppelklick: zurücksetzen · ⌥ beim Ziehen: fein, zeigt die Details über der Schwelle (weiß) · ↑/↓ über dem Regler",
+        Reveal::HighlightClip => "Klicken zum Eintippen · waagerecht ziehen zum Verstellen · Doppelklick: zurücksetzen · ⇧ beim Ziehen: fein · ⌥ zeigt ausgefressene Lichter · ↑/↓ über dem Regler",
+        Reveal::HighlightReturn { .. } => "Klicken zum Eintippen · waagerecht ziehen zum Verstellen · Doppelklick: zurücksetzen · ⇧ beim Ziehen: fein · ⌥ zeigt orange: noch weiß, blau: zurückgeholt, weiß: nichts zu holen · ↑/↓ über dem Regler",
+        Reveal::ShadowClip => "Klicken zum Eintippen · waagerecht ziehen zum Verstellen · Doppelklick: zurücksetzen · ⇧ beim Ziehen: fein · ⌥ zeigt abgesoffene Tiefen · ↑/↓ über dem Regler",
+        Reveal::Luminance => "Klicken zum Eintippen · waagerecht ziehen zum Verstellen · Doppelklick: zurücksetzen · ⇧ beim Ziehen: fein · ⌥ zeigt das Schärfen in Graustufen · ↑/↓ über dem Regler",
+        Reveal::SharpenMask => "Klicken zum Eintippen · waagerecht ziehen zum Verstellen · Doppelklick: zurücksetzen · ⇧ beim Ziehen: fein · ⌥ zeigt die Maske (weiß = wird geschärft) · ↑/↓ über dem Regler",
+        Reveal::NoiseThreshold => "Klicken zum Eintippen · waagerecht ziehen zum Verstellen · Doppelklick: zurücksetzen · ⇧ beim Ziehen: fein · ⌥ zeigt die Details über der Schwelle (weiß) · ↑/↓ über dem Regler",
         _ => return None,
     })
 }
 
 /// Draws a slider row with the picture `kind` (`add`), notes where it was drawn and sets the picture of `s` from the
-/// pointer. With `Off` it only draws.
+/// pointer. With `Off`, locked or without anything to show it only draws.
 pub fn row<R>(ui: &mut egui::Ui, kind: Reveal, s: &mut Settings, add: impl FnOnce(&mut egui::Ui, &mut Settings) -> R) -> R {
-    if kind.is_off() {
+    let nothing = matches!(kind, Reveal::HighlightReturn { .. }) && !crate::highlight_return_ui::can_show(s);
+    if kind.is_off() || nothing || !ui.is_enabled() {
         return add(ui, s);
     }
     let r = ui.scope(|ui| crate::lr::with_slider_controls(controls(kind), || add(ui, s)));
@@ -110,12 +114,12 @@ mod tests {
     /// The sliders of the register with a picture exist, and each picture that the panel shows has its card line.
     #[test]
     fn sliders_and_their_pictures() {
-        for id in ["tone.exposure", "tone.highlights", "tone.whites", "tone.shadows", "tone.blacks", "sharpening.amount", "effects.glow_size", "effects.glow_threshold"] {
+        for id in ["tone.exposure", "tone.highlights", "tone.highlight_return", "tone.whites", "tone.shadows", "tone.blacks", "sharpening.amount", "effects.glow_size", "effects.glow_threshold"] {
             assert!(crate::slider_registry::find(id).is_some(), "{id}");
             assert!(!of(id).is_off(), "{id}");
         }
         assert!(of("tone.fill_light").is_off() && of("tone.contrast").is_off());
-        for k in [Reveal::HighlightClip, Reveal::ShadowClip, Reveal::Luminance, Reveal::SharpenMask, Reveal::NoiseThreshold] {
+        for k in [Reveal::HighlightClip, Reveal::HighlightReturn { film: false }, Reveal::ShadowClip, Reveal::Luminance, Reveal::SharpenMask, Reveal::NoiseThreshold] {
             assert!(controls(k).is_some_and(|c| c.contains('⌥')), "{k:?}");
         }
     }
@@ -123,9 +127,20 @@ mod tests {
     /// Dragging a registered slider with ⌥ sets the picture; releasing takes it away again.
     #[test]
     fn dragging_with_option_sets_and_release_clears() {
+        assert_eq!(held("tone.exposure"), Reveal::HighlightClip);
+        // "Lichter zurückholen": only where the slider can be used and the photo is measured
+        let photo = |too_bright| Some(develop::highlight_return::Shown { auto: 0.4, too_bright });
+        for (shown, picture) in [(photo(true), Reveal::HighlightReturn { film: false }), (photo(false), Reveal::Off), (None, Reveal::Off)] {
+            crate::highlight_return_ui::pretend(shown);
+            assert_eq!(held("tone.highlight_return"), picture, "{shown:?}");
+        }
+    }
+
+    /// The picture while the slider `id` is dragged with ⌥; checks that it goes with the button.
+    fn held(id: &str) -> Reveal {
         let ctx = egui::Context::default();
         let mut s = Settings::default();
-        let e = crate::slider_registry::find("tone.exposure").unwrap();
+        let e = crate::slider_registry::find(id).unwrap();
         let frame = |ctx: &egui::Context, s: &mut Settings, mut events: Vec<egui::Event>, alt: bool| {
             // egui 0.37 takes the modifiers from this event (as egui-winit sends it)
             events.insert(0, egui::Event::ModifiersChanged(egui::Modifiers { alt, ..Default::default() }));
@@ -143,9 +158,10 @@ mod tests {
         frame(&ctx, &mut s, vec![egui::Event::PointerMoved(at)], true);
         frame(&ctx, &mut s, vec![egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: alt }], true);
         frame(&ctx, &mut s, vec![egui::Event::PointerMoved(at + egui::vec2(10.0, 0.0))], true);
-        assert_eq!(s.reveal, Reveal::HighlightClip);
+        let picture = s.reveal;
         frame(&ctx, &mut s, vec![egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: alt }], true);
         frame(&ctx, &mut s, vec![], true);
         assert_eq!(s.reveal, Reveal::Off);
+        picture
     }
 }

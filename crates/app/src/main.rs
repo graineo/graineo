@@ -48,6 +48,8 @@ mod strip_filter;
 mod favorites;
 mod slider_registry;
 mod slider_reveal;
+mod drag_keys;
+mod drawn_pass;
 mod guides_ui;
 mod wide_angle_ui;
 mod ui_overlap;
@@ -75,6 +77,7 @@ mod camera_defaults;
 mod import_cameras_ui;
 mod chart_ui;
 mod theme;
+mod highlight_return_ui;
 mod highlight_ui;
 mod edit_marks;
 mod detail_filter;
@@ -425,6 +428,7 @@ mod web_folder_note;
 mod web_preview_fail;
 mod crash_log;
 mod gpu_guard;
+mod session_end;
 mod graphics_api;
 mod graphics_trial;
 mod gpu_adapter;
@@ -562,6 +566,7 @@ fn main() -> eframe::Result {
     gpu_adapter::at_start();
     // the computer went down while graineo computed on the graphics card (blue screen): this run on the processor
     gpu_guard::at_start();
+    session_end::listen();
     let viewing = library::backup_view::active().is_some();
     if !viewing {
         // a restore from a backup chosen in the settings: before anything opens the library (shown in the library)
@@ -646,6 +651,7 @@ fn main() -> eframe::Result {
     // GRAINEO_WAKE_TRACE=1: eframe's frame scheduling into the log (diagnosis of a window that sleeps, wake_trace.rs)
     wake_trace::install();
     let result = eframe::run_native("graineo", options, Box::new(move |cc| Ok(start_migration::Start::new(cc, migration))));
+    gpu_guard::end_card_work();
     match &result {
         Ok(()) => crash_log::start_note("ended normally"),
         // no window (graphics driver, no OpenGL/Direct3D/Vulkan): without a console the error would vanish unseen
@@ -717,7 +723,7 @@ fn single_instance_or_exit() {
             // a graineo without a window (hung while quitting) is otherwise invisible: name the process to end
             if let Some(pid) = pid {
                 let hint = if cfg!(windows) {
-                    crate::trf!("Ist kein graineo-Fenster zu sehen, hängt ein früherer Start: im Task-Manager den Prozess graineo.exe (PID {pid}) beenden und graineo neu starten.", pid = pid)
+                    crate::tr("Ist kein graineo-Fenster zu sehen, beendet sich ein früherer Start gerade noch: bitte eine Minute warten. Hilft das nicht, den Rechner neu starten.").to_string()
                 } else {
                     crate::trf!("Ist kein graineo-Fenster zu sehen, hängt ein früherer Start: in der Aktivitätsanzeige den Prozess graineo (PID {pid}) beenden und graineo neu starten.", pid = pid)
                 };
@@ -2844,7 +2850,7 @@ impl App {
         let (img, clip, thumb) = (render_display::color_image(img), render_display::color_image(clip), thumb.map(render_display::color_image));
         // ⌥ on a slider with a grey picture of a step inside the pipeline (slider_reveal.rs): only the photo texture
         // takes it; histogram, scopes, ⌘C, grounds and the clipping mask keep the last real render
-        let real = !develop::reveal::in_look(&settings);
+        let real = !develop::reveal::replaces_photo(&settings);
         if real && self.darkroom.active && self.darkroom.zones.an && self.current.as_ref().is_some_and(|c| c.index == index) {
             self.darkroom.zones.remember(width, height, &rgb);
         }
@@ -4252,7 +4258,7 @@ impl App {
         let (part_possible, on_card) = match &c.loaded.facts {
             None if develop::Session::uses_spp(settings) => {
                 let key = settings.spp_key(path);
-                let possible = develop::spp::window_possible(path, &key) && !develop::session::needs_whole_base_for_parts(&settings.effective());
+                let possible = develop::spp::window_possible(path, &key) && !develop::session::needs_whole_base_for_parts(&settings.effective(), path);
                 (possible, key.engine == develop::SppEngine::Fast && pools::gpu_allowed())
             }
             Some(doc) => (doc.part_possible(settings), doc.detail_on_card),
@@ -5011,7 +5017,12 @@ impl App {
         let photo_tools = !darkroom && !self.lib.compare_open();
         // Esc that ended the selection of a tone equalizer point (or arrives while the graph has the focus) does nothing else
         // Esc while a section or a favourite is dragged only cancels that drag (sections::interact, favorites.rs)
-        if esc && (tone_eq_ui::took_escape() || tone_eq_ui::keyboard_focus(ctx) || crate::sections::interact::consumes_escape()) {
+        if esc && (tone_eq_ui::took_escape() || tone_eq_ui::keyboard_focus(ctx)) {
+            escape_guard::trace("tone equalizer point");
+            return;
+        }
+        if esc && crate::sections::interact::consumes_escape() {
+            escape_guard::trace("section drag");
             return;
         }
         // Esc while photos are dragged (grid, filmstrip) ends only the drag: nothing is dropped or written
@@ -5020,18 +5031,22 @@ impl App {
         }
         // Esc with photos taken up (⌘X) lets them go: nothing was written (grid_lift.rs)
         if esc && self.lib.cancel_lift() {
+            escape_guard::trace("photos taken up");
             return;
         }
         // the detail graph (detail_graph.rs): Esc ends the selection of its point first
         if esc && crate::detail_graph::keyboard_focus(ctx) {
+            escape_guard::trace("detail graph point");
             return;
         }
         // the colour band (color_band.rs): Esc ends its selection or its pipette first
         if esc && (color_band::took_escape() || color_band::keyboard_focus(ctx) || color_band::end_pick() || depth_ui::end_pick()) {
+            escape_guard::trace("colour band or pipette");
             return;
         }
         // the tone equalizer's photo mode: Esc ends it first; T switches it in Develop, whatever tool is open
         if esc && (tone_eq_ui::end_adjust() | color_adjust::end()) {
+            escape_guard::trace("photo mode");
             return;
         }
         // auto sync on/off (auto_sync.rs)
@@ -5060,6 +5075,7 @@ impl App {
         }
         // Esc back to the grid – only if no tool needs Esc for itself (state before anything else)
         if esc && (masks_ui::finish(ctx) | remove_ui::finish(ctx)) {
+            escape_guard::trace("mask or removal tool");
             self.navigation.click.cancel();
             return;
         }
@@ -5082,6 +5098,9 @@ impl App {
             }
         }
         let esc_free = !tool_takes_esc && !self.full_preview_on();
+        if esc && !esc_free {
+            escape_guard::trace("left to the open tool or the full preview");
+        }
         // Esc only ever leaves the outermost temporary layer: first the app fullscreen (F), only
         // then (next Esc) the single view. Hidden panels (Tab/⇧Tab) stay as they are.
         if esc_free && esc {
@@ -8714,6 +8733,7 @@ impl App {
             Some(doc) => Some(engine::lens_identity::Identity::new(doc.maker.clone(), doc.model.clone(), doc.lens.clone())),
             None => Some(engine::lens_identity::Identity::foveon(&c.loaded.cal.camera, &lens_path)),
         };
+        highlight_return_ui::of_photo(ui.ctx(), &self.entries[index].path, c.loaded.doc(), &self.entries[index].settings);
         let s = &mut self.entries[index].settings;
         if let Some((region, dx)) = hist_drag {
             crate::slider_registry::histogram_adjust(s, region, facts.is_some(), region.slider_delta(dx as f64));
@@ -9749,7 +9769,7 @@ impl App {
                 }
                 ui.separator();
             }
-            if develop::process::outdated_for(&self.entries[i].settings, self.is_sigma_entry(i)) {
+            if develop::process::outdated_for(&self.entries[i].settings, self.process_camera(i)) {
                 if item(ui, Some(lr::Icon::ArrowCircleUp), None, &crate::process_ui::update_label(), "", false) {
                     self.update_process_one(i);
                 }

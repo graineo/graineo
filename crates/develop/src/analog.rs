@@ -273,16 +273,18 @@ pub fn film_settings<'a>(cal: &Calibration, s: &'a Settings) -> std::borrow::Cow
 
 /// Film thumbnails ([`crate::film::thumbnails`]) computed as the main image would be with each film: its own layer
 /// exposure and grain balance ([`film_settings`]). `scene` renders the small scene-linear image for given settings; it is
-/// called once per distinct layer weighting (films without layer exposure share one scene).
+/// called once per distinct layer weighting (films without layer exposure share one scene, unless highlights are brought back).
 pub fn thumbnails(cal: &Calibration, s: &Settings, ids: &[&str], scene: impl Fn(&Settings) -> (crate::Linear, crate::look::Geo)) -> Vec<crate::film::Thumb> {
-    let mut scenes: Vec<(Option<[u32; 3]>, (crate::Linear, crate::look::Geo))> = Vec::new();
+    // highlights brought back follow the end of each film, so then no two films share a scene
+    let own_scene = crate::highlight_return::choice(s).is_some_and(|c| c != crate::highlight_return::HighlightReturn::Auto);
+    let mut scenes: Vec<((Option<[u32; 3]>, Option<&str>), (crate::Linear, crate::look::Geo))> = Vec::new();
     crate::film::films()
         .iter()
         .filter(|f| ids.contains(&f.id.as_str()))
         .map(|f| {
             let mut t = s.clone();
             t.film = crate::film::FilmSettings { active: true, stock: f.id.clone(), paper: None, ..s.film.clone() };
-            let key = weights(cal, &t).map(|w| w.w.map(f32::to_bits));
+            let key = (weights(cal, &t).map(|w| w.w.map(f32::to_bits)), own_scene.then_some(f.id.as_str()));
             let i = match scenes.iter().position(|(k, _)| *k == key) {
                 Some(i) => i,
                 None => {
@@ -364,7 +366,7 @@ mod tests {
         let ids = ["kodak_trix_400", "kodak_portra_400", "ilford_hp5_plus"];
         let thumbs = thumbnails(&cal, &s, &ids, |t| {
             calls.borrow_mut().push(t.film.stock.clone());
-            let lin = crate::Linear { mono: false, haze: None, toneq: None, fog: None, width: 16, height: 16, data: vec![0.184; 16 * 16 * 3], detail: None };
+            let lin = crate::Linear { mono: false, haze: None, toneq: None, fog: None, highlights: None, width: 16, height: 16, data: vec![0.184; 16 * 16 * 3], detail: None };
             (lin, crate::look::Geo { full_w: 16 * 300, full_h: 16 * 200, off_x: 0, off_y: 0, scale: 300.0, camera: 0, detail: None })
         });
         assert_eq!(thumbs.len(), 3);
