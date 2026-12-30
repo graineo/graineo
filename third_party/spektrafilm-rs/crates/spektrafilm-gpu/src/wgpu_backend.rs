@@ -20,6 +20,8 @@ const ALL_SHADERS: &[&str] = &[
     include_str!("../../spektrafilm-shaders/wgsl/gamut_compress.wgsl"),
     include_str!("../../spektrafilm-shaders/wgsl/gaussian_blur_h.wgsl"),
     include_str!("../../spektrafilm-shaders/wgsl/gaussian_blur_v.wgsl"),
+    include_str!("../../spektrafilm-shaders/wgsl/gaussian_sum_h.wgsl"),
+    include_str!("../../spektrafilm-shaders/wgsl/gaussian_sum_v.wgsl"),
     include_str!("../../spektrafilm-shaders/wgsl/glare_apply.wgsl"),
     include_str!("../../spektrafilm-shaders/wgsl/glare_gen.wgsl"),
     include_str!("../../spektrafilm-shaders/wgsl/grain.wgsl"),
@@ -37,6 +39,7 @@ const ALL_SHADERS: &[&str] = &[
     include_str!("../../spektrafilm-shaders/wgsl/scan_spectral.wgsl"),
     include_str!("../../spektrafilm-shaders/wgsl/scatter_mix.wgsl"),
     include_str!("../../spektrafilm-shaders/wgsl/unsharp_combine.wgsl"),
+    include_str!("../../spektrafilm-shaders/wgsl/upsample_add.wgsl"),
     include_str!("../../spektrafilm-shaders/wgsl/upsample_bilinear.wgsl"),
 ];
 
@@ -2294,11 +2297,11 @@ struct HalationState {
     // called from the hot path.
     buf_c: wgpu::Buffer,
     buf_d: wgpu::Buffer,
-    // graineo: per-channel sigmas and the exponential scatter tail as in the original. Each step
-    // blurs buf_b → buf_c at one sigma and adds it per channel (masked) into buf_d.
-    scatter_steps: Vec<(BlurJob, DispatchJob)>, // core + 3-Gaussian exponential tail
+    // graineo: per-channel sigmas and the exponential scatter tail as in the original, each a sum of
+    // Gaussians of buf_b in buf_d (buf_a, buf_c: scratch).
+    scatter: GaussianSum, // core + 3-Gaussian exponential tail
     scatter_mix: DispatchJob,
-    halation_steps: Vec<(BlurJob, DispatchJob)>, // per bounce and distinct channel sigma
+    bounces: Option<GaussianSum>,
     halation_final_add: DispatchJob,
     halation_renormalize: Option<DispatchJob>,
     blur_pipe_h: CachedPipelineRef,
@@ -2353,17 +2356,33 @@ fn blur_job<'a>(
     out: &'a wgpu::Buffer,
     label: &str,
 ) -> BlurJob {
+    blur_job_into(device, backend, pipe_h, pipe_v, sigma, width, height, src, mid, out, None, label)
+}
+
+/// graineo: [`blur_job`]; with `into` a blur on the reduced grid adds `scale · result` to that buffer instead of writing
+/// the result to `out` (which stays scratch). Only for σ that [`reduced_grid`] reduces.
+#[cfg(feature = "wgpu-backend")]
+#[allow(clippy::too_many_arguments)]
+fn blur_job_into<'a>(
+    device: &wgpu::Device,
+    backend: &WgpuBackend,
+    pipe_h: &CachedPipelineRef,
+    pipe_v: &CachedPipelineRef,
+    sigma: f32,
+    width: u32,
+    height: u32,
+    src: &'a wgpu::Buffer,
+    mid: &'a wgpu::Buffer,
+    out: &'a wgpu::Buffer,
+    into: Option<(&'a wgpu::Buffer, [f32; 3])>,
+    label: &str,
+) -> BlurJob {
     use wgpu::util::DeviceExt;
     let sigma = sigma.max(0.01);
     // reduced grid: factor and small size; small image A lives at the start of `mid`, B at the start of `out` (two
     // buffers: one dispatch may not read and write ranges of the same buffer). `out` is written last by the upsampling,
     // which reads only A, and `src` is read only by the area mean before anything else is written.
-    let (min_sigma, grid_sigma) = reduced_blur_limits();
-    let reduced = (!exact_blur() && sigma >= min_sigma).then(|| {
-        let k = (sigma / grid_sigma).floor().max(2.0) as u32;
-        let (sw, sh) = (width.div_ceil(k), height.div_ceil(k));
-        (k, sw, sh, sw as u64 * sh as u64 * 12)
-    }).filter(|&(_, sw, sh, bytes)| sw >= 2 && sh >= 2 && bytes <= mid.size() && bytes <= out.size() && !std::ptr::eq(mid, out));
+    let reduced = reduced_grid(sigma, width, height).filter(|&(.., bytes)| bytes <= mid.size() && bytes <= out.size() && !std::ptr::eq(mid, out));
     if std::env::var_os("GRAINEO_FILM_GPU_TIMING").is_some() {
         eprintln!("film blur {label}: σ {sigma:.2} px, {}", reduced.map_or("direct".to_string(), |r| format!("reduced grid ÷{}", r.0)));
     }
@@ -2442,7 +2461,18 @@ fn blur_job<'a>(
         })
     };
     let down_params = grid_params([width, height, sw, sh, k, 0, 0, 0], "down");
-    let up_params = grid_params([sw, sh, width, height, (1.0 / k as f32).to_bits(), 0, 0, 0], "up");
+    let inv = (1.0 / k as f32).to_bits();
+    let (pipe_up, up_params, up_out) = match into {
+        None => (pipe_up, grid_params([sw, sh, width, height, inv, 0, 0, 0], "up"), out),
+        Some((acc, scale)) => {
+            let params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some(&format!("blur_up_add_params_{label}")),
+                contents: bytemuck::cast_slice(&[sw, sh, width, height, inv, 0, 0, 0, scale[0].to_bits(), scale[1].to_bits(), scale[2].to_bits(), 0u32]),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+            (backend.cached_pipeline(include_str!("../../spektrafilm-shaders/wgsl/upsample_add.wgsl"), grid_layout), params, acc)
+        }
+    };
     let grid_bg = |pipe: &CachedPipelineRef, params: &wgpu::Buffer, input: wgpu::BindingResource, output: wgpu::BindingResource, l: &str| {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some(&format!("blur_{l}_{label}")),
@@ -2455,13 +2485,142 @@ fn blur_job<'a>(
         })
     };
     let down = GridJob { bg: grid_bg(&pipe_down, &down_params, whole(src), part(mid, bytes), "down"), pipeline: pipe_down, out_w: sw, out_h: sh };
-    let up = GridJob { bg: grid_bg(&pipe_up, &up_params, part(mid, bytes), whole(out), "up"), pipeline: pipe_up, out_w: width, out_h: height };
+    let up = GridJob { bg: grid_bg(&pipe_up, &up_params, part(mid, bytes), whole(up_out), "up"), pipeline: pipe_up, out_w: width, out_h: height };
     BlurJob {
         _kernel_buf: kernel_buf,
         _params_buf: params_buf,
         bg_h,
         bg_v,
         down: Some(Box::new(ReducedBlur { down, up, _params: [down_params, up_params] })),
+    }
+}
+
+/// graineo: factor, size and bytes of the reduced grid a blur of σ is computed on; `None`: directly in full resolution.
+fn reduced_grid(sigma: f32, width: u32, height: u32) -> Option<(u32, u32, u32, u64)> {
+    let (min_sigma, grid_sigma) = reduced_blur_limits();
+    (!exact_blur() && sigma >= min_sigma)
+        .then(|| {
+            let k = (sigma / grid_sigma).floor().max(2.0) as u32;
+            let (sw, sh) = (width.div_ceil(k), height.div_ceil(k));
+            (k, sw, sh, sw as u64 * sh as u64 * 12)
+        })
+        .filter(|&(_, sw, sh, _)| sw >= 2 && sh >= 2)
+}
+
+/// graineo: a sum of Gaussians of one picture, `sum[c] = Σ_k weight_k[c] · G(σ_k[c]) · src[c]` (halation, DIR couplers).
+/// Small σ: two Gaussians, each with its own σ per channel, in one pair of passes (`gaussian_sum_{h,v}.wgsl`; two, because
+/// the stages have two scratch pictures: four per pair were not faster and took two more); large σ on their reduced
+/// grids, one per distinct σ, added while enlarging.
+#[cfg(feature = "wgpu-backend")]
+struct GaussianSum {
+    direct: Vec<(wgpu::BindGroup, wgpu::BindGroup)>,
+    pipe_sum_h: CachedPipelineRef,
+    pipe_sum_v: CachedPipelineRef,
+    reduced: Vec<BlurJob>,
+    /// no direct pass overwrites `sum`: it is cleared first
+    clear: Option<wgpu::Buffer>,
+    names: [&'static str; 2],
+}
+
+#[cfg(feature = "wgpu-backend")]
+impl GaussianSum {
+    /// `parts`: (σ, weight) per Gaussian and channel; `mid`, `tmp`: free scratch buffers of the picture's size.
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        device: &wgpu::Device,
+        backend: &WgpuBackend,
+        (pipe_h, pipe_v): (&CachedPipelineRef, &CachedPipelineRef),
+        [width, height]: [u32; 2],
+        parts: &[([f32; 3], [f32; 3])],
+        (src, mid, tmp, sum): (&wgpu::Buffer, &wgpu::Buffer, &wgpu::Buffer, &wgpu::Buffer),
+        names: [&'static str; 2],
+    ) -> GaussianSum {
+        use wgpu::util::DeviceExt;
+        let (ro, rw, uni) = (wgpu::BufferBindingType::Storage { read_only: true }, wgpu::BufferBindingType::Storage { read_only: false }, wgpu::BufferBindingType::Uniform);
+        let pipe_sum_h = backend.cached_pipeline(include_str!("../../spektrafilm-shaders/wgsl/gaussian_sum_h.wgsl"), &[uni, ro, ro, rw, rw]);
+        let pipe_sum_v = backend.cached_pipeline(include_str!("../../spektrafilm-shaders/wgsl/gaussian_sum_v.wgsl"), &[uni, ro, ro, ro, rw]);
+        let on_grid = |sigma: f32| reduced_grid(sigma, width, height).is_some();
+        let small: Vec<([f32; 3], [f32; 3])> = parts
+            .iter()
+            .map(|&(sigma, weight)| (sigma, std::array::from_fn(|c| if on_grid(sigma[c]) { 0.0 } else { weight[c] })))
+            .filter(|(_, weight)| *weight != [0.0; 3])
+            .collect();
+        let direct: Vec<_> = small
+            .chunks(2)
+            .enumerate()
+            .map(|(group, chunk)| {
+                // taps of H and V one after the other; the weights are in V
+                let (mut taps_h, mut taps_v): (Vec<[f32; 4]>, Vec<[f32; 4]>) = (Vec::new(), Vec::new());
+                let mut head = [[0u32; 4]; 3];
+                head[0] = [width, height, chunk.len() as u32, (group > 0) as u32];
+                for (k, (sigma, weight)) in chunk.iter().enumerate() {
+                    let sigma = sigma.map(|v| v.max(0.01));
+                    let radius: [u32; 3] = std::array::from_fn(|c| if weight[c] == 0.0 { 0 } else { fir_blur_radius(sigma[c]) });
+                    let r = radius.into_iter().max().unwrap_or(0) as i32;
+                    head[k + 1] = [r as u32, taps_h.len() as u32, 0, 0];
+                    let kernel: [Vec<f64>; 3] = std::array::from_fn(|c| {
+                        let two = 2.0 * (sigma[c] as f64).powi(2);
+                        let v: Vec<f64> = (-r..=r).map(|x| if x.unsigned_abs() > radius[c] { 0.0 } else { (-((x * x) as f64) / two).exp() }).collect();
+                        let total: f64 = v.iter().sum();
+                        v.into_iter().map(|x| x / total).collect()
+                    });
+                    let kernel = &kernel;
+                    let taps = |weight: [f32; 3]| (0..=2 * r as usize).map(move |i| [kernel[0][i] as f32 * weight[0], kernel[1][i] as f32 * weight[1], kernel[2][i] as f32 * weight[2], 0.0]);
+                    taps_h.extend(taps([1.0; 3]));
+                    taps_v.extend(taps(*weight));
+                }
+                let init = |contents: &[u8], usage| device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("gaussian_sum"), contents, usage });
+                let params = init(bytemuck::cast_slice(&head), wgpu::BufferUsages::UNIFORM);
+                let (taps_h, taps_v) = (init(bytemuck::cast_slice(&taps_h), wgpu::BufferUsages::STORAGE), init(bytemuck::cast_slice(&taps_v), wgpu::BufferUsages::STORAGE));
+                let bind = |pipe: &CachedPipelineRef, buffers: [&wgpu::Buffer; 5]| {
+                    let entries: Vec<wgpu::BindGroupEntry> = buffers.iter().enumerate().map(|(i, b)| wgpu::BindGroupEntry { binding: i as u32, resource: b.as_entire_binding() }).collect();
+                    device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("gaussian_sum"), layout: &pipe.layout, entries: &entries })
+                };
+                (
+                    bind(&pipe_sum_h, [&params, &taps_h, src, mid, tmp]),
+                    bind(&pipe_sum_v, [&params, &taps_v, mid, tmp, sum]),
+                )
+            })
+            .collect();
+        let mut reduced = Vec::new();
+        for (k, (sigma, weight)) in parts.iter().enumerate() {
+            let mut done: [bool; 3] = std::array::from_fn(|c| weight[c] == 0.0 || !on_grid(sigma[c]));
+            for c in 0..3 {
+                if done[c] {
+                    continue;
+                }
+                let mut scale = [0.0f32; 3];
+                for c2 in c..3 {
+                    if !done[c2] && sigma[c2] == sigma[c] {
+                        scale[c2] = weight[c2];
+                        done[c2] = true;
+                    }
+                }
+                reduced.push(blur_job_into(device, backend, pipe_h, pipe_v, sigma[c], width, height, src, mid, tmp, Some((sum, scale)), &format!("{}_{k}_{c}", names[0])));
+            }
+        }
+        let clear = direct.is_empty().then(|| sum.clone());
+        GaussianSum { direct, pipe_sum_h, pipe_sum_v, reduced, clear, names }
+    }
+
+    fn encode(&self, enc: &mut wgpu::CommandEncoder, pipes: (&CachedPipelineRef, &CachedPipelineRef), wg_xy: (u32, u32), flush: &mut dyn FnMut(&mut wgpu::CommandEncoder, &'static str)) {
+        if let Some(sum) = &self.clear {
+            enc.clear_buffer(sum, 0, None);
+        }
+        for (h, v) in &self.direct {
+            for (pipe, bg, name) in [(&self.pipe_sum_h, h, self.names[0]), (&self.pipe_sum_v, v, self.names[1])] {
+                {
+                    let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some(name), timestamp_writes: None });
+                    pass.set_pipeline(&pipe.pipeline);
+                    pass.set_bind_group(0, bg, &[]);
+                    pass.dispatch_workgroups(wg_xy.0, wg_xy.1, 1);
+                }
+                flush(enc, name);
+            }
+        }
+        for job in &self.reduced {
+            job.encode(enc, pipes.0, pipes.1, wg_xy, flush, self.names);
+        }
     }
 }
 
@@ -2612,98 +2771,22 @@ fn build_halation_state(
         blur_layout,
     );
 
-    // Helper: build a single H/V blur job from source → output, using buf_a
-    // (the freed RGB upload) as blur scratch (mid).
-    let make_blur_job =
-        |sigma: f32, src: &wgpu::Buffer, out: &wgpu::Buffer, label: &str| -> BlurJob {
-            blur_job(device, backend, &blur_pipe_h, &blur_pipe_v, sigma, width, height, src, buf_a, out, label)
-        };
-
-    // ── Per-channel accumulate: buf_d[c] += scale[c] * buf_c[c] ──────────
     // graineo: the original blurs every channel with its own sigma (`apply_halation_um`) and the
     // scatter tail is an exponential, dispatched to the 3-Gaussian mixture of
     // `fast_exponential_filter`. The port used one channel-averaged sigma and a single Gaussian
-    // for the tail. Here one blur per distinct sigma, added with a per-channel mask.
-    let add_pc_pipe = backend.cached_pipeline(
-        include_str!("../../spektrafilm-shaders/wgsl/add_scaled_per_channel.wgsl"),
-        &[
-            wgpu::BufferBindingType::Uniform,
-            wgpu::BufferBindingType::Storage { read_only: true },
-            wgpu::BufferBindingType::Storage { read_only: false },
-        ],
-    );
-    #[repr(C)]
-    #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
-    struct AddPcParams {
-        n_pixels: u32,
-        _p0: u32,
-        _p1: u32,
-        _p2: u32,
-        scale: [f32; 4],
-    }
-    let make_add_pc = |scale: [f32; 3], label: &str| -> DispatchJob {
-        let params_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some(&format!("halation_add_pc_{label}")),
-            contents: bytemuck::bytes_of(&AddPcParams {
-                n_pixels: n_pixels as u32,
-                _p0: 0,
-                _p1: 0,
-                _p2: 0,
-                scale: [scale[0], scale[1], scale[2], 0.0],
-            }),
-            usage: wgpu::BufferUsages::UNIFORM,
-        });
-        let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some(&format!("halation_add_pc_bg_{label}")),
-            layout: &add_pc_pipe.layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: params_buf.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: buf_c.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 2, resource: buf_d.as_entire_binding() },
-            ],
-        });
-        DispatchJob { _params_buf: params_buf, pipeline: add_pc_pipe.clone(), bg }
-    };
-    // One (blur, masked add) step per distinct sigma among the three channels.
-    let push_steps = |steps: &mut Vec<(BlurJob, DispatchJob)>, sigma: [f32; 3], coef: [f32; 3], label: &str| {
-        let mut done = [false; 3];
-        for c in 0..3 {
-            if done[c] {
-                continue;
-            }
-            let mut scale = [0.0f32; 3];
-            for c2 in c..3 {
-                if sigma[c2] == sigma[c] {
-                    scale[c2] = coef[c2];
-                    done[c2] = true;
-                }
-            }
-            if scale.iter().all(|&v| v == 0.0) {
-                continue;
-            }
-            let l = format!("{label}_{c}");
-            steps.push((make_blur_job(sigma[c], buf_b, &buf_c, &l), make_add_pc(scale, &l)));
-        }
+    // for the tail. Here a sum of Gaussians with their own sigma per channel ([`GaussianSum`]).
+    let gaussian_sum = |parts: &[([f32; 3], [f32; 3])]| {
+        GaussianSum::new(device, backend, (&blur_pipe_h, &blur_pipe_v), [width, height], parts, (buf_b, buf_a, &buf_c, &buf_d), ["halation blur h", "halation blur v"])
     };
 
     // ── Scatter: buf_d = (1-w)·G(σ_core)·E + w·Exp(λ_tail)·E, per channel ──
     const EXP_FIT: [(f32, f32); 3] = [(0.1633, 0.5360), (0.6496, 1.5236), (0.1870, 2.7684)];
-    let mut scatter_steps = Vec::new();
     let tw = hp.scatter_tail_weight;
-    push_steps(
-        &mut scatter_steps,
-        hp.scatter_core_px.map(|v| v.max(1e-6)),
-        [1.0 - tw[0], 1.0 - tw[1], 1.0 - tw[2]],
-        "scatter_core",
-    );
-    for (k, &(amp, ratio)) in EXP_FIT.iter().enumerate() {
-        push_steps(
-            &mut scatter_steps,
-            hp.scatter_tail_px.map(|v| v.max(1e-6) * ratio),
-            [amp * tw[0], amp * tw[1], amp * tw[2]],
-            &format!("scatter_tail{k}"),
-        );
+    let mut parts = vec![(hp.scatter_core_px.map(|v| v.max(1e-6)), tw.map(|t| 1.0 - t))];
+    for (amp, ratio) in EXP_FIT {
+        parts.push((hp.scatter_tail_px.map(|v| v.max(1e-6) * ratio), tw.map(|t| amp * t)));
     }
+    let scatter = gaussian_sum(&parts);
 
     // ── Scatter mix: result = (1-sa)*result + sa*((1-atw)*core + atw*tail)
     let scatter_mix_pipe = backend.cached_pipeline(
@@ -2779,18 +2862,18 @@ fn build_halation_state(
         }
     }
 
-    // Each bounce blurs buf_b → buf_c at the per-channel sigma_k = sigma_1·√k and accumulates
-    // decay_k into buf_d (cleared before, see `encode_passes`).
-    let mut halation_steps = Vec::new();
-    for (k, &wk) in decay.iter().enumerate() {
-        let sq = ((k as f32) + 1.0).sqrt();
-        push_steps(
-            &mut halation_steps,
-            hp.halation_first_sigma_px.map(|v| (v * sq).max(1e-6)),
-            [wk; 3],
-            &format!("bounce_{k}"),
-        );
-    }
+    // Bounce k is a blur of buf_b with the per-channel sigma_k = sigma_1·√k and the weight decay_k; buf_d is their sum.
+    // Bounces of a channel without halation (strength 0) are left out: they are multiplied by 0 below.
+    let parts: Vec<([f32; 3], [f32; 3])> = decay
+        .iter()
+        .enumerate()
+        .map(|(k, &wk)| {
+            let sq = ((k as f32) + 1.0).sqrt();
+            (hp.halation_first_sigma_px.map(|v| (v * sq).max(1e-6)), hp.halation_a_tot.map(|a| if a == 0.0 { 0.0 } else { wk }))
+        })
+        .filter(|(_, weight)| *weight != [0.0; 3])
+        .collect();
+    let bounces = (!parts.is_empty()).then(|| gaussian_sum(&parts));
 
     // Final add: result[c] += a_tot[c] * accumulator[c]. Per-channel
     // because halation_strength varies dramatically across channels
@@ -2916,9 +2999,9 @@ fn build_halation_state(
     HalationState {
         buf_c,
         buf_d,
-        scatter_steps,
+        scatter,
         scatter_mix: scatter_mix_job,
-        halation_steps,
+        bounces,
         halation_final_add,
         halation_renormalize,
         blur_pipe_h,
@@ -2937,9 +3020,6 @@ impl HalationState {
         flush: &mut dyn FnMut(&mut wgpu::CommandEncoder, &'static str),
     ) {
         let _ = (&self.buf_c, &self.buf_d); // owned, just keepalive
-        let dispatch_blur = |enc: &mut wgpu::CommandEncoder, job: &BlurJob, flush: &mut dyn FnMut(&mut wgpu::CommandEncoder, &'static str)| {
-            job.encode(enc, &self.blur_pipe_h, &self.blur_pipe_v, wg_xy, flush, ["halation blur h", "halation blur v"]);
-        };
         let dispatch_linear = |enc: &mut wgpu::CommandEncoder, job: &DispatchJob| {
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("halation_linear"),
@@ -2950,25 +3030,11 @@ impl HalationState {
             pass.dispatch_workgroups((n_pixels + workgroup_size - 1) / workgroup_size, 1, 1);
         };
 
-        // Scatter
-        if !self.scatter_steps.is_empty() {
-            encoder.clear_buffer(&self.buf_d, 0, None);
-            for (blur_job, add_job) in &self.scatter_steps {
-                dispatch_blur(encoder, blur_job, &mut *flush);
-                dispatch_linear(encoder, add_job);
-            }
-            dispatch_linear(encoder, &self.scatter_mix);
-        }
-
-        // Halation bounces
-        if !self.halation_steps.is_empty() {
-            encoder.clear_buffer(&self.buf_d, 0, None);
-        }
-        for (blur_job, add_job) in &self.halation_steps {
-            dispatch_blur(encoder, blur_job, &mut *flush);
-            dispatch_linear(encoder, add_job);
-        }
-        if !self.halation_steps.is_empty() {
+        let pipes = (&self.blur_pipe_h, &self.blur_pipe_v);
+        self.scatter.encode(encoder, pipes, wg_xy, &mut *flush);
+        dispatch_linear(encoder, &self.scatter_mix);
+        if let Some(bounces) = &self.bounces {
+            bounces.encode(encoder, pipes, wg_xy, &mut *flush);
             dispatch_linear(encoder, &self.halation_final_add);
             if let Some(rn) = &self.halation_renormalize {
                 dispatch_linear(encoder, rn);
@@ -3994,16 +4060,12 @@ fn build_post_scan_state(
 /// `add_scaled(scale=-1)` → re-interpolation of `density_curves_0`.
 #[cfg(feature = "wgpu-backend")]
 struct DirState {
-    _buf_correction: wgpu::Buffer, // matmul output → tail_part (after blur2)
-    _buf_gaussian: wgpu::Buffer,   // gaussian_part output (after blur1)
+    _buf_correction: wgpu::Buffer, // matmul output
+    _buf_gaussian: wgpu::Buffer,   // scratch of the blurs
     _buf_mix: wgpu::Buffer,        // weighted lerp output → final correction
     matmul: DispatchJob,
-    blur_gaussian: BlurJob,
-    lerp_clear: DispatchJob, // buf_mix = (1-w) * buf_gaussian
-    // graineo: exponential tail, three Gaussian components buf_correction → buf_gaussian,
-    // each added as buf_mix += w·amp_k · buf_gaussian
-    tail_blurs: Vec<BlurJob>,
-    tail_accumulate: Vec<DispatchJob>,
+    /// buf_mix = (1-w)·gaussian + w·tail of buf_correction
+    blurred: GaussianSum,
     subtract: DispatchJob,        // buf_b -= buf_mix
     density_curve_0: DispatchJob, // re-interp density curves
     blur_pipe_h: CachedPipelineRef,
@@ -4125,64 +4187,17 @@ fn build_dir_state(
         blur_layout,
     );
 
-    // Blur reads `buf_correction`, uses `buf_a` as mid (free after matmul),
-    // writes to `output`. Two blurs: gaussian → buf_correction (overwrite),
-    // tail → buf_acc. Wait — we can't blur buf_correction in-place because
-    // the V pass reads mid, and our first blur uses buf_a as mid, output to
-    // … hmm we'd need a 3rd buffer or sequential reuse.
-    //
-    // Sequential reuse: blur1 reads buf_correction → writes mid into buf_a
-    // → writes output into buf_acc. Then buf_correction is still untouched
-    // and ready for blur2. Blur2 reads buf_correction → mid into buf_a →
-    // output into… we already wrote buf_acc. Solution: swap roles. The
-    // gaussian part can go into buf_acc, tail into buf_correction
-    // (overwriting the matmul output — fine, we don't need it after both
-    // blurs are done).
-    //
-    // After blur2 buf_acc = gaussian_part, buf_correction = tail_part.
-    // The weighted lerp writes the result into buf_acc (`buf_acc *=
-    // (1-w)` then `buf_acc += w * buf_correction`).
-    let make_blur_job =
-        |sigma: f32, src: &wgpu::Buffer, out: &wgpu::Buffer, label: &str| -> BlurJob {
-            blur_job(device, backend, &blur_pipe_h, &blur_pipe_v, sigma, width, height, src, buf_a, out, label)
-        };
-    // Blur1: correction → buf_gaussian (gaussian_part)
-    let blur_gaussian = make_blur_job(
-        dp.diffusion_size_px,
-        &buf_correction,
-        &buf_gaussian,
-        "gaussian",
-    );
-    // Blur2: correction → correction (in place; H writes mid via buf_a,
-    // V reads mid and writes buf_correction in a separate compute pass
-    // so wgpu does not see input/output aliasing).
     // graineo: the tail is an exponential as in the original (`fast_exponential_filter`, a
     // mixture of three Gaussians 0.536/1.524/2.768·λ); the port used one Gaussian with σ = λ.
-    // Each component blurs buf_correction → buf_gaussian (free again after `lerp_clear`) and is
-    // added with w·amplitude into buf_mix. With diffusion off (size 0) the original uses the
-    // correction unblurred.
+    // (1-w)·G(size) + w·Exp(λ) of `buf_correction` go to `buf_mix` as one sum ([`GaussianSum`]);
+    // `buf_a` (free after matmul) and `buf_gaussian` are scratch. With diffusion off (size 0) the
+    // original uses the correction unblurred.
     const EXP_FIT: [(f32, f32); 3] = [(0.1633, 0.5360), (0.6496, 1.5236), (0.1870, 2.7684)];
-    let diffuse = dp.diffusion_size_px > 0.0;
-    let tail_blurs: Vec<BlurJob> = if diffuse {
-        EXP_FIT
-            .iter()
-            .enumerate()
-            .map(|(k, &(_, ratio))| {
-                make_blur_job(
-                    dp.diffusion_tail_px.max(1e-6) * ratio,
-                    &buf_correction,
-                    &buf_gaussian,
-                    &format!("tail{k}"),
-                )
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
+    let w = if dp.diffusion_size_px > 0.0 { dp.diffusion_tail_weight } else { 0.0 };
+    let mut parts = vec![([dp.diffusion_size_px; 3], [1.0 - w; 3])];
+    parts.extend(EXP_FIT.map(|(amp, ratio)| ([dp.diffusion_tail_px.max(1e-6) * ratio; 3], [w * amp; 3])));
+    let blurred = GaussianSum::new(device, backend, (&blur_pipe_h, &blur_pipe_v), [width, height], &parts, (&buf_correction, buf_a, &buf_gaussian, &buf_mix), ["DIR blur h", "DIR blur v"]);
 
-    // ── 3. Weighted lerp via two add_scaled passes ────────────────────
-    // buf_mix = (1-w) * buf_gaussian   (clear_first writes scale*src into dst)
-    // buf_mix += w * buf_correction  (tail_part)
     let add_scaled_pipe = backend.cached_pipeline(
         include_str!("../../spektrafilm-shaders/wgsl/add_scaled.wgsl"),
         &[
@@ -4199,72 +4214,6 @@ fn build_dir_state(
         clear_first: u32,
         _pad: u32,
     }
-    let w = if diffuse { dp.diffusion_tail_weight } else { 0.0 };
-    let lerp_clear_params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some("dir_lerp_clear_params"),
-        contents: bytemuck::bytes_of(&AddScaledParams {
-            n_pixels: n_pixels as u32,
-            scale: 1.0 - w,
-            clear_first: 1,
-            _pad: 0,
-        }),
-        usage: wgpu::BufferUsages::UNIFORM,
-    });
-    // src = buf_gaussian (read), dst = buf_mix (write). With clear_first=1
-    // this is `buf_mix = (1-w) * buf_gaussian`. Different buffers, no
-    // aliasing.
-    let lerp_clear_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("dir_lerp_clear_bg"),
-        layout: &add_scaled_pipe.layout,
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: lerp_clear_params.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: buf_gaussian.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 2,
-                resource: buf_mix.as_entire_binding(),
-            },
-        ],
-    });
-    let lerp_clear = DispatchJob {
-        _params_buf: lerp_clear_params,
-        pipeline: add_scaled_pipe.clone(),
-        bg: lerp_clear_bg,
-    };
-
-    let tail_accumulate: Vec<DispatchJob> = EXP_FIT
-        .iter()
-        .take(tail_blurs.len())
-        .enumerate()
-        .map(|(k, &(amp, _))| {
-            let params_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some(&format!("dir_lerp_acc_params{k}")),
-                contents: bytemuck::bytes_of(&AddScaledParams {
-                    n_pixels: n_pixels as u32,
-                    scale: w * amp,
-                    clear_first: 0,
-                    _pad: 0,
-                }),
-                usage: wgpu::BufferUsages::UNIFORM,
-            });
-            let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some(&format!("dir_lerp_acc_bg{k}")),
-                layout: &add_scaled_pipe.layout,
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: params_buf.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 1, resource: buf_gaussian.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 2, resource: buf_mix.as_entire_binding() },
-                ],
-            });
-            DispatchJob { _params_buf: params_buf, pipeline: add_scaled_pipe.clone(), bg }
-        })
-        .collect();
-
     // ── 4. Subtract: buf_b -= buf_mix ────────────────────────────────
     let subtract_params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("dir_subtract_params"),
@@ -4392,10 +4341,7 @@ fn build_dir_state(
         _buf_gaussian: buf_gaussian,
         _buf_mix: buf_mix,
         matmul,
-        blur_gaussian,
-        tail_blurs,
-        tail_accumulate,
-        lerp_clear,
+        blurred,
         subtract,
         density_curve_0,
         blur_pipe_h,
@@ -4423,17 +4369,8 @@ impl DirState {
             pass.set_bind_group(0, &job.bg, &[]);
             pass.dispatch_workgroups((n_pixels + workgroup_size - 1) / workgroup_size, 1, 1);
         };
-        let dispatch_blur = |enc: &mut wgpu::CommandEncoder, job: &BlurJob, flush: &mut dyn FnMut(&mut wgpu::CommandEncoder, &'static str)| {
-            job.encode(enc, &self.blur_pipe_h, &self.blur_pipe_v, wg_xy, flush, ["DIR blur h", "DIR blur v"]);
-        };
-
         dispatch_linear(encoder, &self.matmul);
-        dispatch_blur(encoder, &self.blur_gaussian, &mut *flush); // buf_correction → buf_gaussian
-        dispatch_linear(encoder, &self.lerp_clear); // buf_mix = (1-w) * buf_gaussian
-        for (blur, acc) in self.tail_blurs.iter().zip(&self.tail_accumulate) {
-            dispatch_blur(encoder, blur, &mut *flush); // buf_correction → buf_gaussian (tail component)
-            dispatch_linear(encoder, acc); // buf_mix += w·amp_k * buf_gaussian
-        }
+        self.blurred.encode(encoder, (&self.blur_pipe_h, &self.blur_pipe_v), wg_xy, flush);
         dispatch_linear(encoder, &self.subtract); // buf_b -= buf_acc
         dispatch_linear(encoder, &self.density_curve_0); // buf_b → buf_a (corrected)
     }
@@ -5539,6 +5476,87 @@ fn is_uniform(xs: &[f64]) -> bool {
         }
     }
     true
+}
+
+#[cfg(test)]
+mod gaussian_sum_tests {
+    use super::*;
+    use wgpu::util::DeviceExt;
+
+    /// graineo: Σ weight · G(σ) · picture of [`GaussianSum`] against the plain sum of convolutions in f64: an odd number of
+    /// Gaussians, channels with σ and weights of their own, some without a weight, a picture smaller than some kernels.
+    #[test]
+    fn sum_of_gaussians_matches_the_plain_convolutions() {
+        let Some(b) = WgpuBackend::new() else {
+            eprintln!("no graphics card, skipped");
+            return;
+        };
+        let small = vec![
+            ([0.7, 1.3, 2.1], [0.4, 0.3, 0.2]),
+            ([1.9, 0.0, 3.9], [0.3, 0.0, 0.5]),
+            ([3.0, 3.0, 3.0], [0.2, 0.6, 0.0]),
+        ];
+        let mut mixed = small.clone();
+        mixed.push(([9.0, 9.0, 2.5], [0.1, 0.0, 0.2]));
+        mixed.push(([12.0, 6.5, 9.0], [0.0, 0.1, 0.1]));
+        let large = vec![([9.0, 6.5, 9.0], [0.5, 0.4, 0.3])];
+        // small σ: the same convolution; reduced grids are an approximation (see `blur_job`), noise their hardest picture
+        for (name, parts, [w, h], limit) in [("small", &small, [61usize, 47usize], 2e-6), ("tiny picture", &small, [9, 5], 2e-6), ("mixed", &mixed, [192, 120], 0.005), ("large", &large, [192, 120], 0.005)] {
+            let picture: Vec<f32> = (0..w * h * 3).map(|i| ((i as u32).wrapping_mul(2_654_435_761) >> 16) as f32 / 65536.0).collect();
+            let got = on_card(&b, &picture, [w as u32, h as u32], parts);
+            let want = plain(&picture, w, h, parts);
+            let worst = got.iter().zip(&want).map(|(a, b)| (*a as f64 - b).abs()).fold(0.0, f64::max);
+            eprintln!("{name}: largest difference {worst:.2e}");
+            assert!(worst < limit, "{name}: {worst}");
+        }
+    }
+
+    fn on_card(b: &WgpuBackend, picture: &[f32], size: [u32; 2], parts: &[([f32; 3], [f32; 3])]) -> Vec<f32> {
+        let usage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST;
+        let src = b.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(picture), usage });
+        // the sum starts with rubbish: it has to be overwritten
+        let [mid, tmp, sum] = [0; 3].map(|_| b.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&vec![7.0f32; picture.len()]), usage }));
+        let (ro, rw, uni) = (wgpu::BufferBindingType::Storage { read_only: true }, wgpu::BufferBindingType::Storage { read_only: false }, wgpu::BufferBindingType::Uniform);
+        let pipe_h = b.cached_pipeline(include_str!("../../spektrafilm-shaders/wgsl/gaussian_blur_h.wgsl"), &[uni, ro, ro, rw]);
+        let pipe_v = b.cached_pipeline(include_str!("../../spektrafilm-shaders/wgsl/gaussian_blur_v.wgsl"), &[uni, ro, ro, rw]);
+        let job = GaussianSum::new(&b.device, b, (&pipe_h, &pipe_v), size, parts, (&src, &mid, &tmp, &sum), ["test h", "test v"]);
+        let read = b.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: src.size(), usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
+        let mut enc = b.device.create_command_encoder(&Default::default());
+        job.encode(&mut enc, (&pipe_h, &pipe_v), (size[0].div_ceil(16), size[1].div_ceil(16)), &mut |_, _| {});
+        enc.copy_buffer_to_buffer(&sum, 0, &read, 0, src.size());
+        b.queue.submit(Some(enc.finish()));
+        read.slice(..).map_async(wgpu::MapMode::Read, |r| r.unwrap());
+        b.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let data = read.slice(..).get_mapped_range().unwrap();
+        bytemuck::cast_slice(&data).to_vec()
+    }
+
+    fn plain(picture: &[f32], w: usize, h: usize, parts: &[([f32; 3], [f32; 3])]) -> Vec<f64> {
+        let reflect = |i: i64, n: usize| {
+            let (n, j) = (n as i64, i.rem_euclid(2 * n as i64));
+            (if j >= n { 2 * n - 1 - j } else { j }) as usize
+        };
+        let mut out = vec![0.0; picture.len()];
+        for (sigma, weight) in parts {
+            for c in (0..3).filter(|&c| weight[c] != 0.0) {
+                let r = fir_blur_radius(sigma[c]) as i64;
+                let k: Vec<f64> = (-r..=r).map(|x| (-((x * x) as f64) / (2.0 * (sigma[c] as f64).powi(2))).exp()).collect();
+                let total: f64 = k.iter().sum();
+                let mut mid = vec![0.0; w * h];
+                for y in 0..h {
+                    for x in 0..w {
+                        mid[y * w + x] = k.iter().enumerate().map(|(i, v)| v * picture[(y * w + reflect(x as i64 + i as i64 - r, w)) * 3 + c] as f64).sum::<f64>() / total;
+                    }
+                }
+                for y in 0..h {
+                    for x in 0..w {
+                        out[(y * w + x) * 3 + c] += weight[c] as f64 * k.iter().enumerate().map(|(i, v)| v * mid[reflect(y as i64 + i as i64 - r, h) * w + x]).sum::<f64>() / total;
+                    }
+                }
+            }
+        }
+        out
+    }
 }
 
 #[cfg(test)]
