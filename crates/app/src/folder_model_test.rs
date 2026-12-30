@@ -395,3 +395,38 @@ fn every_way_into_the_folder_model() {
     }
     let _ = sysdirs::vfs::remove_dir_all(&base);
 }
+
+/// A job that ended between `check_work` and the start of the next one (an automatic sync in the same frame): its result
+/// is still reported. Before, the new job overwrote it: no window after "+" and no reload of the grid.
+#[test]
+fn the_next_job_keeps_an_unread_result() {
+    assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some());
+    let _app_lock = crate::ui_test::app_lock();
+    let ctx = egui::Context::default();
+    let mut a = App::new(&eframe::CreationContext::_new_kittest(ctx.clone()));
+    let deadline = sysdirs::clock::Instant::now() + crate::ui_test::WAIT;
+    let wait = |a: &App| {
+        while a.lib.work.lock().unwrap().running {
+            assert!(sysdirs::clock::Instant::now() < deadline, "job still running");
+            sysdirs::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    wait(&a);
+    while a.lib.check_work().is_some() {}
+    a.lib.dialog = None;
+    let dir = sysdirs::temp_dir().join("graineo-unread-result");
+    *a.lib.work.lock().unwrap() = super::Work { kind: "folder", outcome: Some(Err("test reason".into())), ..Default::default() };
+    a.lib.start_job(&ctx, "sync", Some(dir.clone()));
+    wait(&a);
+    // a second start before anything was read
+    a.lib.start_job(&ctx, "sync", Some(dir));
+    a.lib.check_work();
+    assert!(outcome(&a.lib).is_some_and(|(_, text, _)| text.contains("test reason")), "the result of \"+\" is shown");
+    wait(&a);
+    a.lib.dialog = None;
+    for _ in 0..3 {
+        a.lib.check_work();
+    }
+    assert!(outcome(&a.lib).is_none(), "each result once");
+    assert!(a.lib.work.lock().unwrap().unread.is_empty());
+}

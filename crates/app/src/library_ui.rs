@@ -606,6 +606,8 @@ struct Work {
     /// the handover of the edits has started in this job (the Lightroom dialog shows the progress there)
     handover_seen: bool,
     outcome: Option<Result<serde_json::Value, String>>,
+    /// results of earlier jobs (kind, outcome) not reported yet when this one started (`check_work` takes them first)
+    unread: Vec<(&'static str, Result<serde_json::Value, String>)>,
     /// the run has committed new capture dates (columns and filters should already show them)
     interim: bool,
     /// start of the running job (for "running for …" in dialogs that wait for it)
@@ -3655,7 +3657,11 @@ impl LibraryView {
             }
             let now = Some(sysdirs::clock::Instant::now());
             let folder = if kind == "folder" { arg.clone() } else { None };
-            *a = Work { running: true, kind, started: now, phase_started: now, cancel: cancel.clone(), folder, ..Work::default() };
+            // the job before may have ended after this frame's `check_work`: its result is reported all the same
+            let mut unread = std::mem::take(&mut a.unread);
+            let ended = a.kind;
+            unread.extend(a.outcome.take().map(|o| (ended, o)));
+            *a = Work { running: true, kind, started: now, phase_started: now, cancel: cancel.clone(), folder, unread, ..Work::default() };
         }
         let work = self.work.clone();
         let stop = cancel;
@@ -3857,7 +3863,15 @@ impl LibraryView {
         }
         let (finished, interim, kind) = {
             let mut a = self.work.lock().unwrap_or_else(|e| e.into_inner());
-            (a.outcome.take(), std::mem::take(&mut a.interim) | crate::upkeep::take_interim(), a.kind)
+            let interim = std::mem::take(&mut a.interim) | crate::upkeep::take_interim();
+            // one result per call, the oldest first
+            let (kind, finished) = if a.unread.is_empty() {
+                (a.kind, a.outcome.take())
+            } else {
+                let (kind, outcome) = a.unread.remove(0);
+                (kind, Some(outcome))
+            };
+            (finished, interim, kind)
         };
         // the upkeep thread finished a post-processing that committed capture dates: load once more
         if crate::upkeep::take_done_with_changes() && finished.is_none() {

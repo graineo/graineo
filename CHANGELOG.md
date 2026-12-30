@@ -1156,7 +1156,7 @@ A small update: it corrects wrong colors on a few cameras and improves shadows a
 - Sigma photos you have already edited stay as they are. Where Shadows or Highlights are set, graineo offers to switch to the new processing.
 - Stored previews of the corrected cameras are renewed once in the background.
 
-## 1.12.3 · Unreleased
+## 1.12.3 · Recover Highlights in Sigma Photos, the Right Picture Right Away
 
 Blown highlights in Sigma photos keep their color and can be brought back with a new slider, the grid and the single photo always show the right picture, and metadata is handled more carefully.
 
@@ -1183,6 +1183,7 @@ Blown highlights in Sigma photos keep their color and can be brought back with a
 - **Sky selection follows branches and twigs,** without a wide unselected border around trees.
 - **AI Denoise no longer starts over** when you switch photos, and its result is kept for the view, export, print and copy.
 - **Smart collection counts stay current** after every change.
+- **Adding a folder** now always reports the result and shows the new photos right away.
 - **HDR:** viewing a single frame of a series always shows that frame, as bright as the photo on its own, and ⌘Z no longer crashes there. “Show sources” selects the right photos.
 - **Solo mode:** the window comes to rest after a section was opened, instead of keeping the graphics card busy.
 
