@@ -40,6 +40,7 @@ pub use white::{known_white_level, white_level};
 mod scan;
 mod lut;
 mod color_tune;
+pub mod on_card;
 pub use lut::cube_lut;
 pub use scan::scan_bounds;
 pub use tonal::{color_response, tone_curves};
@@ -652,9 +653,13 @@ pub fn backend_name() -> &'static str {
 /// Does the film simulation compute in f64 (feature `film-f64`)?
 pub const F64: bool = cfg!(feature = "film-f64");
 
-fn gpu() -> Option<&'static dyn ComputeBackend> {
-    static GPU: pools::GpuPath<Box<dyn ComputeBackend>> = pools::GpuPath::new("film");
-    GPU.get(|_| spektrafilm_gpu::wgpu_backend::WgpuBackend::new().map(|b| Box::new(b) as Box<dyn ComputeBackend>).ok_or(pools::NoDevice::NoCard)).map(|b| &**b)
+/// The film's kernels on the shared compute device, so that images can stay on the card between the output stage, the
+/// film and the look chain ([`on_card`]); built again when a lost device was replaced.
+fn gpu() -> Option<&'static spektrafilm_gpu::wgpu_backend::WgpuBackend> {
+    static GPU: pools::GpuPath<spektrafilm_gpu::wgpu_backend::WgpuBackend> = pools::GpuPath::new("film");
+    GPU.get(|dev| {
+        spektrafilm_gpu::wgpu_backend::WgpuBackend::on_device(dev.device.clone(), dev.queue.clone()).ok_or_else(|| pools::NoDevice::Failed("film shaders".into()))
+    })
 }
 
 /// The film computation on the GPU failed once (see [`develop_with`]): the CPU computes from then on.
@@ -668,6 +673,12 @@ fn use_gpu() -> bool {
         && pools::gpu_allowed()
         && gpu().is_some()
 }
+
+/// The film's shaders for `graineo-dev gpu-warm`. Not in the app's own list: the app builds them with the first film.
+pub static WARM: [&pools::Warm; 2] = [
+    &pools::Warm { label: "film", formats: &[pools::WarmFormat::Any], run: || { let _ = gpu(); } },
+    &pools::Warm { label: "film on the card", formats: &[pools::WarmFormat::Any], run: || { let _ = on_card::pipes(); } },
+];
 
 /// Film, paper and whether it is scanned directly.
 fn resolve(fs: &FilmSettings) -> Result<(String, String, bool), String> {
@@ -1356,30 +1367,71 @@ fn timing() -> bool {
 
 /// The card for one film computation on the GPU: the card's turn ([`pools::card`], taken on the film worker inside
 /// the film gate: gates before the turn) and the job's estimated need ([`pools::GPU_BYTES_PER_PIXEL`]) in the shared
-/// device's memory book. spektrafilm computes on a device of its own, so the book only counts the job next to the
-/// other paths (and makes room among their resting buffers first); the turn keeps it from competing with them. `None`:
-/// no turn within its patience or no room – the processor computes. The job is not cut into slices (it runs inside
-/// spektrafilm), so a higher job waits for the whole film computation.
-fn film_card(purpose: pools::card::Purpose, pixels: usize) -> Option<(pools::card::Turn, Option<pools::gpu_ledger::Booking>)> {
+/// device's memory book, which makes room among the resting buffers of the other paths first; the turn keeps it from
+/// competing with them. `None`: no turn within its patience or no room – the processor computes. The job is not cut into
+/// slices (it runs inside spektrafilm), so a higher job waits for the whole film computation.
+fn film_card(purpose: pools::card::Purpose, pixels: usize) -> Option<(pools::card::Turn, pools::gpu_ledger::Booking)> {
     let turn = pools::card::turn_as(purpose, "film")?;
-    // only a device that is open already (a film-only session opens none for this)
-    let booking = match pools::gpu_device::opened() {
-        Some(dev) => Some(dev.ledger.book(pools::gpu_ledger::Class::Work, (pixels as u64).saturating_mul(pools::GPU_BYTES_PER_PIXEL))?),
-        None => None,
-    };
+    let dev = pools::shared_gpu().ok()?;
+    let booking = dev.ledger.book(pools::gpu_ledger::Class::Work, (pixels as u64).saturating_mul(pools::GPU_BYTES_PER_PIXEL))?;
     Some((turn, booking))
 }
 
 /// Images up to this many pixels compute the film on the CPU (see [`develop_with`]).
 const TINY_ON_CPU: usize = 32 * 32;
 
-fn develop_with(scene: &Linear, fs: &FilmSettings, geo: Geo, corr: Correction) -> Result<Rgb16, String> {
+/// The film chain for an image `w` × `h` at `geo`; the flag: direct scan (no paper).
+fn prepared(fs: &FilmSettings, geo: Geo, w: usize, h: usize, corr: Correction) -> Result<(Pipeline, bool), String> {
     let (film, paper, scan) = resolve(fs)?;
-    let (w, h) = (scene.width, scene.height);
     let params = runtime_params(fs, geo, w, h, scan, corr);
     let (filter, strength) = effective_filter(fs);
     let pipe = pipeline(&film, &paper, if scan { 0.0 } else { fs.paper_tone }, &filter, strength, &params)?;
-    let pipe = (*pipe).clone().with_params(params);
+    Ok(((*pipe).clone().with_params(params), scan))
+}
+
+/// Device losses while a film chain ran. After [`MOST_LOSSES`] the film stays on the processor: another loss or two would
+/// make the session give up the card for every other path as well (`pools::gpu_health::POLICY`).
+static LOSSES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+const MOST_LOSSES: u32 = 2;
+const _: () = assert!(MOST_LOSSES as usize <= pools::gpu_health::POLICY.reopen);
+
+/// Counts a loss since `before` ([`pools::gpu_health::losses`]) against the film.
+fn note_losses(before: u64) {
+    use std::sync::atomic::Ordering;
+    if pools::gpu_health::losses() != before && LOSSES.fetch_add(1, Ordering::Relaxed) + 1 >= MOST_LOSSES {
+        eprintln!("film: the card was lost {MOST_LOSSES} times during a film computation, computing on the CPU from now on");
+        GPU_FAILED.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Runs `f` (a film chain on the card) on this film worker when the card takes an image of `pixels`: `None` when it does
+/// not, or when the computation failed. A GPU failure (out of memory, driver error) costs this one computation on the CPU
+/// instead of the export, and the film stays on the CPU from then on; work lost with the device or discarded by the
+/// driver (no panic of its own, see `pools::gpu_errors`) only costs this one image.
+fn run_on_gpu<R>(purpose: pools::card::Purpose, pixels: usize, f: impl FnOnce(&'static spektrafilm_gpu::wgpu_backend::WgpuBackend) -> R) -> Option<R> {
+    let g = use_gpu().then(gpu)??;
+    if pixels <= TINY_ON_CPU || pixels > g.max_pixels() || !pools::gpu_fits_memory(pixels) {
+        return None;
+    }
+    let _card = film_card(purpose, pixels)?;
+    let (errors, losses) = (pools::gpu_errors(), pools::gpu_health::losses());
+    let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(g)));
+    note_losses(losses);
+    match done {
+        Ok(out) if pools::gpu_errors() == errors => return Some(out),
+        Ok(_) => eprintln!("film: GPU work discarded ({pixels} pixels), computing this image on the CPU"),
+        Err(_) if pools::gpu_device::opened().is_none() => eprintln!("film: device lost ({pixels} pixels), computing this image on the CPU"),
+        Err(_) => {
+            eprintln!("film: GPU computation failed ({pixels} pixels), computing on the CPU from now on");
+            GPU_FAILED.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    None
+}
+
+fn develop_with(scene: &Linear, fs: &FilmSettings, geo: Geo, corr: Correction) -> Result<Rgb16, String> {
+    let (w, h) = (scene.width, scene.height);
+    let (pipe, scan) = prepared(fs, geo, w, h, corr)?;
     let image = || ImageBuf::from_data(w as u32, h as u32, scene.data.iter().map(|&v| from_f32(v)).collect::<Vec<Scalar>>());
     // One film computation at a time, the visible one first (see `with_film_gate`)
     let t_img = sysdirs::clock::Instant::now();
@@ -1387,22 +1439,11 @@ fn develop_with(scene: &Linear, fs: &FilmSettings, geo: Geo, corr: Correction) -
     let purpose = pools::card::purpose();
     let out = with_film_gate(|| {
         // The GPU computes images up to its size limit in one piece (≈ 67 MP) and while the job fits a quarter
-        // of the memory (`pools::gpu_fits_memory`); larger ones (e.g. 100-MP exports) on the CPU. A GPU failure (device lost, out of memory, driver error) costs this one
-        // computation on the CPU instead of the export, and the film stays on the CPU from then on.
+        // of the memory (`pools::gpu_fits_memory`); larger ones (e.g. 100-MP exports) on the CPU.
         // Tiny images (the 16×16 probes of the neutral balance) on the CPU: the GPU chain has a fixed latency of
         // ≈ 7–10 ms (some sixty passes), the CPU computes 16×16 in ≈ 3 ms (measured on an M1 Pro).
-        if let Some(_card) = (use_gpu() && w * h > TINY_ON_CPU && w * h <= gpu().map_or(0, |g| g.max_pixels()) && pools::gpu_fits_memory(w * h)).then(|| film_card(purpose, w * h)).flatten() {
-            let errors = pools::gpu_errors();
-            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pipe.process(image(), gpu().unwrap()))) {
-                Ok(out) if pools::gpu_errors() == errors => return out,
-                // GPU work discarded by the driver (no wgpu error, see `pools::gpu_errors`): stale buffers, this
-                // image again on the CPU
-                Ok(_) => eprintln!("film: GPU work discarded ({w}×{h}), computing this image on the CPU"),
-                Err(_) => {
-                    eprintln!("film: GPU computation failed ({w}×{h}), computing on the CPU from now on");
-                    GPU_FAILED.store(true, std::sync::atomic::Ordering::Relaxed);
-                }
-            }
+        if let Some(out) = run_on_gpu(purpose, w * h, |g| pipe.process(image(), g)) {
+            return out;
         }
         pipe.process(image(), &spektrafilm_gpu::cpu_backend::CpuBackend)
     });

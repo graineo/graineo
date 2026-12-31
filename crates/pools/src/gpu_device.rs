@@ -115,6 +115,9 @@ impl GpuDevice {
         // group memory as the card offers it (32 KB on Apple and most desktop cards, 16 KB guaranteed): the network
         // kernels (nn_gpu) stage larger tiles where there is room
         limits.max_compute_workgroup_storage_size = offered.max_compute_workgroup_storage_size.max(limits.max_compute_workgroup_storage_size);
+        // the film simulation (spektrafilm) computes on this device too: its kernels use groups of 1024
+        limits.max_compute_invocations_per_workgroup = offered.max_compute_invocations_per_workgroup.max(limits.max_compute_invocations_per_workgroup);
+        limits.max_compute_workgroup_size_x = offered.max_compute_workgroup_size_x.max(limits.max_compute_workgroup_size_x);
         let features = adapter.features();
         let direct = info.device_type == wgpu::DeviceType::IntegratedGpu && features.contains(wgpu::Features::MAPPABLE_PRIMARY_BUFFERS);
         // subgroups where the card has them: the NLM/BM3D noise reduction of the Sigma preparation (x3fuse-core)

@@ -554,11 +554,11 @@ impl Run<'_> {
     }
 
     /// Submit and read back the output: 16-bit encoded, or the scene (f32, three per pixel) for the film; with `keep`
-    /// (and no scene) the encoded output stays on the card.
+    /// it stays on the card.
     fn finish_out(self, out: &wgpu::Buffer, n: usize, kind: OutKind, keep: bool) -> Option<Developed> {
-        if keep && kind != OutKind::Scene {
+        if keep {
             let (w, h) = (self.w, self.h);
-            let format = if kind == OutKind::Wide { pools::GpuFormat::F32 } else { pools::GpuFormat::U16 };
+            let format = if kind == OutKind::Encoded { pools::GpuFormat::U16 } else { pools::GpuFormat::F32 };
             return self.finish_card(out, w, h, format).map(Developed::Card);
         }
         let floats = |v: Vec<u32>| v.into_iter().map(f32::from_bits).collect();
@@ -861,10 +861,11 @@ pub struct OutputData {
     /// What the stage delivers: 16-bit sRGB, the scene for the film, or extended sRGB for the wide-gamut display
     pub kind: OutKind,
     /// Leave the result on the card ([`Developed::Card`]) for the look chain (`develop::look::apply_on_card`, or
-    /// `develop::look::wide::apply_on_card` for [`OutKind::Wide`]) instead of reading it back; ignored for the scene
+    /// `develop::look::wide::apply_on_card` for [`OutKind::Wide`]) or the film (`develop::film::on_card`, for [`OutKind::Scene`]) instead of reading it
+    /// back
     pub keep: bool,
     /// X-Trans false colour suppression with this strength (`crate::false_color`) on the finished output, in the same
-    /// job (16-bit and wide output; ignored for the scene, whose film runs on the processor). Only for output pixels
+    /// job (16-bit and wide output; ignored for the scene: they follow the film, on the processor). Only for output pixels
     /// that are image pixels (full resolution or a crop of it), see [`crate::RawDoc::false_color_strength`].
     pub false_color: Option<f32>,
     /// A finished image (JPEG, HEIC, TIFF, PNG) or the linear rendering of a RAW: instead of the tone curve only the
@@ -892,7 +893,7 @@ pub enum Developed {
     /// extended sRGB-encoded floats (3·w·h, [`OutKind::Wide`])
     Wide(Vec<f32>),
     /// the result still on the card ([`OutputData::keep`]): 16-bit sRGB packed two per word (`GpuFormat::U16`) or
-    /// extended floats (`GpuFormat::F32`, [`OutKind::Wide`]); computed and checked, not read back
+    /// floats (`GpuFormat::F32`, [`OutKind::Wide`] and [`OutKind::Scene`]); computed and checked, not read back
     Card(pools::GpuImage),
 }
 

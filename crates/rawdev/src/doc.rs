@@ -361,6 +361,16 @@ const BAND_PIXELS: usize = 16_000_000;
 /// images) with room for its interpolation: a part of the detail stage holds this much around the crop's margin.
 const BRAKE_REACH: usize = 32;
 
+/// The settings of the output without film, against which a film below full intensity is blended.
+fn without_film(se: &Settings) -> Settings {
+    let mut n = se.clone();
+    n.film.active = false;
+    n.profile_amount = 1.0;
+    // the false colours follow once on the blend (as render.rs)
+    n.raw.false_color = 0.0;
+    n
+}
+
 /// Key of the detail stage (noise reduction, lens correction).
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct DetailKey {
@@ -2564,12 +2574,42 @@ impl RawDoc {
     fn render_region_gpu(&self, s: &Settings, region: [usize; 4], st: Option<&Stage>) -> Option<Rgb16> {
         let eff = self.effective_settings(s);
         let se = &*eff;
+        if se.film.is_active() {
+            return self.film_region_gpu(s, se, region, st);
+        }
         let (kind, keep) = (crate::gpu::OutKind::Encoded, self.look_on_card(se));
         let crop = self.region_developed(s, se, region, kind, keep).or_else(|| self.region_developed_window(st?, se, region, kind, keep))?;
         let [ex, ey, ew, eh] = crop.ext;
         let [x, y, w, h] = crop.inner;
         let (img, _) = self.finish_fused(se, crop.developed, ew, eh, crop.geo, None)?;
         Some(if (ex, ey, ew, eh) == (x, y, w, h) { img } else { crop_rgb(&img, x - ex, y - ey, w, h) })
+    }
+
+    /// [`Self::render_region_gpu`] with a film: scene of the crop, film and look on the card.
+    fn film_region_gpu(&self, s: &Settings, se: &Settings, region: [usize; 4], st: Option<&Stage>) -> Option<Rgb16> {
+        if !self.film_on_card(se, true) || std::env::var("GRAINEO_RAW_REGION_CARD").as_deref() == Ok("0") {
+            return None;
+        }
+        let resident = self.full_resident(self.detail_key(s));
+        let full = match (&resident, st) {
+            (Some(r), _) => [r.w, r.h],
+            (None, Some(st)) if [st.w, st.h] == self.full_size => self.full_size,
+            _ => return None,
+        };
+        // the same rectangle for the scene and the output without film (whose own margin would be smaller)
+        let ([x, y, w, h], ext) = Self::region_extent(se, full, region);
+        let output = |s: &Settings, kind| {
+            let od = self.region_out_data(s, full, kind, true)?;
+            match (&resident, st) {
+                (Some(r), _) => crate::gpu::output_resident_region(r, Some(ext), &od),
+                (None, Some(st)) => st.output_on_card(ext, &od, true),
+                _ => None,
+            }
+        };
+        let crate::gpu::Developed::Card(scene) = output(se, crate::gpu::OutKind::Scene)? else { return None };
+        let base = || output(&without_film(se), crate::gpu::OutKind::Encoded);
+        let (img, _) = self.film_and_look_on_card(se, scene, self.region_geo(se, full, ext), None, base)?;
+        Some(if ext == [x, y, w, h] { img } else { crop_rgb(&img, x - ext[0], y - ext[1], w, h) })
     }
 
     /// Margin in pixels [`Self::render_region`] computes around a crop of an image of `full` pixels (`s`: the effective
@@ -2625,7 +2665,18 @@ impl RawDoc {
         let se = &*eff;
         let geo = self.full_geo(se, st.w, st.h);
         let kind = if se.film.is_active() { crate::gpu::OutKind::Scene } else { crate::gpu::OutKind::Encoded };
-        let developed = self.stage_developed(st, se, kind, self.look_on_card(se))?;
+        let film_card = self.film_on_card(se, crate::render::full_resolution(geo));
+        let mut developed = self.stage_developed(st, se, kind, film_card || self.look_on_card(se))?;
+        if film_card {
+            if let crate::gpu::Developed::Card(scene) = developed {
+                let base = || self.stage_developed(st, &without_film(se), crate::gpu::OutKind::Encoded, true);
+                if let Some(done) = self.film_and_look_on_card(se, scene, geo, tail, base) {
+                    return Some(done);
+                }
+                // the film did not run there: the scene once more for the way over the processor
+                developed = self.stage_developed(st, se, kind, false)?;
+            }
+        }
         let mut img = match developed {
             crate::gpu::Developed::Card(image) => {
                 let t = sysdirs::clock::Instant::now();
@@ -2638,14 +2689,7 @@ impl RawDoc {
             // film: scene-linear sRGB from the GPU, then the film simulation (as render.rs `output`, blended against the
             // output without film below full intensity)
             crate::gpu::Developed::Scene(data) => {
-                let base = || {
-                    let mut n = se.clone();
-                    n.film.active = false;
-                    n.profile_amount = 1.0;
-                    // the false colours follow once on the blend (as render.rs)
-                    n.raw.false_color = 0.0;
-                    self.stage_developed(st, &n, crate::gpu::OutKind::Encoded, false)?.encoded()
-                };
+                let base = || self.stage_developed(st, &without_film(se), crate::gpu::OutKind::Encoded, false)?.encoded();
                 let mut img = self.film_from_scene(se, data, st.w, st.h, geo, base)?;
                 self.false_color_after_film(&mut img, se, geo);
                 img
@@ -2688,12 +2732,46 @@ impl RawDoc {
     }
 
     /// Can the output stage leave its 16-bit image on the card for the look chain ([`crate::gpu::OutputData::keep`])?
-    /// Not when a step between output and look needs the processor: the film and the texture of process 1 (the X-Trans
+    /// Not with the film, which has its own way ([`Self::film_on_card`]), nor with the texture of process 1 (the X-Trans
     /// false colours run inside the output job, [`crate::gpu::OutputData::false_color`]). `GRAINEO_RAW_LOOK_CARD=0`:
     /// always read back (comparisons).
     fn look_on_card(&self, se: &Settings) -> bool {
         let texture = se.raw.texture != 0.0 && !develop::process::modern(se);
         !se.film.is_active() && !texture && std::env::var("GRAINEO_RAW_LOOK_CARD").as_deref() != Ok("0")
+    }
+
+    /// Can the film run on the scene on the card, with everything between output and look ([`develop::film::on_card`])?
+    /// Not with the steps only the processor has: the texture of process 1 and the X-Trans false colours after the film.
+    fn film_on_card(&self, se: &Settings, full_resolution: bool) -> bool {
+        let texture = se.raw.texture != 0.0 && !develop::process::modern(se);
+        !texture
+            && self.false_color_strength(se, full_resolution).is_none()
+            && self.gpu_output_possible()
+            && develop::film::on_card::possible(&se.film)
+            && std::env::var("GRAINEO_RAW_LOOK_CARD").as_deref() != Ok("0")
+    }
+
+    /// Film and look of the scene the output stage left on the card, there to the end with one read back; below full film
+    /// intensity blended against `base` (the output without film, asked for only then, also on the card). `None`: a step
+    /// did not run on the card or its work was lost – the caller computes as without it.
+    fn film_and_look_on_card(&self, se: &Settings, scene: pools::GpuImage, geo: Geo, tail: Option<&dyn pools::GpuStage>, base: impl FnOnce() -> Option<crate::gpu::Developed>) -> Option<(Rgb16, bool)> {
+        use develop::film::on_card;
+        let errors = pools::gpu_errors();
+        let t = sysdirs::clock::Instant::now();
+        let film = on_card::develop(scene, &se.film, geo)?;
+        let base = match se.profile_amount < 1.0 {
+            true => match base()? {
+                crate::gpu::Developed::Card(image) => Some(image),
+                _ => return None,
+            },
+            false => None,
+        };
+        let image = on_card::finish(&film, &se.film, base.as_ref().map(|b| (b, se.profile_amount)))?;
+        drop((film, base));
+        let done = develop::look::apply_on_card(&image, se, geo, tail)?;
+        crate::timings::lap("Ausgabe: Film und Look-Kette auf der Karte", t.elapsed());
+        // the film chain is only submitted, its errors show up by the time the picture is read back
+        (pools::gpu_errors() == errors).then_some(done)
     }
 
     /// Strength of the X-Trans false colour suppression ([`crate::false_color`]) for an output whose pixels are image
@@ -2715,6 +2793,8 @@ impl RawDoc {
     /// processor (flag `false`: `tail` not applied).
     fn finish_fused(&self, se: &Settings, developed: crate::gpu::Developed, w: usize, h: usize, geo: Geo, tail: Option<&dyn pools::GpuStage>) -> Option<(Rgb16, bool)> {
         let mut img = match developed {
+            // only at full film intensity ([`Self::render_full_gpu`])
+            crate::gpu::Developed::Card(scene) if se.film.is_active() => return self.film_and_look_on_card(se, scene, geo, tail, || None),
             crate::gpu::Developed::Card(image) => return develop::look::apply_on_card(&image, se, geo, tail),
             crate::gpu::Developed::Encoded(data) => Rgb16 { width: w, height: h, data },
             crate::gpu::Developed::Scene(data) => {
@@ -2756,7 +2836,7 @@ impl RawDoc {
             return Ok(None);
         }
         let kind = if se.film.is_active() { crate::gpu::OutKind::Scene } else { crate::gpu::OutKind::Encoded };
-        let Some((developed, w, h)) = self.full_developed(s, se, kind, self.look_on_card(se))? else { return Ok(None) };
+        let Some((developed, w, h)) = self.full_developed(s, se, kind, self.look_on_card(se) || self.film_on_card(se, true))? else { return Ok(None) };
         let geo = self.full_geo(se, w, h);
         Ok(self.finish_fused(se, developed, w, h, geo, tail))
     }
@@ -2880,7 +2960,8 @@ impl RawDoc {
         Some(RegionOutput { developed, inner, ext, geo: self.region_geo(se, full, ext) })
     }
 
-    /// May a crop's output stage run on the card for these effective settings (not with film, not with
+    /// May a crop's output stage run on the card for these effective settings (not with film, which has its own way
+    /// ([`Self::film_region_gpu`]), not with
     /// `GRAINEO_RAW_REGION_CARD=0`)?
     fn region_on_card(&self, se: &Settings) -> bool {
         self.gpu_output_possible() && !se.film.is_active() && std::env::var("GRAINEO_RAW_REGION_CARD").as_deref() != Ok("0")

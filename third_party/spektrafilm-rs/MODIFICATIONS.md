@@ -164,6 +164,10 @@ graineo (GPL-3.0-only) on 2026-10-27; used by `crates/develop/src/film.rs`.
     its own sigma per channel, in one pair of passes, instead of one pair plus an addition per distinct sigma. Same
     kernels and weights, no additional buffers; sigmas on a reduced grid are added while enlarging. Bounces of a channel
     without halation are left out (they were multiplied by 0). The processor path is unchanged. Test `gaussian_sum_tests`.
+20. **Film on the host's device** (2026-12-30): `spektrafilm-gpu/src/wgpu_backend.rs`. `WgpuBackend::on_device` builds the
+    backend on a device of the host program (`new` opens its own as before and calls it), and `on_card` runs a film chain
+    on an image that is on that device already and leaves the result there: no upload, no read back. Shaders and the chain
+    itself unchanged. The wait for the read back goes in short steps, so that it does not hold the shared device.
 
 Not changed: spectral computation, curves and measurement data of the profiles, calibration, parameter defaults.
 
