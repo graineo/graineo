@@ -6,6 +6,7 @@
 //! pattern, the mode by the kind of source); it cannot be changed or deleted.
 
 use super::*;
+use crate::name_pattern_ui::Names;
 use library::import_template::{self as it, NameError, Templates, Values, STANDARD};
 
 /// Naming in the menu: a new template or the chosen one renamed.
@@ -42,6 +43,8 @@ pub(super) fn values_of(imp: &Import) -> Values {
         target: imp.target.clone(),
         by_date: imp.by_date,
         pattern: imp.folder_pattern.trim().to_string(),
+        name_pattern: imp.names.stored(),
+        name_start: imp.names.start,
         backup: imp.backup.clone(),
         collection: match imp.collection {
             Choice::Nothing => CollectionTarget::Nothing,
@@ -57,6 +60,7 @@ pub(super) fn values_of(imp: &Import) -> Values {
         label: imp.label,
         creator: imp.creator.trim().to_string(),
         copyright: imp.copyright.trim().to_string(),
+        metadata: imp.metadata.clone(),
         notify: Some(imp.notify),
         meta_source: imp.meta_source,
     }
@@ -82,6 +86,7 @@ fn apply(imp: &mut Import, v: &Values) {
     }
     imp.by_date = v.by_date;
     imp.folder_pattern = v.pattern.clone();
+    imp.names = Names::new(&v.name_pattern, v.name_start);
     imp.backup = v.backup.clone();
     match &v.collection {
         CollectionTarget::Nothing => imp.collection = Choice::Nothing,
@@ -101,6 +106,7 @@ fn apply(imp: &mut Import, v: &Values) {
     imp.label = v.label;
     imp.creator = v.creator.clone();
     imp.copyright = v.copyright.clone();
+    imp.metadata = v.metadata.clone();
     imp.meta_source = v.meta_source;
     if let Some(notify) = v.notify { imp.notify = notify; }
 }
@@ -176,9 +182,11 @@ fn error_text(e: NameError) -> &'static str {
 pub(super) enum Group {
     /// target, subfolders, second copy
     Where,
+    /// file names
+    Names,
     /// develop preset, rating, label
     Apply,
-    /// creator, copyright
+    /// metadata template, creator, copyright
     Creator,
     Keywords,
     /// collection and the set "Importe"
@@ -199,8 +207,9 @@ pub(super) fn group_changed(imp: &Import, g: Group) -> bool {
     let (cur, base) = (values_of(imp), base_for_compare(imp));
     match g {
         Group::Where => (&cur.target, cur.by_date, &cur.pattern, &cur.backup) != (&base.target, base.by_date, &base.pattern, &base.backup),
+        Group::Names => (&cur.name_pattern, cur.name_start) != (&base.name_pattern, base.name_start),
         Group::Apply => (&cur.preset, cur.preset_jpeg, cur.stars, cur.label) != (&base.preset, base.preset_jpeg, base.stars, base.label),
-        Group::Creator => (&cur.creator, &cur.copyright, cur.meta_source) != (&base.creator, &base.copyright, base.meta_source),
+        Group::Creator => (&cur.metadata, &cur.creator, &cur.copyright, cur.meta_source) != (&base.metadata, &base.creator, &base.copyright, base.meta_source),
         Group::Keywords => cur.keywords != base.keywords,
         Group::Collection => (&cur.collection, cur.under_imports) != (&base.collection, base.under_imports),
     }
@@ -219,6 +228,7 @@ pub(super) fn group_reset(imp: &mut Import, g: Group) {
             imp.folder_pattern = base.pattern.clone();
             imp.backup = base.backup.clone();
         }
+        Group::Names => imp.names = Names::new(&base.name_pattern, base.name_start),
         Group::Apply => {
             imp.preset = base.preset.clone();
             imp.preset_jpeg = base.preset_jpeg;
@@ -228,6 +238,7 @@ pub(super) fn group_reset(imp: &mut Import, g: Group) {
         Group::Creator => {
             imp.creator = base.creator.clone();
             imp.copyright = base.copyright.clone();
+            imp.metadata = base.metadata.clone();
             imp.meta_source = base.meta_source;
         }
         Group::Keywords => imp.keywords = base.keywords.clone(),

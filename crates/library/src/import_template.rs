@@ -26,6 +26,10 @@ pub struct Values {
     pub by_date: bool,
     /// folder pattern ([`crate::folder_pattern`]; empty = default)
     pub pattern: String,
+    /// new file names ([`crate::name_pattern`]; empty = the photos keep theirs, also in templates saved without it)
+    pub name_pattern: String,
+    /// running number of the first photo
+    pub name_start: u32,
     pub backup: Option<PathBuf>,
     /// `New("")`: a new collection named after the day of the import
     pub collection: CollectionTarget,
@@ -39,6 +43,8 @@ pub struct Values {
     pub label: u8,
     pub creator: String,
     pub copyright: String,
+    /// id of the metadata template ([`crate::metadata_template`]; "" = none, also in templates saved without it)
+    pub metadata: String,
     /// Per-import notification; absent in templates saved before this field existed.
     pub notify: Option<bool>,
     /// which source wins where a photo has metadata in its file and in an XMP file ([`crate::meta_source`]); a template
@@ -55,9 +61,10 @@ impl Values {
         };
         json!({
             "mode": self.mode.map(Mode::key), "target": self.target, "byDate": self.by_date, "pattern": self.pattern,
+            "namePattern": self.name_pattern, "nameStart": self.name_start,
             "backup": self.backup, "collection": collection, "underImports": self.under_imports, "keywords": self.keywords,
             "preset": self.preset, "presetJpeg": self.preset_jpeg, "stars": self.stars, "label": self.label,
-            "creator": self.creator, "copyright": self.copyright, "notify": self.notify, "metaSource": self.meta_source.key(),
+            "creator": self.creator, "copyright": self.copyright, "metadataTemplate": self.metadata, "notify": self.notify, "metaSource": self.meta_source.key(),
         })
     }
 
@@ -77,6 +84,8 @@ impl Values {
             target: path("target"),
             by_date: v["byDate"].as_bool().unwrap_or(true),
             pattern: s("pattern"),
+            name_pattern: s("namePattern"),
+            name_start: v["nameStart"].as_u64().map_or(1, |n| n.min(u64::from(u32::MAX)) as u32),
             backup: path("backup"),
             collection,
             under_imports: v["underImports"].as_bool().unwrap_or(true),
@@ -87,6 +96,7 @@ impl Values {
             label: v["label"].as_u64().unwrap_or(0).min(9) as u8,
             creator: s("creator"),
             copyright: s("copyright"),
+            metadata: s("metadataTemplate"),
             notify: v["notify"].as_bool(),
             meta_source: v["metaSource"].as_str().and_then(crate::meta_source::MetaSource::from_key).unwrap_or_default(),
         }
@@ -304,6 +314,8 @@ mod tests {
             target: Some("/a".into()),
             by_date: false,
             pattern: "{Sensor}/{Camera}".into(),
+            name_pattern: "{YYYY}_{n:4}".into(),
+            name_start: 12,
             backup: Some("/b".into()),
             collection: CollectionTarget::New(String::new()),
             under_imports: false,
@@ -314,6 +326,7 @@ mod tests {
             label: 2,
             creator: "C".into(),
             copyright: "© C".into(),
+            metadata: "agency".into(),
             notify: Some(true),
             meta_source: crate::meta_source::MetaSource::SidecarFile,
         };
@@ -328,6 +341,7 @@ mod tests {
         assert_eq!(old.list.len(), 1);
         let v = old.get("Alt").unwrap();
         assert_eq!((v.mode, v.by_date, v.under_imports, v.pattern.as_str()), (None, true, true, "{YYYY}"));
+        assert_eq!((v.name_pattern.as_str(), v.name_start), ("", 1), "a template without the keys keeps the names");
         assert_eq!(v.meta_source, crate::meta_source::MetaSource::Newer, "a template without the key: the newer one");
         assert!(old.by_source.is_empty());
     }

@@ -205,7 +205,7 @@ impl RawFacts {
 
     /// See [`crate::export::hdr_auto`].
     pub fn hdr_auto(&self) -> bool {
-        hdr_auto(self.merged.is_some(), self.hdr_headroom.is_some(), self.hdr_source())
+        hdr_auto(self.merged.as_ref().is_some_and(|m| m.source.focus.is_none()), self.hdr_headroom.is_some(), self.hdr_source())
     }
 
     /// See [`crate::export::hdr_source`].
@@ -342,7 +342,7 @@ mod tests {
             learn_key: Some("x100f/provia".into()),
             picture_style: Some(Style { model: "X100F".into(), style: "provia".into() }),
             apple: Some(Apple { used: "8".into(), fallback: true, pin_value: "apple:8".into(), pinned_missing: None, probe: raw::apple::Probe { versions: vec!["8".into()], engine_default: "8".into(), native: [6000, 4000], baseline_exposure: 0.0, as_shot: (5200.0, 3.0) }, graineo_blocked: None }),
-            merged: Some(Merged { pending: true, source: crate::merged::MergedSource::new(5, vec!["a.dng".into(), "b.dng".into()], hdr::Settings::default(), "k".into(), "b".into()), meta: crate::merged::Meta { summary: hdr::Summary { reference: 0, ev: vec![0.0, 2.0], shift: vec![0.0; 2], warnings: Vec::new() }, headroom: 4.0, algo: 1, pattern: [[0; 6]; 6], base: None }, offline: false }),
+            merged: Some(Merged { pending: true, source: crate::merged::MergedSource::new(5, vec!["a.dng".into(), "b.dng".into()], hdr::Settings::default(), "k".into(), "b".into()), meta: crate::merged::Meta { summary: hdr::Summary { reference: 0, ev: vec![0.0, 2.0], shift: vec![0.0; 2], warnings: Vec::new() }, headroom: 4.0, algo: 1, pattern: [[0; 6]; 6], base: None, focus: None }, offline: false }),
             hdr_headroom: Some(3.8),
             noise_layers: Some([1.0; 6]),
             noise_possible: true,

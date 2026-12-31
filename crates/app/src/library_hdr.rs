@@ -3,6 +3,8 @@
 
 use super::*;
 use crate::hdr_ui::{Request, SourceRow};
+use crate::merge_kind::{Kind, Recipe};
+use crate::merge_series::Series;
 
 /// Longest pause between two frames that still counts as one exposure bracket (a slow bracket on a tripod).
 const BRACKET_MAX_GAP_S: i64 = 120;
@@ -41,7 +43,7 @@ pub(crate) fn bracket_doubt(rows: &[SourceRow], grouped: bool, alike: Option<boo
     (alike == Some(false)).then_some(Doubt::Unlike)
 }
 
-/// What "HDR zusammenfügen …" (menu, ⇧⌘H) does with the photos at hand (see [`LibraryView::hdr_pick`]).
+/// What "HDR zusammenfügen …" (menu, ⇧⌘H) does with the photos at hand (see [`LibraryView::merge_pick`]).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Pick {
     /// merge these photos
@@ -60,12 +62,23 @@ pub enum Pick {
     LeavesOut { rows: Vec<SourceRow>, left: Vec<(i64, String)>, own: Option<i64>, outside: Option<String> },
 }
 
+/// What the app shows once a merged photo is created.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum After {
+    /// the photo in Develop (several: the first of them in the grid)
+    Show,
+    /// the grid as it is, with the photo in place of its sources
+    Grid,
+    /// nothing changes: the merge area follows by itself (`merge_series.rs`)
+    Area,
+}
+
 impl LibraryView {
     /// The photos "HDR zusammenfügen …" takes (before: with seven photos of one bracket selected and another
     /// photo active, the bracket of the active photo was merged unasked). A selection of more than one photo always
     /// counts – asked about when the photo at hand (`shown`: the photo of the single view, else the active one) is not
     /// part of it; otherwise that photo: a merged one opens, an ordinary one brings its bracket or stack.
-    pub fn hdr_pick(&self, shown: Option<i64>) -> Pick {
+    pub fn merge_pick(&self, kind: Kind, shown: Option<i64>) -> Pick {
         let at = shown.or(self.active).or_else(|| (self.selection.len() == 1).then(|| self.selection.iter().next().copied()).flatten());
         if self.selection.len() > 1 {
             let mut selected: Vec<i64> = self.selection.iter().copied().collect();
@@ -86,21 +99,25 @@ impl LibraryView {
         match at {
             Some(a) if self.is_merged_image(a) => Pick::Open(a),
             Some(a) if self.index.get(&a).is_some_and(|&i| self.rows[i].format == "X3I") => Pick::Develop(a),
-            Some(a) => Pick::Merge(self.hdr_candidates(Some(a))),
+            Some(a) => Pick::Merge(self.merge_candidates(kind, Some(a))),
             None => Pick::Merge(Vec::new()),
         }
     }
 
     /// The source files of a merged photo (`None`: not a merged photo or no recipe).
     fn merge_sources(&self, image: i64) -> Option<Vec<i64>> {
+        if let Some(m) = self.merges.get(image) {
+            return Some(m.sources.clone());
+        }
+        // (made since the library was read)
         let file = self.index.get(&image).map(|&i| self.rows[i].file)?;
         library::merge::recipe(&self.db.as_ref()?.conn, file).map(|r| r.sources.iter().map(|s| s.file).collect())
     }
 
     /// The merged photo already made of exactly these frames (the newest, when there are several): its image and name.
-    pub fn existing_merge(&self, rows: &[SourceRow]) -> Option<(i64, String)> {
+    pub fn existing_merge(&self, kind: Kind, rows: &[SourceRow]) -> Option<(i64, String)> {
         let files: Vec<i64> = rows.iter().map(|r| r.file).collect();
-        let made = library::merge::made_from(&self.db.as_ref()?.conn, &files);
+        let made = library::merge::made_from(&self.db.as_ref()?.conn, kind.key(), &files);
         made.iter().rev().find_map(|f| self.rows.iter().find(|z| z.file == *f)).map(|z| (z.image, library::merge::shown_name(&z.name, z.status as i64)))
     }
 
@@ -119,6 +136,16 @@ impl LibraryView {
         self.show_new_merge(image, None, true, actions);
     }
 
+    /// [`Self::hdr_doubt`]; the frames of a focus stack may look different (another part is sharp in each), only a long
+    /// pause speaks against them.
+    pub fn merge_doubt(&self, kind: Kind, rows: &[SourceRow]) -> Option<Doubt> {
+        if kind == Kind::Hdr {
+            return self.hdr_doubt(rows);
+        }
+        let stack = self.series.of(rows.first()?.image);
+        bracket_doubt(rows, stack.is_some() && rows.iter().all(|r| self.series.of(r.image) == stack), None)
+    }
+
     /// Do these photos look like one exposure bracket? `None` when they do (all in one series or stack, a detected
     /// bracket, or nothing speaks against it); otherwise why not (the app asks before merging).
     pub fn hdr_doubt(&self, rows: &[SourceRow]) -> Option<Doubt> {
@@ -130,11 +157,44 @@ impl LibraryView {
         }
         // neighbours in shooting order
         let mut by_time: Vec<&SourceRow> = rows.iter().collect();
-        by_time.sort_by_key(|r| r.capture.unwrap_or(i64::MAX));
+        by_time.sort_by_key(|r| r.moment());
         let files: Vec<i64> = by_time.iter().map(|r| r.file).collect();
         let alike = self.db.as_ref().and_then(|d| library::series::bracket_alike(&d.conn, &files).ok().flatten());
         bracket_doubt(rows, false, alike)
     }
+    /// Photos a merge of this kind takes: see [`Self::hdr_candidates`]; a single photo brings the focus series it belongs
+    /// to when it lies in no stack.
+    pub fn merge_candidates(&self, kind: Kind, image: Option<i64>) -> Vec<SourceRow> {
+        if kind == Kind::Hdr {
+            return self.hdr_candidates(image);
+        }
+        let target = match image {
+            Some(b) if !self.selection.contains(&b) || self.selection.len() < 2 => vec![b],
+            _ => self.target(),
+        };
+        let [one] = target[..] else { return self.hdr_candidates_of(&target) };
+        if let Some(k) = self.series.of(one) {
+            return self.hdr_candidates_of(&self.series.stacks[k].images.clone());
+        }
+        self.around(one, 600)
+            .map(|near| crate::focus_panel::series(near).into_iter().find(|g| g.iter().any(|r| r.image == one)).unwrap_or_default())
+            .filter(|g| !g.is_empty())
+            .unwrap_or_else(|| self.hdr_candidates_of(&target))
+    }
+
+    /// The photos of the folder shot at most `seconds` before or after `image`.
+    pub fn around(&self, image: i64, seconds: i64) -> Option<Vec<SourceRow>> {
+        let z = self.index.get(&image).map(|&i| &self.rows[i])?;
+        let at = z.capture.as_deref().and_then(library::pairs::seconds)?;
+        let near: Vec<i64> = self
+            .rows
+            .iter()
+            .filter(|r| r.folder == z.folder && r.capture.as_deref().and_then(library::pairs::seconds).is_some_and(|t| (t - at).abs() <= seconds))
+            .map(|r| r.image)
+            .collect();
+        Some(self.hdr_candidates_of(&near))
+    }
+
     /// Photos offered for "HDR zusammenfügen …": the selection, or for a single photo in a stack the whole stack
     /// (merged photos themselves are never sources). `image`: start from this photo instead of the active one.
     pub fn hdr_candidates(&self, image: Option<i64>) -> Vec<SourceRow> {
@@ -158,15 +218,96 @@ impl LibraryView {
 
     /// The bracket of [`crate::hdr_batch::brackets`] that holds `image`, searched among the photos shot within 30 s of it.
     fn bracket_around(&self, image: i64) -> Option<Vec<SourceRow>> {
-        let z = self.index.get(&image).map(|&i| &self.rows[i])?;
-        let at = z.capture.as_deref().and_then(library::pairs::seconds)?;
-        let near: Vec<i64> = self
-            .rows
-            .iter()
-            .filter(|r| r.folder == z.folder && r.capture.as_deref().and_then(library::pairs::seconds).is_some_and(|t| (t - at).abs() <= 30))
-            .map(|r| r.image)
-            .collect();
-        crate::hdr_batch::brackets(self.hdr_candidates_of(&near)).into_iter().find(|g| g.iter().any(|r| r.image == image))
+        crate::hdr_batch::brackets(self.around(image, 30)?).into_iter().find(|g| g.iter().any(|r| r.image == image))
+    }
+
+    /// The selection in short: number and mix of its photos (asked every frame).
+    pub fn selection_mark(&self) -> (usize, i64) {
+        (self.selection.len(), self.selection.iter().fold(0, |a, b| a ^ b.wrapping_mul(0x9E37_79B9)))
+    }
+
+    pub fn file_of_image(&self, image: i64) -> Option<i64> {
+        self.index.get(&image).map(|&i| self.rows[i].file)
+    }
+
+    /// Was the last step of the library a merge made or taken out?
+    pub fn last_step_is_merge(&self) -> bool {
+        use library_manage::Undo;
+        matches!(self.manage.undo.last(), Some(Undo::Merge { .. } | Undo::MergeBatch { .. } | Undo::MergeRemoved { .. } | Undo::MergeSources { .. }))
+    }
+
+    /// The focus series among the photos `targets` (with everything in their stacks; a single photo brings the series
+    /// around it) and the finished focus stacks of the view, by time. Photos the user put together by hand count as one
+    /// series when nothing is found among them.
+    pub fn focus_series(&self, targets: &[i64]) -> Vec<Series> {
+        self.focus_series_of(targets, targets.len() > 1, crate::focus_panel::series)
+    }
+
+    /// What looks like a focus series by its times and exposures among all photos of the view; the pictures have the
+    /// last word (`merge_find.rs`). First those with pauses in them, then the same photos closer in time. Nothing for more
+    /// than `most` photos: that is no folder but a library.
+    pub fn focus_series_of_view(&self, most: usize) -> [Vec<Series>; 2] {
+        if self.visible.len() > most {
+            return Default::default();
+        }
+        let all: Vec<i64> = self.visible.iter().map(|&i| self.rows[i].image).collect();
+        let open = |of: fn(Vec<SourceRow>) -> Vec<Vec<SourceRow>>| self.focus_series_of(&all, false, of).into_iter().filter(Series::open).collect();
+        [open(|rows| crate::focus_panel::series_within(rows, crate::focus_panel::SERIES_GAP_LOOKED_AT)), open(crate::focus_panel::series)]
+    }
+
+    /// The photos of the view, in short (asked when the selection rests).
+    pub fn view_mark(&self) -> (usize, i64) {
+        (self.visible.len(), self.visible.iter().fold(0, |a, &i| a ^ self.rows[i].image.wrapping_mul(0x9E37_79B9)))
+    }
+
+    /// `chosen`: the user picked the photos out; `of`: how photos are taken apart into series.
+    fn focus_series_of(&self, targets: &[i64], chosen: bool, of: fn(Vec<SourceRow>) -> Vec<Vec<SourceRow>>) -> Vec<Series> {
+        let mut all: Vec<i64> = Vec::new();
+        let mut known = HashSet::new();
+        for &b in targets {
+            let one = [b];
+            for &m in self.series.of(b).map_or(&one[..], |k| &self.series.stacks[k].images) {
+                if known.insert(m) {
+                    all.push(m);
+                }
+            }
+        }
+        let rows = if let [one] = all[..] { self.merge_candidates(Kind::Focus, Some(one)) } else { self.hdr_candidates_of(&all) };
+        // (what lies in different stacks of the library is not one series, however close in time)
+        let mut by_stack: std::collections::BTreeMap<Option<usize>, Vec<SourceRow>> = Default::default();
+        for r in &rows {
+            by_stack.entry(self.series.of(r.image)).or_default().push(r.clone());
+        }
+        let mut groups: Vec<Vec<SourceRow>> = by_stack.into_values().flat_map(of).collect();
+        if groups.is_empty() && chosen && crate::focus_panel::guess(&rows) == Kind::Focus {
+            groups.push(rows);
+        }
+        let shown: HashSet<i64> = self.visible.iter().map(|&i| self.rows[i].image).collect();
+        let stacks: Vec<&Row> = self.visible.iter().map(|&i| &self.rows[i]).chain(all.iter().filter(|i| !shown.contains(i)).filter_map(|i| self.index.get(i)).map(|&i| &self.rows[i])).filter(|z| z.status as i64 == library::merge::STATUS_VIRTUAL && Kind::of_name(&z.name) == Kind::Focus).collect();
+        let mut used: HashSet<i64> = HashSet::new();
+        let mut out: Vec<Series> = Vec::new();
+        for z in stacks {
+            let sources = self.merge_sources(z.image).unwrap_or_default();
+            out.push(Series { merged: Some(z.image), name: library::merge::shown_name(&z.name, z.status as i64), frames: sources.len(), at: z.capture.as_deref().and_then(library::pairs::seconds).unwrap_or(0), ..Default::default() });
+            used.extend(sources);
+        }
+        for mut g in groups {
+            crate::hdr_ui::in_order(&mut g);
+            // (part of it is in a stack already: that one can take the others in; a series chosen by hand is meant so)
+            let by_hand = chosen && g.iter().all(|r| targets.contains(&r.image));
+            if g.iter().all(|r| used.contains(&r.file)) || !by_hand && g.iter().any(|r| used.contains(&r.file)) || crate::hdr_ui::focus_refusal(&g).is_some() {
+                continue;
+            }
+            // (a collapsed stack stands for its photos)
+            let middle = g.len() / 2;
+            let by_middle = (0..g.len()).map(|d| (middle + d) % g.len()).map(|i| g[i].image).find(|i| shown.contains(i));
+            let of_stack = || self.series.of(g[middle].image).and_then(|k| self.series.stacks[k].images.iter().copied().find(|i| shown.contains(i)));
+            if let Some(stand_in) = by_middle.or_else(of_stack) {
+                out.push(crate::merge_series::of_rows(g, stand_in));
+            }
+        }
+        out.sort_by_key(|s| s.at);
+        out
     }
 
     /// Photos of the bracket or stack of a merged photo (`image`) that are not among its frames (`files`): offered
@@ -193,13 +334,29 @@ impl LibraryView {
         out
     }
 
+    /// Identity of the library its ids belong to (`None`: none is open).
+    pub fn library_uid(&self) -> Option<String> {
+        self.db.as_ref().map(library::library_uid)
+    }
+
+    /// Does the view show this photo?
+    pub fn in_view(&self, image: i64) -> bool {
+        self.visible.iter().any(|&i| self.rows[i].image == image)
+    }
+
+    /// One photo of a series as the library holds it now (`None`: it is gone).
+    pub fn merge_row(&self, file: i64, image: i64) -> Option<SourceRow> {
+        let own = self.hdr_candidates_of(&[image]).pop().filter(|r| r.file == file);
+        own.or_else(|| self.hdr_candidates_of(&[self.image_of_file(file)?]).pop())
+    }
+
     /// The photos of these library files as merge sources (in this order; photos not in the view are left out).
     pub fn hdr_rows_of_files(&self, files: &[i64]) -> Vec<SourceRow> {
         let images: Vec<i64> = files.iter().filter_map(|f| self.rows.iter().find(|r| r.file == *f).map(|r| r.image)).collect();
         self.hdr_candidates_of(&images)
     }
 
-    fn hdr_candidates_of(&self, target: &[i64]) -> Vec<SourceRow> {
+    pub(super) fn hdr_candidates_of(&self, target: &[i64]) -> Vec<SourceRow> {
         target
             .iter()
             .filter_map(|b| self.index.get(b).map(|&i| &self.rows[i]))
@@ -216,6 +373,7 @@ impl LibraryView {
                 aperture: z.aperture,
                 focal: z.focal,
                 capture: z.capture.as_deref().and_then(library::pairs::seconds),
+                nanos: z.capture_detail.nanos,
                 width: z.width,
                 height: z.height,
             })
@@ -226,7 +384,9 @@ impl LibraryView {
     fn prepare_merge(&self, req: Request) -> Prepared {
         let files: Vec<i64> = req.rows.iter().map(|r| r.file).collect();
         let images: Vec<i64> = req.rows.iter().map(|r| r.image).collect();
-        let reference = req.settings.reference.unwrap_or(req.rows.len() / 2).min(req.rows.len().saturating_sub(1));
+        // a focus stack always lies on its middle frame (`focus::plan`)
+        let wish = if let Recipe::Hdr(s) = &req.recipe { s.reference } else { None };
+        let reference = wish.unwrap_or(req.rows.len() / 2).min(req.rows.len().saturating_sub(1));
         // the stack of the reference (all its photos stay together), otherwise the sources
         let mut members: Vec<i64> = self.series.of(images[reference]).map(|k| self.series.stacks[k].images.clone()).unwrap_or_default();
         for b in &images {
@@ -234,8 +394,10 @@ impl LibraryView {
                 members.push(*b);
             }
         }
-        let settings = hdr::Settings { reference: Some(reference), ..req.settings };
-        let settings_json = serde_json::to_string(&settings).unwrap_or_default();
+        let recipe = match req.recipe {
+            Recipe::Hdr(s) => Recipe::Hdr(hdr::Settings { reference: Some(reference), ..s }),
+            focus => focus,
+        };
         // the merged photo joins the collection being looked at (it holds the sources), so it shows where it was made
         let collection = match &self.source {
             Source::Collection(id) => Some(*id),
@@ -250,8 +412,7 @@ impl LibraryView {
             reference,
             reference_image: images[reference],
             members,
-            settings,
-            settings_json,
+            recipe,
             stack: req.stack,
             expanded,
             collection,
@@ -262,11 +423,13 @@ impl LibraryView {
 
     /// Create the merged photo of `req` and start computing it: a virtual file next to the reference, on top of a
     /// stack with its sources (the stack of the reference grows, otherwise the sources become one). ⌘Z removes it.
-    pub fn start_merge(&mut self, req: Request) {
+    pub fn start_merge(&mut self, req: Request, after: After) {
         let p = self.prepare_merge(req);
-        let (settings, paths) = (p.settings.clone(), p.paths.clone());
+        let (recipe, paths) = (p.recipe.clone(), p.paths.clone());
+        let kind = recipe.kind();
         let stacked = p.stacked();
         let origin = self.active;
+        let selected = self.selection.clone();
         self.in_background(
             move |db| create_merge(db, &p),
             move |b, actions, r| match r {
@@ -274,10 +437,10 @@ impl LibraryView {
                     if let Some(o) = origin {
                         MERGE_ORIGIN.lock().unwrap_or_else(|e| e.into_inner()).insert(c.file, o);
                     }
-                    b.manage.push(library_manage::Undo::Merge { label: crate::tr("HDR zusammenfügen").to_string(), file: c.file, key: key.clone(), change: change.clone() });
+                    b.manage.push(library_manage::Undo::Merge { label: kind.command().to_string(), file: c.file, key: key.clone(), change: change.clone() });
                     crate::series_job::changed();
-                    let base_key = library::merge::keys_for(c.file, &[&serde_json::to_string(&settings.base()).unwrap_or_default()]).and_then(|mut k| k.pop()).unwrap_or_default();
-                    let src = rawdev::merged::MergedSource::new(c.file, paths, settings, key, base_key);
+                    let base_key = recipe.base_json().and_then(|j| library::merge::keys_for(c.file, &[&j])).and_then(|mut k| k.pop()).unwrap_or_default();
+                    let src = recipe.source(c.file, paths, key, base_key);
                     crate::hdr_ui::forget_session(c.file);
                     crate::hdr_ui::push(crate::hdr_ui::Event::New { file: c.file });
                     crate::hdr_ui::run(src, name, change);
@@ -285,17 +448,22 @@ impl LibraryView {
                     // `hdr_live.rs`) – only once the reloaded rows hold it: before, Develop took a photo of the old
                     // list instead (test 1.5.0-test.4: an X3F of another series opened)
                     let image = c.image;
-                    b.reload_then(move |b, actions| b.show_new_merge(image, stacked, true, actions));
+                    b.reload_then(move |b, actions| match (after, stacked) {
+                        (After::Show, stacked) => b.show_new_merge(image, stacked, true, actions),
+                        (After::Grid, stacked) => b.stay_with_merge(image, stacked, &selected),
+                        (After::Area, Some((members, expanded))) => b.adopt_merge_stack(image, &members, expanded),
+                        (After::Area, None) => {}
+                    });
                     let _ = actions;
                 }
-                Err(e) => actions.push(Action::Status(crate::trf!("HDR nicht angelegt: {e}", e = e))),
+                Err(e) => actions.push(Action::Status(kind.not_created(&e))),
             },
         );
     }
 
     /// Create the merged photos of several brackets (one request each, sorted dark → bright) and compute them one after
     /// the other in one background job (`hdr_batch`); ⌘Z takes the whole batch back.
-    pub fn start_merge_batch(&mut self, reqs: Vec<Request>) {
+    pub fn start_merge_batch(&mut self, reqs: Vec<Request>, after: After) {
         // (counts as running from here on: a second batch confirmed before the library has written this one would
         // share its progress, its cancel flag and its ⌘Z step)
         if !crate::hdr_batch::reserve() {
@@ -319,8 +487,8 @@ impl LibraryView {
                 for p in &prepared {
                     match create_merge(db, p) {
                         Ok((c, change, key, name)) => {
-                            let base_key = library::merge::recipe(&db.conn, c.file).map(|r| library::merge::cache_key_for(&r, &db.conn, &serde_json::to_string(&p.settings.base()).unwrap_or_default())).unwrap_or_default();
-                            made.push((crate::hdr_batch::Item { src: rawdev::merged::MergedSource::new(c.file, p.paths.clone(), p.settings.clone(), key, base_key), name, undo: change }, c.image, p.stacked()))
+                            let base_key = library::merge::recipe(&db.conn, c.file).map(|r| library::merge::cache_key_for(&r, &db.conn, &p.recipe.base_json().unwrap_or_default())).unwrap_or_default();
+                            made.push((crate::hdr_batch::Item { src: p.recipe.source(c.file, p.paths.clone(), key, base_key), name, undo: change }, c.image, p.stacked()))
                         }
                         Err(_) => failed += 1,
                     }
@@ -339,17 +507,20 @@ impl LibraryView {
                     let stacks: Vec<(i64, Option<(Vec<i64>, bool)>)> = made.iter().map(|(_, image, s)| (*image, s.clone())).collect();
                     b.reload_then(move |b, actions| {
                         // every new stack known at once, the first merge shown
-                        for (image, s) in stacks.iter().skip(1) {
+                        for (image, s) in stacks.iter().skip(if after == After::Area { 0 } else { 1 }) {
                             if let Some((members, expanded)) = s {
                                 b.adopt_merge_stack(*image, members, *expanded);
                             }
                         }
-                        let (first, s) = stacks[0].clone();
-                        b.show_new_merge(first, s, false, actions);
+                        if after != After::Area {
+                            let (first, s) = stacks[0].clone();
+                            b.show_new_merge(first, s, false, actions);
+                        }
                     });
                     crate::hdr_batch::run(made.into_iter().map(|(i, _, _)| i).collect());
-                    let text = if failed > 0 { crate::trf!("{n} Reihen werden berechnet, {f} nicht angelegt", n = total - failed, f = failed) } else { crate::trf!("{n} Reihen werden berechnet", n = total) };
-                    actions.push(Action::Status(text));
+                    if failed > 0 {
+                        actions.push(Action::Status(crate::trf!("{n} Reihen werden berechnet, {f} nicht angelegt", n = total - failed, f = failed)));
+                    }
                 }
                 Ok(_) => {
                     crate::hdr_batch::release();
@@ -363,40 +534,67 @@ impl LibraryView {
         );
     }
 
-    /// The exposure brackets of the selection for "Alle Reihen zusammenfügen …": every series or stack that holds a
-    /// selected photo and differs in exposure (detected brackets, other stacks with at least one EV of spread).
-    pub fn hdr_groups(&self) -> Vec<crate::hdr_batch::Group> {
-        self.hdr_groups_of(self.target())
+    /// What can be merged of the photos `targets`, and the merged photos of the view, by time.
+    pub fn merge_series_of(&self, targets: &[i64]) -> Vec<Series> {
+        let mut out = self.bracket_series(targets, targets.len() > 1);
+        out.extend(self.focus_series(targets));
+        out.sort_by_key(|s| s.at);
+        out
     }
 
-    /// Test hook (`GRAINEO_DIALOG=hdr-all`): the brackets of every photo of the library.
-    pub fn hdr_test_groups(&self) -> Vec<crate::hdr_batch::Group> {
-        self.hdr_groups_of(self.rows.iter().map(|z| z.image).collect())
+    /// The exposure brackets among all photos of the view that are not merged yet.
+    pub fn brackets_of_view(&self, most: usize) -> Vec<Series> {
+        if self.visible.len() > most {
+            return Vec::new();
+        }
+        let all: Vec<i64> = self.visible.iter().map(|&i| self.rows[i].image).collect();
+        self.bracket_series(&all, false).into_iter().filter(Series::open).collect()
     }
 
-    fn hdr_groups_of(&self, images: Vec<i64>) -> Vec<crate::hdr_batch::Group> {
-        // the selected photos and everything in their stacks (a collapsed stack stands for all its photos)
+    /// The brackets among `targets` with everything in their stacks (a single photo brings the bracket around it) and
+    /// the finished HDR photos of the view. `chosen`: the user picked the photos out; they count as one bracket when
+    /// none is found among them and their exposures differ.
+    fn bracket_series(&self, targets: &[i64], chosen: bool) -> Vec<Series> {
+        // (a collapsed stack stands for all its photos)
         let mut all: Vec<i64> = Vec::new();
-        for b in images {
-            let members = self.series.of(b).map(|k| self.series.stacks[k].images.clone()).unwrap_or_else(|| vec![b]);
-            for m in members {
-                if !all.contains(&m) {
-                    all.push(m);
-                }
+        let mut known = HashSet::new();
+        for &b in targets {
+            let one = [b];
+            all.extend(self.series.of(b).map_or(&one[..], |k| &self.series.stacks[k].images).iter().filter(|m| known.insert(**m)));
+        }
+        let rows = self.hdr_candidates_of(&all);
+        let mut groups = crate::hdr_batch::brackets(rows.clone());
+        if groups.is_empty() {
+            if let [one] = targets {
+                groups.extend(self.bracket_around(*one));
+            } else if chosen && rows.len() >= hdr::MIN_FRAMES && crate::focus_panel::guess(&rows) == Kind::Hdr {
+                groups.push(rows);
             }
         }
-        let merged_in_stack = |image: i64| {
-            self.series.of(image).is_some_and(|k| self.series.stacks[k].images.iter().any(|b| self.index.get(b).is_some_and(|&i| self.rows[i].status as i64 == library::merge::STATUS_VIRTUAL)))
-        };
-        let mut groups: Vec<crate::hdr_batch::Group> = crate::hdr_batch::brackets(self.hdr_candidates_of(&all))
-            .into_iter()
-            .filter_map(|rows| {
-                let merged = merged_in_stack(rows[rows.len() / 2].image);
-                crate::hdr_batch::Group::new(rows, merged)
-            })
-            .collect();
-        groups.sort_by(|a, b| a.time().total_cmp(&b.time()));
-        groups
+        let shown: HashSet<i64> = self.visible.iter().map(|&i| self.rows[i].image).collect();
+        let hidden = all.iter().filter(|i| !shown.contains(i)).filter_map(|i| self.index.get(i));
+        let mut used: HashSet<i64> = HashSet::new();
+        let mut out: Vec<Series> = Vec::new();
+        for z in self.visible.iter().chain(hidden).map(|&i| &self.rows[i]).filter(|z| z.status as i64 == library::merge::STATUS_VIRTUAL && z.copy.is_none() && Kind::of_name(&z.name) == Kind::Hdr) {
+            let sources = self.merge_sources(z.image).unwrap_or_default();
+            out.push(Series { kind: Kind::Hdr, merged: Some(z.image), name: library::merge::shown_name(&z.name, z.status as i64), frames: sources.len(), at: z.capture.as_deref().and_then(library::pairs::seconds).unwrap_or(0), ..Default::default() });
+            used.extend(sources);
+        }
+        for g in groups {
+            // (part of it is merged already: that one can take the others in; photos chosen by hand are meant so)
+            let by_hand = chosen && g.iter().all(|r| targets.contains(&r.image));
+            if g.iter().all(|r| used.contains(&r.file)) || !by_hand && (g.iter().any(|r| used.contains(&r.file)) || crate::hdr_ui::refusal(&g).is_some()) {
+                continue;
+            }
+            let s = crate::merge_series::of_kind(Kind::Hdr, g, 0);
+            let middle = s.rows.len() / 2;
+            let by_middle = (0..s.rows.len()).map(|d| s.rows[(middle + d) % s.rows.len()].image).find(|i| shown.contains(i));
+            let of_stack = || self.series.of(s.rows[middle].image).and_then(|k| self.series.stacks[k].images.iter().copied().find(|i| shown.contains(i)));
+            if let Some(stand_in) = by_middle.or_else(of_stack) {
+                out.push(Series { stand_in, ..s });
+            }
+        }
+        out
     }
 
     /// Test hook (`GRAINEO_DIALOG=hdr`): the first nine ordinary photos of the library.
@@ -405,15 +603,25 @@ impl LibraryView {
         images.iter().flat_map(|&b| self.hdr_candidates_of(&[b])).collect()
     }
 
-    /// Is this photo a merged one (HDR)?
+    /// The photos selected in the grid that can be frames of a merge (tool "Zusammenfügen").
+    pub fn merge_selection(&self) -> Vec<SourceRow> {
+        self.hdr_candidates_of(&self.selection.iter().copied().collect::<Vec<_>>())
+    }
+
+    /// What a merged photo was merged to; `None`: an ordinary photo.
+    pub fn merged_image_kind(&self, image: i64) -> Option<Kind> {
+        self.is_merged_image(image).then(|| self.index.get(&image).map(|&i| Kind::of_name(&self.rows[i].name))).flatten()
+    }
+
+    /// Is this photo a merged one?
     pub fn is_merged_image(&self, image: i64) -> bool {
         self.index.get(&image).is_some_and(|&i| self.rows[i].status as i64 == library::merge::STATUS_VIRTUAL)
     }
 
-    /// "Quellen zeigen": the stack of the merged photo opens in the grid, its sources selected.
+    /// "Aufnahmen zeigen": the stack of the merged photo opens in the grid, its sources selected.
     pub fn show_sources(&mut self, image: i64, actions: &mut Vec<Action>) {
         let Some(k) = self.series.of(image) else {
-            actions.push(Action::Status(crate::tr("Das HDR liegt in keinem Stapel.").to_string()));
+            actions.push(Action::Status(crate::tr("Das Foto liegt in keinem Stapel.").to_string()));
             return;
         };
         let s = &mut self.series.stacks[k];
@@ -475,6 +683,11 @@ impl LibraryView {
         library::merge::file_path(&self.db.as_ref()?.conn, file)
     }
 
+    /// What the merged photo `file` is made for.
+    pub fn merge_kind_of(&self, file: i64) -> Kind {
+        self.rows.iter().find(|z| z.file == file).map(|z| Kind::of_name(&z.name)).unwrap_or_default()
+    }
+
     /// Does the library hold the merged photo `file` (as the view knows it)?
     pub fn has_merged_file(&self, file: i64) -> bool {
         self.rows.iter().any(|z| z.file == file && z.status as i64 == library::merge::STATUS_VIRTUAL)
@@ -502,6 +715,7 @@ impl LibraryView {
     }
 
     fn take_merges_out(&mut self, files: Vec<i64>) {
+        let kind = self.merge_kind_of(files.first().copied().unwrap_or(-1));
         for f in &files {
             // (its jobs stop and leave the photo alone: it is taken out here, with everything ⌘Z needs to bring it back)
             crate::hdr_ui::cancel_and_keep(*f);
@@ -519,12 +733,11 @@ impl LibraryView {
             },
             move |b, actions, r| match r {
                 Ok(snap) => {
-                    b.manage.push(library_manage::Undo::MergeRemoved { label: crate::tr("HDR entfernen").to_string(), snap, files: taken });
+                    b.manage.push(library_manage::Undo::MergeRemoved { label: kind.remove().to_string(), snap, files: taken });
                     crate::series_job::changed();
                     b.reload();
-                    actions.push(Action::Status(crate::tr("HDR entfernt, die Quellen bleiben").to_string()));
                 }
-                Err(e) => actions.push(Action::Status(crate::trf!("HDR nicht entfernt: {e}", e = e))),
+                Err(e) => actions.push(Action::Status(kind.not_removed(&e))),
             },
         );
     }
@@ -555,6 +768,13 @@ impl LibraryView {
             .collect()
     }
 
+    /// The merge of this file and its virtual copies (image, name).
+    pub fn copies_of_merged(&self, file: i64) -> Option<(rawdev::merged::MergedSource, Vec<(i64, String)>)> {
+        let mut rows = self.rows.iter().filter(|z| z.file == file).peekable();
+        let src = rawdev::merged::lookup(&self.path_of(rows.peek()?))?;
+        Some((src, rows.filter_map(|z| Some((z.image, z.copy.clone()?))).collect()))
+    }
+
     /// A merged photo just created (rows reloaded): make it the active photo of the view and, with `develop`, open it.
     /// It never leaves the view: when the source or a filter hides it, the folder of its reference is shown instead,
     /// then also without filters – with a short note. Never another photo.
@@ -564,7 +784,7 @@ impl LibraryView {
             self.adopt_merge_stack(image, members, *expanded);
         }
         let Some(&i) = self.index.get(&image) else {
-            actions.push(Action::Status(crate::tr("HDR nicht gefunden – die Bibliothek wird neu gelesen.").to_string()));
+            actions.push(Action::Status(crate::tr("Foto nicht gefunden – die Bibliothek wird neu gelesen.").to_string()));
             return;
         };
         let folder = self.rows[i].folder;
@@ -576,12 +796,12 @@ impl LibraryView {
             let name = self.folder.iter().find(|o| o.id == folder).map(|o| o.path.trim_end_matches('/').rsplit('/').next().unwrap_or("").to_string()).unwrap_or_default();
             self.show_folder(image);
             let note = if shown(self) {
-                crate::trf!("Das HDR liegt nicht in dieser Ansicht – Ordner „{a}“ gezeigt", a = name)
+                crate::trf!("Das neue Foto liegt nicht in dieser Ansicht – Ordner „{a}“ gezeigt", a = name)
             } else {
                 self.reset_all_filters();
                 self.show_folder(image);
                 shown(self);
-                crate::trf!("Das HDR liegt nicht in dieser Ansicht – Ordner „{a}“ ohne Filter gezeigt", a = name)
+                crate::trf!("Das neue Foto liegt nicht in dieser Ansicht – Ordner „{a}“ ohne Filter gezeigt", a = name)
             };
             actions.push(Action::Status(note));
         }
@@ -594,6 +814,24 @@ impl LibraryView {
         if develop {
             actions.push(Action::Develop);
         }
+    }
+
+    /// A merged photo just created from the grid, which goes on as it is: the photo takes the place of the photos it was
+    /// made of as the active one, unless the user went on to others (`selected`: the selection it was made of) or the
+    /// view does not show it.
+    pub(super) fn stay_with_merge(&mut self, image: i64, stacked: Option<(Vec<i64>, bool)>, selected: &HashSet<i64>) {
+        if let Some((members, expanded)) = &stacked {
+            self.adopt_merge_stack(image, members, *expanded);
+        }
+        let went_on = self.selection != *selected;
+        self.apply_filter();
+        if went_on || !self.visible.iter().any(|&r| self.rows[r].image == image) {
+            return;
+        }
+        self.set_active(image);
+        self.selection.clear();
+        self.sel_ext = None;
+        self.to_active = true;
     }
 
     /// The stack a merge just created, known before the series are read again (a frame or more later): the merged
@@ -639,6 +877,7 @@ impl LibraryView {
             reason: Default::default(),
             day: None,
             images,
+            ordered: false,
         });
         self.series.by_image.clear();
         for (k, s) in self.series.stacks.iter().enumerate() {
@@ -704,6 +943,49 @@ impl LibraryView {
         );
     }
 
+    /// Other frames, another border of a focus stack: stored in its recipe and computed in the background.
+    pub fn update_focus(&mut self, file: i64, sources: Option<Vec<i64>>, settings: focus::Settings, name: String) {
+        let json = serde_json::to_string(&settings).unwrap_or_default();
+        let ticket = crate::hdr_ui::ticket();
+        let other_frames = sources.is_some();
+        crate::hdr_live::asked(file);
+        self.in_background(
+            move |db| {
+                check_recipe(db, file)?;
+                match &sources {
+                    Some(s) => library::merge::set_sources(db, file, s, &json),
+                    None => library::merge::set_settings(db, file, &json),
+                }
+            },
+            move |b, actions, r| match r {
+                Ok(_) => {
+                    if other_frames {
+                        b.read_merges();
+                    }
+                    compute_focus(file, settings, name, ticket);
+                }
+                Err(e) => {
+                    crate::hdr_paint::change_arrived();
+                    actions.push(Action::Status(Kind::Focus.not_changed(&e)))
+                }
+            },
+        );
+    }
+
+    /// Store settings of a focus stack that change nothing in its picture ([`focus::Settings::same_picture`]).
+    pub fn store_focus(&mut self, file: i64, settings: &focus::Settings) {
+        let json = serde_json::to_string(settings).unwrap_or_default();
+        self.in_background(
+            move |db| library::merge::set_settings(db, file, &json),
+            move |_b, actions, r| {
+                crate::hdr_paint::recipe_changed();
+                if let Err(e) = r {
+                    actions.push(Action::Status(Kind::Focus.not_changed(&e)));
+                }
+            },
+        );
+    }
+
     /// Store the recipe settings of a merged photo without computing anything (the automatic tone: it changes no
     /// pixels, the cache key stays).
     pub fn store_merge_auto(&mut self, file: i64, auto: Option<hdr::AutoTone>) {
@@ -726,15 +1008,28 @@ impl LibraryView {
     }
 
     /// A frame taken in or left out: sources and settings of the recipe together (indices of the new list), then as
-    /// [`Self::update_merge`].
+    /// [`Self::update_merge`]. The stack in the grid follows, also on ⌘Z ([`library::merge_stack`]).
     pub fn update_merge_sources(&mut self, file: i64, sources: Vec<i64>, settings: hdr::Settings, name: String) {
         let json = serde_json::to_string(&settings).unwrap_or_default();
         let change = crate::hdr_ui::UserChange::begin(file);
         crate::hdr_live::asked(file);
         self.in_background(
-            move |db| check_recipe(db, file).and_then(|()| library::merge::set_sources(db, file, &sources, &json)),
-            move |_b, actions, r| match r {
-                Ok(_) => {
+            move |db| {
+                check_recipe(db, file)?;
+                let tx = db.begin_write()?;
+                let had: Vec<i64> = library::merge::recipe(&tx, file).map(|r| r.sources.iter().map(|s| s.file).collect()).unwrap_or_default();
+                library::merge::set_sources(db, file, &sources, &json)?;
+                let restacked = library::merge_stack::follow_in(&tx, file, &had, &sources)?;
+                tx.commit().map_err(|e| e.to_string())?;
+                Ok(restacked)
+            },
+            move |b, actions, r| match r {
+                Ok(restacked) => {
+                    b.read_merges();
+                    if restacked {
+                        crate::series_job::changed();
+                        crate::series_job::poke();
+                    }
                     crate::hdr_paint::recipe_changed();
                     change.start(settings, name);
                 }
@@ -745,6 +1040,17 @@ impl LibraryView {
             },
         );
     }
+}
+
+/// Compute the focus stack `file` by its stored recipe (`settings`: those just stored there), beside the window.
+pub(super) fn compute_focus(file: i64, settings: focus::Settings, name: String, ticket: u64) {
+    crate::hdr_paint::recipe_changed();
+    crate::hdr_ui::spawn(move || {
+        if let Some(src) = rawdev::merged::focus_source_for(file, &settings) {
+            crate::hdr_live::note_change(&src.key);
+            crate::hdr_ui::run_update_as(src, name, ticket);
+        }
+    });
 }
 
 /// Does the merged photo `file` carry work of the user beyond the merge itself: painted areas, virtual copies, or a
@@ -762,8 +1068,7 @@ struct Prepared {
     reference: usize,
     reference_image: i64,
     members: Vec<i64>,
-    settings: hdr::Settings,
-    settings_json: String,
+    recipe: Recipe,
     stack: bool,
     /// the stack of the merge starts expanded (the reference's series was)
     expanded: bool,
@@ -785,7 +1090,7 @@ impl Prepared {
 /// job) or not at all. Never a photo in the library that was reported as "not created".
 fn create_merge(db: &library::db::Db, p: &Prepared) -> Result<(library::merge::Created, Option<library::series::Change>, String, String), String> {
     let tx = db.begin_write()?;
-    let c = library::merge::create_in(&tx, "hdr", &p.files, p.reference, &p.settings_json, hdr::ALGO_VERSION)?;
+    let c = library::merge::create_in(&tx, p.recipe.kind().key(), &p.files, p.reference, &p.recipe.json(), p.recipe.algo())?;
     let mut all = vec![c.image];
     all.extend(p.members.iter().copied());
     // in the stack of the reference (default) or as a photo of its own beside the sources. A stack that holds every
@@ -946,7 +1251,7 @@ impl LibraryView {
                         crate::series_job::changed();
                         b.reload();
                         let n = s.removed.len();
-                        actions.push(Action::Status(if n == 1 { crate::tr("Ein unfertiges HDR vom letzten Mal entfernt – die Quellen sind unverändert").to_string() } else { crate::trf!("{n} unfertige HDR vom letzten Mal entfernt – die Quellen sind unverändert", n = n) }));
+                        actions.push(Action::Status(if n == 1 { crate::tr("Ein unfertiges zusammengefügtes Foto vom letzten Mal entfernt – die Quellen sind unverändert").to_string() } else { crate::trf!("{n} unfertige zusammengefügte Fotos vom letzten Mal entfernt – die Quellen sind unverändert", n = n) }));
                     }
                 }
             },
@@ -965,10 +1270,10 @@ pub(crate) mod stress;
 
 /// Is the stored recipe of `file` usable (readable settings, at least two sources)? Asked before new settings are
 /// stored over it.
-fn check_recipe(db: &library::db::Db, file: i64) -> Result<(), String> {
+pub(super) fn check_recipe(db: &library::db::Db, file: i64) -> Result<(), String> {
     let r = library::merge::recipe(&db.conn, file).ok_or_else(|| format!("{}: sources", rawdev::merged::UNREADABLE))?;
     if r.sources.len() < hdr::MIN_FRAMES {
         return Err(format!("{}: {} sources", rawdev::merged::UNREADABLE, r.sources.len()));
     }
-    rawdev::merged::recipe_settings(&r.kind, &r.settings).map(|_| ())
+    rawdev::merged::check_settings(&r.kind, &r.settings)
 }

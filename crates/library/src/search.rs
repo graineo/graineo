@@ -15,7 +15,7 @@
 //! `wand*` = prefix; fields `lens:` `camera:` `aperture:<=2.8` `focal:20-35` `iso:>=1600`
 //! `shutter:<=1/60` `year:2021` `date:>2009-07-24` `keyword:` `folder:` `rating:>=3` `format:`
 //! `label:rot` `flag:markiert` `ai:gut` `name:`, `person:` `place:` (keywords below "Orte"/"Places") `album:`
-//! `month:7` `day:15` `weekday:sa` `time:abend`, plus `no:keyword` / `has:keyword` and `no:person` / `has:person`.
+//! `date:<30d` (in the last 30 days) `month:7` `day:15` `weekday:sa` `time:abend`, plus `no:keyword` / `has:keyword` and `no:person` / `has:person`.
 //! Every field also has a short form and second names (former German names, other languages), see
 //! [`crate::search_fields`]; inside, only the English base form is used.
 
@@ -587,7 +587,26 @@ fn old_state(t: &str) -> Option<(bool, i64)> {
         "y" | "j" => 365 * 86400,
         _ => return None,
     };
-    Some((newer, n * s))
+    Some((newer, n.saturating_mul(s)))
+}
+
+/// Age of a capture date, `date:<30d` (in the last 30 days) or `date:>1y` (longer ago). Always with sign and unit:
+/// `date:<2020` stays the date.
+fn capture_age(t: &str) -> Option<(bool, i64)> {
+    (t.starts_with(['<', '>']) && t.ends_with(|c: char| c.is_ascii_alphabetic())).then(|| old_state(t)).flatten()
+}
+
+/// Local wall-clock time as capture times are stored ("2026-12-05T10:00:00").
+fn local_stamp(s: i64) -> String {
+    let t = crate::platform::local_time(s);
+    format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}", t.year, t.month, t.tag, t.hour, t.minute, t.second)
+}
+
+/// Photos taken within the last `seconds` (`newer`) or before. A camera clock may run ahead by a time zone, so up to
+/// one day in the future still counts as "in the last"; a clock set to another year does not.
+fn captured_within(rows: &[Row], newer: bool, seconds: i64, now: i64) -> Vec<bool> {
+    let (limit, end) = (local_stamp(now.saturating_sub(seconds)), local_stamp(now + 86_400));
+    rows.iter().map(|z| z.capture.as_deref().is_some_and(|c| if newer { c >= limit.as_str() && c <= end.as_str() } else { c < limit.as_str() })).collect()
 }
 
 fn read_number(s: &str, field: &str) -> Option<f64> {
@@ -1096,9 +1115,13 @@ pub fn needs_catalog(q: &Query) -> bool {
     q.clauses.iter().flatten().any(|t| matches!(&t.kind, Kind::Field(f, _) if catalog_only(f)))
 }
 
-/// Does the query hold an age ("edited:<7d")? Its result then changes with time alone.
+/// Does the query hold an age ("edited:<7d", "date:<30d")? Its result then changes with time alone.
 pub fn holds_age(q: &Query) -> bool {
-    q.clauses.iter().flatten().any(|t| matches!(&t.kind, Kind::Field(f, _) if matches!(f.as_str(), "edited" | "imported")))
+    q.clauses.iter().flatten().any(|t| match &t.kind {
+        Kind::Field(f, cmp) if f == "date" => text_of(cmp).is_some_and(|(t, _)| capture_age(t).is_some()),
+        Kind::Field(f, _) => matches!(f.as_str(), "edited" | "imported"),
+        Kind::Word { .. } => false,
+    })
 }
 
 /// Does the query read values that come from a file's header (camera, lens, exposure, capture time) or free words
@@ -1214,6 +1237,10 @@ fn eval_term(k: &Context, kind: &Kind, index: &HashMap<i64, usize>) -> Vec<bool>
                     v
                 }
             }
+            "date" if text_of(cmp).is_some_and(|(t, _)| capture_age(t).is_some()) => {
+                let Some((newer, seconds)) = text_of(cmp).and_then(|(t, _)| capture_age(t)) else { return vec![false; n] };
+                captured_within(k.rows, newer, seconds, crate::now())
+            }
             _ => k
                 .rows
                 .iter()
@@ -1246,7 +1273,7 @@ fn eval_term(k: &Context, kind: &Kind, index: &HashMap<i64, usize>) -> Vec<bool>
                         _ => false,
                     },
                     "label" => match cmp {
-                        Cmp::Text(t) => z.label == label_value(t).unwrap_or(0),
+                        Cmp::Text(t) => label_value(t) == Some(z.label),
                         _ => false,
                     },
                     "edited" | "imported" => match cmp {
@@ -1268,7 +1295,7 @@ fn eval_term(k: &Context, kind: &Kind, index: &HashMap<i64, usize>) -> Vec<bool>
                     },
                     "flag" => match cmp {
                         // an unknown word counts as "unflagged" (as before)
-                        Cmp::Text(t) => z.flag == flag_value(t).unwrap_or(0),
+                        Cmp::Text(t) => flag_value(t) == Some(z.flag),
                         _ => false,
                     },
                     "ai" => match cmp {
@@ -1329,6 +1356,7 @@ pub fn value_understood(field: &str, cmp: &Cmp) -> bool {
         ("ai", Cmp::Text(t)) => crate::ai::quality(t).is_some(),
         ("has" | "no", Cmp::Text(t)) => !t.is_empty(),
         ("edited" | "imported", Cmp::Text(t)) => old_state(t).is_some(),
+        ("date", Cmp::Text(t)) if capture_age(t).is_some() => true,
         ("date", Cmp::Text(t)) => t.trim_start_matches(['<', '>', '=']).starts_with(|c: char| c.is_ascii_digit()),
         (_, Cmp::Text(t) | Cmp::Exact(t)) => matches!(def.kind, FieldKind::Text) && !t.is_empty(),
     }
@@ -1463,7 +1491,8 @@ pub fn lightroom_rules(lua: &str) -> Option<String> {
         if let Some(q) = r.strip_prefix('"') {
             Some(q[..q.find('"')?].to_string())
         } else {
-            Some(r[..r.find([',', '\n', '}'])?].trim().to_string())
+            // (the block ends before its brace: a last number without a comma goes to the end)
+            Some(r[..r.find([',', '\n', '}']).unwrap_or(r.len())].trim().to_string())
         }
     };
     let mut parts = Vec::new();
@@ -1544,6 +1573,21 @@ mod tests {
     }
 
     use super::*;
+
+    /// `label:urlaub` finds the photos of the label with that name; a name nobody gave finds nothing (it used to find
+    /// all photos without a label).
+    #[test]
+    fn label_search_by_given_name() {
+        use crate::label_names::{set_active, LabelNames, Set};
+        let rows: Vec<Row> = [0u8, 1, 2].into_iter().map(|label| Row { image: label as i64 + 1, file: label as i64 + 1, label, ..Default::default() }).collect();
+        let hits = |q: &str| evaluate(&Context { db: None, rows: &rows, folder_paths: &HashMap::new() }, &parse(q));
+        assert_eq!(hits("label:urlaub"), [false, false, false], "no label has this name");
+        set_active(LabelNames { set: Set::Custom, custom: ["", "Urlaub", "", "", ""].map(String::from), ..Default::default() });
+        let found = (hits("label:urlaub"), hits("etikett:Urlaub"), hits("label:gelb"), hits("-label:urlaub"));
+        set_active(LabelNames::default());
+        assert_eq!(found, (vec![false, false, true], vec![false, false, true], vec![false, false, true], vec![true, true, false]));
+        assert_eq!(hits("flag:vielleicht"), [false, false, false]);
+    }
 
     /// 1.9: many changed files update the index incrementally (no rebuild), new photos go in, all are found.
     #[test]
@@ -1881,7 +1925,7 @@ mod tests {
         for q in [
             "lens:24-70", "objektiv:24-70", "objectif:35", "objetivo:35", "レンズ:35", "camera:X100V", "kamera:X100V",
             "aperture:<=2.8", "blende:<=2.8", "focal:20-35", "iso:>=1600", "shutter:<=1/60", "zeit:<=1/60",
-            "date:>2020-05", "year:2020", "month:7", "day:15", "rating:>=3", "sterne:>=3",
+            "date:>2020-05", "date:<30d", "date:>1y", "year:2020", "month:7", "day:15", "rating:>=3", "sterne:>=3",
             "weekday:sa", "weekday:sat", "weekday:sam", "weekday:sab", "weekday:土", "wochentag:sa", "weekday:6",
             "weekday:weekend", "weekday:week-end", "weekday:週末", "weekday:sábado", "weekday:土曜日",
             "time:abend", "time:evening", "time:soir", "time:noche", "time:tarde", "time:夜", "time:tagsüber",
@@ -1901,6 +1945,33 @@ mod tests {
         }
         // Spanish "tarde" is the evening, as the interface shows it
         assert_eq!(crate::search_fields::time_of_day_named("tarde"), Some(3));
+    }
+
+    /// `date:<30d` is an age, `date:<2020` stays a date; the edges, future and missing capture times.
+    #[test]
+    fn capture_date_in_the_last_days() {
+        let now = 1_796_000_000i64;
+        let day = 86_400;
+        let row = |c: Option<String>| Row { capture: c, ..Default::default() };
+        let rows = vec![row(Some(local_stamp(now - 3600))), row(Some(local_stamp(now - 29 * day))), row(Some(local_stamp(now - 31 * day))), row(Some(local_stamp(now + 3600))), row(Some(local_stamp(now + 400 * day))), row(None)];
+        assert_eq!(captured_within(&rows, true, 30 * day, now), [true, true, false, true, false, false]);
+        assert_eq!(captured_within(&rows, false, 30 * day, now), [false, false, true, false, false, false]);
+        assert_eq!(capture_age("<30d"), Some((true, 30 * day)));
+        assert_eq!(capture_age(">2w"), Some((false, 14 * day)));
+        for t in ["<2020", "<=2020-05", ">2020", "30d", "2020", "<30x"] {
+            assert_eq!(capture_age(t), None, "{t}");
+        }
+        // through the language, against the clock
+        let rows: Vec<Row> = [3600, 20 * day, 40 * day].iter().enumerate().map(|(i, s)| Row { image: i as i64, capture: Some(local_stamp(crate::now() - s)), ..Default::default() }).collect();
+        let folders = HashMap::new();
+        let find = |q: &str| evaluate(&Context { db: None, rows: &rows, folder_paths: &folders }, &parse(q));
+        assert_eq!(find("date:<30d"), [true, true, false]);
+        assert_eq!(find("datum:<=1m"), [true, true, false]);
+        assert_eq!(find("-date:<30d"), [false, false, true]);
+        assert_eq!(find("date:>30d"), [false, false, true]);
+        assert_eq!(find("date:>2009-07-24"), [true; 3]);
+        assert!(holds_age(&parse("rating:3 date:<30d")) && holds_age(&parse("edited:<7d")));
+        assert!(!holds_age(&parse("date:<2020 date:2020-05 camera:30d")));
     }
 
     #[test]

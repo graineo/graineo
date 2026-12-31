@@ -148,6 +148,10 @@ pub fn frame_begin(ctx: &egui::Context) {
         // every repaint request, also those egui does not pass on to eframe (not sooner than one already asked for);
         // called with the context locked: atomics only
         ctx.set_repaint_observer(|info| {
+            // a frame of the second window is nothing the main window owes
+            if crate::second_window::relay::observe(info.viewport_id) {
+                return;
+            }
             let ms = info.delay.as_millis();
             if ms <= WATCH_AHEAD_MS as u128 {
                 DUE.fetch_min(now_ms() + ms as u64, Ordering::Relaxed);

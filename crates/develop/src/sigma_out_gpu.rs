@@ -25,6 +25,7 @@
 use std::sync::Mutex;
 use std::time::Duration;
 
+use pools::compute_path::{self, Cause};
 use pools::{GpuDevice, GpuError, GpuFormat, GpuImage};
 
 use crate::{Linear, Rgb16};
@@ -257,7 +258,7 @@ pub fn enabled() -> bool {
 
 /// A step of this stage on the card, or the reason why the processor has to compute it. Every way out carries a reason, so
 /// none can go unnoticed; [`settled`] is where it ends.
-pub(crate) type OnCard<T> = Result<T, &'static str>;
+pub(crate) type OnCard<T> = Result<T, Cause>;
 
 static REASON: Mutex<&'static str> = Mutex::new("");
 
@@ -266,13 +267,16 @@ pub fn processor_reason() -> &'static str {
     *REASON.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// The picture from the card, or `None` with the reason noted: with `GRAINEO_GPU_TIMING=1` it is printed once per change
+/// The picture `run` makes on the card, or the open entry in the list of computing steps ([`pools::compute_path`]) that
+/// the caller holds while the processor computes the output, with the reason: with `GRAINEO_GPU_TIMING=1` it is printed once per change
 /// (`gpu timing: sigma output on the processor: <reason>`).
-pub(crate) fn settled<T>(r: OnCard<T>) -> Option<T> {
-    let reason = match r {
-        Ok(t) => return Some(t),
-        Err(e) => e,
-    };
+pub(crate) fn settled<T>(run: impl FnOnce() -> OnCard<T>) -> Result<T, compute_path::Step> {
+    let mut refused = None;
+    if let Some(t) = compute_path::on_card(pools::Stage::SigmaOut, || run().map_err(|e| refused = Some(e)).ok()) {
+        return Ok(t);
+    }
+    let cause = refused.unwrap_or_else(|| compute_path::cause(pools::Stage::SigmaOut));
+    let reason = cause.text();
     let mut last = REASON.lock().unwrap_or_else(|e| e.into_inner());
     if *last != reason {
         *last = reason;
@@ -280,7 +284,7 @@ pub(crate) fn settled<T>(r: OnCard<T>) -> Option<T> {
             eprintln!("[{}] gpu timing: sigma output on the processor: {reason}", pools::gpu_timing::stamp());
         }
     }
-    None
+    Err(compute_path::on_processor(pools::Stage::SigmaOut, Some(cause)))
 }
 
 /// Does the Merrill noise reduction leave its result on the card for this stage (`x3f_base::gpu_host::keep_result`)?
@@ -640,37 +644,42 @@ const PATIENCE: Duration = pools::gpu_stage::PATIENCE;
 /// cannot (the caller computes on the processor).
 pub(crate) fn run(counts: &Linear, region: Option<[usize; 4]>, fill: Option<&[f32]>, plan: &Plan, keep: bool) -> OnCard<Output> {
     if !enabled() {
-        return Err("switched off");
+        return Err(compute_path::cause(pools::Stage::SigmaOut));
     }
     if counts.data.len() != counts.width * counts.height * 3 || counts.width == 0 || counts.height == 0 {
-        return Err("no picture");
+        return Err(Cause::Planned("no picture"));
     }
     let [x, y, w, h] = region.unwrap_or([0, 0, counts.width, counts.height]);
     let (x, y) = (x.min(counts.width - 1), y.min(counts.height - 1));
     let (w, h) = (w.min(counts.width - x).max(1), h.min(counts.height - y).max(1));
     if w * h < MIN_PIXELS {
-        return Err("small picture");
+        return Err(Cause::Planned("small picture"));
     }
     let fill = fill.filter(|m| plan.flags & F_FILL != 0 && m.len() == counts.width * counts.height);
     if plan.flags & F_FILL != 0 && fill.is_none() {
-        return Err("fill light map of another size");
+        return Err(Cause::Evaded("fill light map of another size"));
     }
-    let dev = pools::shared_gpu().map_err(|_| "no graphics card")?;
-    let pipe = Kernel::of(plan).pipe().ok_or("shader not ready")?;
+    let dev = pools::shared_gpu().map_err(|_| evaded("no graphics card"))?;
+    let pipe = Kernel::of(plan).pipe().ok_or_else(|| evaded("shader not ready"))?;
     // the card's turn by precedence (`pools::card`); a caller holding it already passes
-    let _turn = pools::card::turn("sigma output").ok_or("no turn on the card")?;
+    let _turn = pools::card::turn("sigma output").ok_or_else(|| evaded("no turn on the card"))?;
     match record(dev, pipe, counts, [x, y, w, h], fill, plan, keep) {
         Ok(o) => {
             CARD_RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             Ok(o)
         }
-        Err(GpuError::Unavailable) => Err("card not available"),
-        Err(GpuError::TooLarge) => Err("no room on the card"),
+        Err(GpuError::Unavailable) => Err(evaded("card not available")),
+        Err(GpuError::TooLarge) => Err(evaded("no room on the card")),
         Err(e) => {
             eprintln!("Sigma output stage: GPU failed, the processor computes: {e:?}");
-            Err("the card failed")
+            Err(evaded("the card failed"))
         }
     }
+}
+
+/// The card did not deliver: the reason noted on the way ([`compute_path::refusal`]), else `what`.
+fn evaded(what: &'static str) -> Cause {
+    compute_path::refusal(pools::Stage::SigmaOut).unwrap_or(Cause::Evaded(what))
 }
 
 #[allow(clippy::too_many_arguments)]

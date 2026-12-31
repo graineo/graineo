@@ -3,12 +3,12 @@
 //! - A collapsed stack shows one tile: the cover (or, under a filter, the matching member with the best rating) with
 //!   two thin edges behind the photo and a number at its bottom right ("7", filtered "3 von 7"); a small symbol says the
 //!   kind (series, exposure bracket, own stack), a dot "not reviewed yet". Same tile size as every photo.
-//! - An expanded stack: its members in file order (merged results first), whatever the grid's sort direction,
-//!   numbered 1/7 … 7/7 in that order, on a slightly lighter ground with a thin bracket line below, across line breaks.
+//! - An expanded stack: its members in file order (merged results first) or in the order the user gave them, cover first
+//!   (`library_series_order.rs`), whatever the grid's sort direction, numbered 1/7 … 7/7 in that order, on a slightly lighter ground with a thin bracket line below, across line breaks.
 //! - Only one photo of a stack shown (filter, source): it stands as a photo of its own, without marks.
 //! - While comparing, every stack of a compared photo stands open with all its members (`SeriesView::held`).
 //! - Commands: S toggles the stack of the active photo, ⇧S all stacks, ⌘G bundles the selection, ⇧⌘G dissolves,
-//!   ⌥ + rating key rates the whole series; context menu "Als Titelfoto", "Aus Serie nehmen", "Serie teilen ab hier",
+//!   ⌥ + rating key rates the whole series, ⌥T makes the active photo the cover; context menu "Als Titelfoto", "Aus Serie nehmen", "Serie teilen ab hier",
 //!   "Serie sichten …". Changes go through `library::series` in the background and are undone with ⌘Z.
 //! - Exporting, deleting or moving a collapsed stack asks: only the top photo, or the whole series?
 //!
@@ -22,11 +22,12 @@ use library::series::{self as ser, Kind as StackKind, Stack};
 pub(super) struct Mark {
     /// index into `SeriesView::stacks`
     pub stack: usize,
-    /// 1-based place among the shown pictures of the stack (cover = 1), see [`shown_order`]
+    /// 1-based place among the shown pictures of the stack (cover = 1), see [`shown_order`]; 0: a photo merged of the
+    /// others, which is none of them
     pub pos: usize,
-    /// pictures of the stack ([`LibraryView::stack_pictures`])
+    /// pictures of the stack ([`LibraryView::stack_pictures`]), without what was merged of them
     pub total: usize,
-    /// pictures of the stack that are shown (filter, source); a virtual copy shares the place of its original
+    /// those that are shown (filter, source); a virtual copy shares the place of its original
     pub shown: usize,
     pub collapsed: bool,
     /// expanded: first / last tile of the stack in the grid (ends of the bracket line)
@@ -53,19 +54,11 @@ struct Member {
     file: i64,
     /// index into `SeriesView::stacks`
     stack: usize,
-    /// place in the file order of the stack ([`file_order`])
+    /// place in the order of the stack ([`LibraryView::series_members`])
     order: usize,
 }
 
-/// Order of the members of a stack: merged results (HDR) first, then the files by name – the order of the camera,
-/// whatever the sort direction of the grid (before: "01, 03, 02" with the cover first and the rest turned
-/// round in a grid sorted newest first). `(merged, name, file)` per member; returns the files in order.
-fn file_order(mut v: Vec<(bool, String, i64)>) -> Vec<i64> {
-    v.sort_by(|a, b| (!a.0, a.1.to_lowercase(), a.2).cmp(&(!b.0, b.1.to_lowercase(), b.2)));
-    v.into_iter().map(|x| x.2).collect()
-}
-
-/// Order of the shown pictures of one stack (files, each once), in the file order of the stack. The tile numbers
+/// Order of the shown pictures of one stack (files, each once), in the order of the stack. The tile numbers
 /// are the places in this list, so they have no gaps when members are hidden.
 fn shown_order(mut shown: Vec<Member>) -> Vec<i64> {
     shown.sort_by_key(|m| (m.order, m.file));
@@ -73,12 +66,15 @@ fn shown_order(mut shown: Vec<Member>) -> Vec<i64> {
     shown.into_iter().map(|m| m.file).collect()
 }
 
-/// What an export, delete or move should do with a collapsed stack.
+/// What an export, delete, move or paste should do with a collapsed stack.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScopeKind {
     Export,
     Delete,
     Move,
+    Copy,
+    PasteSettings,
+    PasteMetadata,
 }
 
 pub(super) struct ScopeAsk {
@@ -99,6 +95,8 @@ pub(super) enum StackCmd {
     Review,
     Group,
     Dissolve,
+    /// back to the file order
+    ResetOrder,
 }
 
 #[derive(Default)]
@@ -116,7 +114,9 @@ pub(super) struct SeriesView {
     /// open / closed states written here and not yet seen in a load started after the write finished: a load that
     /// read the database before (a race with the background writer) must not turn them back
     pending: HashMap<i64, Pending>,
-    /// writes of open / closed states started so far (the token of each)
+    /// own orders written here and not yet seen in a load started after the write finished (as [`Self::pending`])
+    pending_orders: HashMap<i64, PendingOrder>,
+    /// writes of open / closed states and orders started so far (the token of each)
     writes: u64,
     pub(super) ask: Option<ScopeAsk>,
     /// stacks (ids) opened in the view "Serien" (one tile per series there; only in memory, every stack starts closed
@@ -159,6 +159,15 @@ struct Pending {
     from_load: Option<u64>,
 }
 
+/// An own order written in the background ([`SeriesView::pending_orders`]).
+#[derive(Clone, Debug)]
+struct PendingOrder {
+    images: Vec<i64>,
+    cover: i64,
+    token: u64,
+    from_load: Option<u64>,
+}
+
 /// Pending step into a stack ([`SeriesView::enter`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Enter {
@@ -180,9 +189,15 @@ impl SeriesView {
 
     /// Stacks read again from the database (load number `load`): states only in memory stay – a stack opened by ⌥
     /// ([`Self::peek`]) and open / closed states whose write this load may not have seen yet.
-    fn adopt(&mut self, mut stacks: Vec<Stack>, load: u64) {
+    pub(super) fn adopt(&mut self, mut stacks: Vec<Stack>, load: u64) {
         self.pending.retain(|_, p| p.from_load.is_none_or(|f| load < f));
+        self.pending_orders.retain(|_, p| p.from_load.is_none_or(|f| load < f));
         for s in &mut stacks {
+            if let Some(p) = self.pending_orders.get(&s.id).filter(|p| s.images.contains(&p.cover)) {
+                let place = |b: &i64| p.images.iter().position(|x| x == b).unwrap_or(usize::MAX);
+                s.images.sort_by_key(place);
+                (s.ordered, s.cover, s.cover_by_user) = (true, Some(p.cover), true);
+            }
             if let Some(p) = self.pending.get(&s.id) {
                 s.collapsed = p.collapsed;
             }
@@ -203,9 +218,22 @@ impl SeriesView {
         token
     }
 
+    /// A write of the user's order of stack `id` starts: its token for [`Self::write_done`].
+    pub(super) fn order_started(&mut self, id: i64, images: Vec<i64>, cover: i64) -> u64 {
+        self.writes += 1;
+        self.pending_orders.insert(id, PendingOrder { images, cover, token: self.writes, from_load: None });
+        self.writes
+    }
+
     /// The write `token` finished: the next load reads its states (failed: the database's state counts again).
-    fn write_done(&mut self, token: u64, ok: bool) {
+    pub(super) fn write_done(&mut self, token: u64, ok: bool) {
         let next = self.loads + 1;
+        self.pending_orders.retain(|_, p| {
+            if p.token == token {
+                p.from_load = Some(next);
+            }
+            p.token != token || ok
+        });
         self.pending.retain(|_, p| {
             if p.token != token {
                 return true;
@@ -432,13 +460,13 @@ impl LibraryView {
     }
 
     /// The filtered list with stacks applied: a collapsed stack keeps one tile, an expanded one shows its members
-    /// together (cover first, then capture order in the grid's direction: newest first in a grid sorted newest first). Fills the marks for drawing. "Ähnliche Fotos" and "Duplikate"
-    /// show every photo on its own.
+    /// together in their own order ([`Self::series_members`]). Fills the marks for drawing. "Ähnliche Fotos", "Duplikate"
+    /// and "Zusammengefügt" show every photo on its own.
     pub(super) fn series_collapse(&mut self, v: Vec<usize>) -> Vec<usize> {
         self.series.marks.clear();
         let forced = self.source == Source::Series;
         let held = |s: &Stack| self.compare.is_some() && self.series.held.contains(&s.id);
-        if self.series.stacks.is_empty() || matches!(self.source, Source::Similar(_) | Source::Duplicates) {
+        if self.series.stacks.is_empty() || matches!(self.source, Source::Similar(_) | Source::Duplicates | Source::Merged) {
             return if forced { Vec::new() } else { v };
         }
         let rows = &self.rows;
@@ -446,14 +474,8 @@ impl LibraryView {
         // each member's file: its stack and its place in the file order (virtual copies follow their original
         // through the file)
         let mut member: HashMap<i64, Member> = HashMap::new();
-        for (k, s) in st.stacks.iter().enumerate() {
-            let files: Vec<(bool, String, i64)> = s
-                .images
-                .iter()
-                .filter_map(|img| self.index.get(img).map(|&ri| &rows[ri]))
-                .map(|z| (z.status as i64 == library::merge::STATUS_VIRTUAL, z.name.clone(), z.file))
-                .collect();
-            for (j, file) in file_order(files).into_iter().enumerate() {
+        for k in 0..st.stacks.len() {
+            for (j, file) in self.series_members(k).into_iter().filter_map(|b| self.index.get(&b).map(|&ri| rows[ri].file)).enumerate() {
                 member.insert(file, Member { file, stack: k, order: j });
             }
         }
@@ -489,6 +511,13 @@ impl LibraryView {
                 rank.insert(file, p);
             }
         }
+        // a photo merged of the others does not count: "5" says how many were shot (all of them results: they do)
+        let result = |r: usize| rows[r].status as i64 == library::merge::STATUS_VIRTUAL;
+        let number = |z: &Row, vis: &[usize]| -> usize {
+            let at = rank.get(&z.file).copied().unwrap_or(usize::MAX);
+            let before = vis.iter().filter(|&&r| result(r) && rank.get(&rows[r].file).is_some_and(|q| *q < at)).map(|&r| rows[r].file).collect::<HashSet<_>>().len();
+            at.saturating_sub(before).saturating_add(1)
+        };
         let place = |z: &Row| rank.get(&z.file).copied().unwrap_or(usize::MAX);
         let mut out = Vec::with_capacity(v.len());
         let mut marks = HashMap::new();
@@ -506,9 +535,12 @@ impl LibraryView {
             }
             let s = &st.stacks[k];
             let vis = &members[&k];
-            let total = self.stack_pictures(s);
+            let shot = vis.iter().any(|&r| !result(r));
+            let counts = |r: usize| !(shot && result(r));
+            let total = if shot { s.images.iter().filter(|i| self.index.get(i).is_some_and(|&r| !result(r)) && !self.folded_jpeg(**i)).count() } else { self.stack_pictures(s) };
             // pictures shown (a virtual copy shares the place of its original)
-            let shown = vis.iter().map(|&r| rows[r].file).collect::<HashSet<_>>().len();
+            let shown = vis.iter().filter(|&&r| counts(r)).map(|&r| rows[r].file).collect::<HashSet<_>>().len();
+            let pos = |r: usize| if !counts(r) { 0 } else if shot { number(&rows[r], vis) } else { place(&rows[r]).saturating_add(1) };
             let hold = held(s);
             if collapsed(s, forced, &st.view_open) && !hold {
                 let top = s.top();
@@ -520,14 +552,14 @@ impl LibraryView {
                     .or_else(|| vis.iter().copied().filter(|&r| rows[r].copy.is_none()).max_by_key(|&r| ((rows[r].flag == 1) as u8, rows[r].stars, std::cmp::Reverse(place(&rows[r])))))
                     .unwrap_or(vis[0]);
                 out.push(rep);
-                marks.insert(rows[rep].image, Mark { stack: k, pos: place(&rows[rep]).saturating_add(1), total, shown, collapsed: true, first: true, last: true, alt: false, held: false });
+                marks.insert(rows[rep].image, Mark { stack: k, pos: pos(rep), total, shown, collapsed: true, first: true, last: true, alt: false, held: false });
             } else {
                 let mut ordered = vis.clone();
                 ordered.sort_by_key(|&r| (place(&rows[r]), rows[r].copy.is_some(), rows[r].image));
                 let n = ordered.len();
                 for (j, &r) in ordered.iter().enumerate() {
                     out.push(r);
-                    marks.insert(rows[r].image, Mark { stack: k, pos: place(&rows[r]).saturating_add(1), total, shown, collapsed: false, first: j == 0, last: j + 1 == n, alt: expanded_groups % 2 == 1, held: hold });
+                    marks.insert(rows[r].image, Mark { stack: k, pos: pos(r), total, shown, collapsed: false, first: j == 0, last: j + 1 == n, alt: expanded_groups % 2 == 1, held: hold });
                 }
                 expanded_groups += 1;
             }
@@ -607,8 +639,11 @@ impl LibraryView {
         let g = p.layout_no_wrap(text, egui::FontId::proportional(10.0), if hot { crate::lr::TEXT_STRONG() } else { look.text });
         let symbol_w = if m.collapsed || m.first { 12.0 } else { 0.0 };
         let dot_w = if s.is_series() && s.reviewed.is_none() && (m.collapsed || m.first) { 8.0 } else { 0.0 };
+        // expanded: the cover carries its symbol in the badge (collapsed, the tile itself stands for the cover)
+        let cover = self.cover_shown(&m, z.image);
+        let cover_w = if cover { COVER_MARK_W } else { 0.0 };
         // design: a small badge in the floating surface at the bottom right of the photo; under the pointer a button
-        let size = egui::vec2((g.size().x + 10.0 + symbol_w + dot_w).round(), 16.0);
+        let size = egui::vec2((g.size().x + 10.0 + symbol_w + dot_w + cover_w).round(), 16.0);
         let field = egui::Rect::from_min_size(r.right_bottom() - size - egui::vec2(4.0, 4.0), size);
         let resp = ui.interact(field, egui::Id::unique(("stapel-zahl", z.image)), egui::Sense::click());
         let bg = if resp.hovered() { crate::lr::HOVER_FILL() } else if hot { crate::lr::PANEL() } else { crate::lr::PANEL_FLOAT() };
@@ -626,13 +661,23 @@ impl LibraryView {
             paint_kind(p, egui::pos2(x + 4.5, cy), s);
             x += symbol_w;
         }
+        if cover {
+            paint_cover(p, x, cy, crate::lr::TEXT_STRONG());
+            x += cover_w;
+        }
         p.galley(egui::pos2(x, cy - g.size().y / 2.0), g, crate::lr::TEXT_STRONG());
-        let tip = self.mark_tip(&m, series_view, false);
+        let tip = self.mark_tip(&m, z.image, series_view, false);
         lr::hover_tip(ui, &resp, &tip);
         if resp.clicked() {
             return Some(StackCmd::Toggle);
         }
         None
+    }
+
+    /// Does the tile of `image` carry the cover symbol? Only in an expanded stack: there every member has its own
+    /// tile and nothing else tells which one stands for the stack when it is collapsed.
+    fn cover_shown(&self, m: &Mark, image: i64) -> bool {
+        !m.collapsed && self.series.stacks[m.stack].top() == image
     }
 
     /// Do the stack keys (S, N, ⇧⌘G) act on stack `k`? They take the series of the active photo, so menus and tooltips
@@ -645,9 +690,11 @@ impl LibraryView {
     /// Geschwurbel"): what is new beyond the button – why the photos belong together ([`reason_short`]; nothing when
     /// the kind symbol and the number say it all) – then the action with its key. `strip`: without a reason line the
     /// double click of the filmstrip takes the second line.
-    fn mark_tip(&self, m: &Mark, series_view: bool, strip: bool) -> String {
+    fn mark_tip(&self, m: &Mark, image: i64, series_view: bool, strip: bool) -> String {
         let s = &self.series.stacks[m.stack];
-        // the keys act on the series of the active photo: named only on that one
+        // the cover of an open stack says so in the first line (its symbol stands in the badge)
+        let cover = self.cover_shown(m, image);
+        // the keys act on the series of the active photo: named only on that one (QA 5)
         let keys = self.keys_reach(m.stack);
         let action = if m.held {
             crate::tr("Die verglichenen Serien bleiben aufgeklappt, solange der Vergleich offen ist").to_string()
@@ -663,8 +710,11 @@ impl LibraryView {
         } else {
             action
         };
+        let title = crate::tr("Titelfoto");
         match reason_short(s) {
+            Some(r) if cover => format!("{title} · {r}\n{action}"),
             Some(r) => format!("{r}\n{action}"),
+            None if cover => format!("{title}\n{action}"),
             None if strip && !series_view && !m.held => {
                 let double = if m.collapsed { crate::tr("Doppelklick auf die Kachel: aufklappen") } else { crate::tr("Doppelklick auf das aktive Foto: zuklappen") };
                 format!("{action}\n{double}")
@@ -679,7 +729,7 @@ impl LibraryView {
         let m = self.series.marks.get(&image)?;
         let series_view = self.source == Source::Series;
         let usable = !m.held && self.toggle_refused(image).is_none();
-        Some(StripMark { text: tile_number(m), tip: self.mark_tip(m, series_view, true), usable })
+        Some(StripMark { text: tile_number(m), tip: self.mark_tip(m, image, series_view, true), usable, cover: self.cover_shown(m, image) })
     }
 
     /// Click on the stack number of a filmstrip cell: as on the grid tile (open / close the stack; in the view
@@ -867,18 +917,30 @@ impl LibraryView {
     }
 
 
+    /// Has [`Self::series_menu`] anything for this photo: is it in a stack, or one of several selected?
+    pub(super) fn has_series_menu(&self, image: i64) -> bool {
+        self.series.of(image).is_some() || self.selection.len() > 1 && self.selection.contains(&image)
+    }
+
+    pub(super) fn series_menu_title(&self, image: i64) -> &'static str {
+        match self.series.of(image).map(|k| self.series.stacks[k].kind) {
+            Some(StackKind::Bracket) => crate::tr("Reihe"),
+            Some(StackKind::Series) => crate::tr("Serie"),
+            Some(StackKind::Manual) | None => crate::tr("Stapel"),
+        }
+    }
+
     /// Context menu entries for a photo in a stack (and "bundle" for a selection). Returns the chosen command.
     pub(super) fn series_menu(&self, ui: &mut egui::Ui, image: i64) -> Option<StackCmd> {
         use crate::shortcuts::display;
         let mut chosen = None;
         let stack = self.series.of(image).map(|k| &self.series.stacks[k]);
         let several = self.selection.len() > 1 && self.selection.contains(&image);
-        if stack.is_none() && !several {
-            return None;
-        }
-        ui.separator();
-        let mut item = |ui: &mut egui::Ui, c: StackCmd, text: &str, key: String, enabled: bool| {
-            if lr::menu_item(ui, text, &key, enabled) {
+        use crate::photo_menu_rows::Row;
+        use lr::Icon;
+        // `why`: greyed for this reason
+        let mut item = |ui: &mut egui::Ui, c: StackCmd, sign: Icon, text: &str, key: String, why: Option<&str>| {
+            if Row::new(sign, text).key_text(key).why(why.map(str::to_string)).show(ui) {
                 chosen = Some(c);
             }
         };
@@ -890,24 +952,22 @@ impl LibraryView {
             let display = |id: &str| if reach { display(id) } else { String::new() };
             // nothing to fold where the view shows the photo alone (only it of the stack shown, or "Ähnliche Fotos" /
             // "Duplikate", which show every photo on its own): greyed with the reason
-            match self.toggle_refused(image) {
-                Some(why) => {
-                    lr::menu_item_why(ui, toggle, &display("stack_toggle"), false, why);
-                }
-                None => item(ui, StackCmd::Toggle, toggle, display("stack_toggle"), true),
+            let folded = self.series.marks.get(&image).is_some_and(|m| m.collapsed);
+            item(ui, StackCmd::Toggle, if folded { Icon::ArrowsOutLineH } else { Icon::ArrowsInLineH }, toggle, display("stack_toggle"), self.toggle_refused(image));
+            item(ui, StackCmd::Review, Icon::Images, t.review, display("stack_review"), None);
+            item(ui, StackCmd::Cover, Icon::ImageSquare, crate::tr("Als Titelfoto"), display("stack_cover"), (s.top() == image).then(|| crate::tr("Ist schon das Titelfoto")));
+            item(ui, StackCmd::TakeOut, Icon::Minus, t.take_out, String::new(), None);
+            item(ui, StackCmd::Split, Icon::SplitH, t.split, String::new(), (s.images.first() == Some(&image)).then(|| crate::tr("Ist schon das erste Foto")));
+            if s.ordered {
+                item(ui, StackCmd::ResetOrder, Icon::ArrowCounterClockwise, crate::tr("Reihenfolge zurücksetzen"), String::new(), None);
             }
-            item(ui, StackCmd::Review, t.review, display("stack_review"), true);
-            item(ui, StackCmd::Cover, crate::tr("Als Titelfoto"), String::new(), s.top() != image);
-            item(ui, StackCmd::TakeOut, t.take_out, String::new(), true);
-            item(ui, StackCmd::Split, t.split, String::new(), s.images.first() != Some(&image));
-            item(ui, StackCmd::Dissolve, t.dissolve, display("stack_dissolve"), true);
+            item(ui, StackCmd::Dissolve, Icon::X, t.dissolve, display("stack_dissolve"), None);
             // "HDR zusammenfügen …" is the entry of the photo menu above (it takes the whole stack as sources)
         }
         if several {
             // a viewed folder: greyed with the reason (stacks live in the library)
             let refused = self.needs_library(&self.target());
-            let why = if refused { crate::tr(super::view_folder_guard::NEEDS_LIBRARY) } else { "" };
-            if lr::menu_item_why(ui, crate::tr("Als Stapel bündeln"), &display("stack_group"), !refused, why) {
+            if Row::new(Icon::Stack, crate::tr("Als Stapel bündeln")).key("stack_group").unless(!refused, crate::tr(super::view_folder_guard::NEEDS_LIBRARY)).show(ui) {
                 chosen = Some(StackCmd::Group);
             }
         }
@@ -923,6 +983,10 @@ impl LibraryView {
         // ⇧S comes as a menu command (menu.rs), everywhere: `stack_menu_command(StackMenu::ToggleAll)`
         if crate::shortcuts::pressed(ctx, "stack_group") {
             self.series_command(StackCmd::Group, active, actions);
+        }
+        if crate::shortcuts::pressed(ctx, "stack_cover") {
+            let a = self.stack_menu_command(StackMenu::Cover);
+            actions.extend(a);
         }
         if crate::shortcuts::pressed(ctx, "stack_dissolve") {
             self.series_command(StackCmd::Dissolve, active, actions);
@@ -1067,8 +1131,7 @@ impl LibraryView {
                 }
                 let cover = if sel.contains(&image) { image } else { sel[0] };
                 // capture order behind the cover
-                let time = |b: &i64| self.index.get(b).and_then(|&i| self.rows[i].capture.clone()).unwrap_or_default();
-                sel.sort_by_key(time);
+                sel.sort_by_key(|b| self.moment_of(b));
                 let n = sel.len();
                 self.series_change(move |db| ser::create(db, &sel, cover).map(|(c, _)| c), crate::trf!("Stapel aus {n} Fotos", n = n));
             }
@@ -1078,8 +1141,18 @@ impl LibraryView {
                 let label = kind_texts(self.series.stacks[k].kind).dissolve.to_string();
                 self.series_change(move |db| ser::dissolve(db, id), label);
             }
+            StackCmd::ResetOrder => {
+                if let Some(k) = k.filter(|&k| self.series.stacks[k].ordered) {
+                    self.series_order_reset(k);
+                }
+            }
             StackCmd::Cover => {
                 let Some(k) = k else { return };
+                // already on top (also a second key press before the write came back): nothing to change, no ⌘Z step
+                if self.series.stacks[k].top() == image {
+                    actions.push(Action::Status(crate::tr("Ist schon das Titelfoto").into()));
+                    return;
+                }
                 let id = self.series.stacks[k].id;
                 self.series.stacks[k].cover = Some(image);
                 self.refilter = true;
@@ -1157,13 +1230,12 @@ impl LibraryView {
             Ok(change) => {
                 b.manage.push(library_manage::Undo::Stack { label: label.clone(), change });
                 crate::series_job::changed();
-                actions.push(Action::Status(label.to_string()));
             }
             Err(e) => actions.push(Action::Status(crate::trf!("Stapel nicht geändert: {e}", e = e))),
         });
     }
 
-    /// Before an export, delete or move: does the target hold collapsed stacks with hidden photos? Then ask once
+    /// Before an export, delete, move or paste: does the target hold collapsed stacks with hidden photos? Then ask once
     /// (`true`: the question is open, the caller stops; the answer repeats the action).
     pub fn series_ask_scope(&mut self, kind: ScopeKind) -> bool {
         if std::mem::take(&mut self.series.answered) {
@@ -1194,6 +1266,9 @@ impl LibraryView {
             ScopeKind::Export => crate::tr("Exportieren"),
             ScopeKind::Delete => crate::tr("In den Papierkorb"),
             ScopeKind::Move => crate::tr("Verschieben"),
+            ScopeKind::Copy => crate::tr("Kopieren"),
+            ScopeKind::PasteSettings => crate::tr("Einstellungen einfügen"),
+            ScopeKind::PasteMetadata => crate::tr("Metadaten einfügen"),
         };
         let all = crate::trf!("Ganze Serie ({n} Fotos)", n = n_all);
         let mut only_top = false;
@@ -1217,6 +1292,15 @@ impl LibraryView {
             ScopeKind::Export => actions.push(Action::Export),
             ScopeKind::Delete => actions.push(Action::Delete),
             ScopeKind::Move => b.menu_move(ctx),
+            ScopeKind::Copy => b.menu_copy(ctx),
+            ScopeKind::PasteSettings => actions.push(Action::PasteSettings),
+            ScopeKind::PasteMetadata => {
+                // pasted right here: nothing asks again
+                b.series.answered = false;
+                if let Some(t) = b.paste_metadata(b.target()) {
+                    actions.push(Action::Status(t));
+                }
+            }
         };
         if only_top {
             self.series.ask = None;
@@ -1262,7 +1346,13 @@ impl LibraryView {
         let searching = now.shown != crate::series_job::Shown::Hidden;
         // with series: always the review backlog (the search's progress is in the title bar), so the number never
         // swaps with "sucht …" between the passes
-        let right = series_row_count(empty, open, &st.count);
+        let mut right = series_row_count(empty, open, &st.count);
+        // a narrow column has no room for the word beside the name: the number alone, the tooltip says what it counts
+        let width = |t: &str, font: egui::FontId| ui.painter().layout_no_wrap(t.to_string(), font, Color32::WHITE).size().x;
+        let taken = 28.0 + width(text, egui::TextStyle::Body.resolve(ui.style())) + 8.0;
+        if open > 0 && right.as_deref().is_some_and(|t| taken + width(t, egui::FontId::proportional(lr::UI_SIZE)) + 8.0 > ui.available_width()) {
+            right = Some(thousands(open));
+        }
         let (click, _, resp) = Self::list_row_icon(ui, Some(lr::Icon::CopySimple), text, right, self.source_marked(&Source::Series), 0, None, empty);
         if empty || searching {
             let mut tip = [st.title.as_str(), st.line.as_str()].iter().filter(|t| !t.is_empty()).copied().collect::<Vec<_>>().join(" · ");
@@ -1339,8 +1429,9 @@ impl LibraryView {
         match cmd {
             StackMenu::Review => self.series_command(StackCmd::Review, active, &mut actions),
             StackMenu::Group => self.series_command(StackCmd::Group, active, &mut actions),
-            StackMenu::Dissolve if self.series.of(active).is_none() => actions.push(Action::Status(crate::tr("Das Foto liegt in keiner Serie und keinem Stapel").into())),
+            StackMenu::Dissolve | StackMenu::Cover if self.series.of(active).is_none() => actions.push(Action::Status(crate::tr("Das Foto liegt in keiner Serie und keinem Stapel").into())),
             StackMenu::Dissolve => self.series_command(StackCmd::Dissolve, active, &mut actions),
+            StackMenu::Cover => self.series_command(StackCmd::Cover, active, &mut actions),
             StackMenu::ToggleAll | StackMenu::AcceptAll => {}
         }
         actions
@@ -1353,6 +1444,8 @@ pub enum StackMenu {
     Review,
     Group,
     Dissolve,
+    /// the active photo becomes the cover of its series or stack (⌥T)
+    Cover,
     ToggleAll,
     /// "Alle offenen Serien übernehmen …" (library_series_accept.rs)
     AcceptAll,
@@ -1509,27 +1602,43 @@ pub struct StripMark {
     pub tip: String,
     /// a click acts (otherwise greyed, the tooltip says why)
     pub usable: bool,
+    /// the cover of an expanded stack: its symbol stands before the number
+    pub cover: bool,
+}
+
+/// Room the cover symbol takes in a stack badge (glyph and gap to the number).
+const COVER_MARK_W: f32 = 13.0;
+
+/// Cover symbol of a stack badge, its ink starting at `left`.
+fn paint_cover(p: &egui::Painter, left: f32, cy: f32, color: Color32) {
+    crate::lr::paint_icon_flush_left(p, left, cy, 10.5, crate::lr::Icon::Image, color);
 }
 
 /// Rectangle of the stack number on a filmstrip cell, its bottom right corner at `corner`; `button`: at least 18 pt
 /// high (a click area).
-pub fn strip_number_rect(p: &egui::Painter, corner: egui::Pos2, text: &str, button: bool) -> egui::Rect {
-    let g = p.layout_no_wrap(text.to_string(), egui::FontId::proportional(9.5), crate::lr::gray(0xe8));
+pub fn strip_number_rect(p: &egui::Painter, corner: egui::Pos2, m: &StripMark, button: bool) -> egui::Rect {
+    let g = p.layout_no_wrap(m.text.clone(), egui::FontId::proportional(9.5), crate::lr::gray(0xe8));
     let h = if button { 18.0 } else { g.size().y + 2.0 };
-    egui::Rect::from_min_max(corner - egui::vec2(g.size().x + 8.0, h), corner)
+    let cover_w = if m.cover { COVER_MARK_W } else { 0.0 };
+    egui::Rect::from_min_max(corner - egui::vec2(g.size().x + 8.0 + cover_w, h), corner)
 }
 
 /// Stack number on a filmstrip cell in `r` (small, on a dark ground); `hot`: under the pointer (a button), `dim`: greyed.
-pub fn paint_strip_number(p: &egui::Painter, r: egui::Rect, text: &str, hot: bool, dim: bool) {
+pub fn paint_strip_number(p: &egui::Painter, r: egui::Rect, m: &StripMark, hot: bool, dim: bool) {
     // 1.7: like the badges of the grid cards (`PANEL_FLOAT`, text `TEXT_STRONG`) – in every theme legible on the photo
     // (the fixed black plaque carried the theme's dark text in Light)
     let col = if dim { crate::lr::TEXT_DIM() } else { crate::lr::TEXT_STRONG() };
-    let g = p.layout_no_wrap(text.to_string(), egui::FontId::proportional(9.5), col);
+    let g = p.layout_no_wrap(m.text.clone(), egui::FontId::proportional(9.5), col);
     p.rect_filled(r, 2.0, if hot { crate::lr::HOVER_FILL() } else { crate::lr::PANEL_FLOAT() });
     if hot {
         p.rect_stroke(r, 2.0, egui::Stroke::new(1.0, crate::lr::FIELD_STROKE()), egui::StrokeKind::Inside);
     }
-    p.galley(egui::pos2(r.left() + 4.0, r.center().y - g.size().y / 2.0), g, col);
+    let mut x = r.left() + 4.0;
+    if m.cover {
+        paint_cover(p, x, r.center().y, col);
+        x += COVER_MARK_W;
+    }
+    p.galley(egui::pos2(x, r.center().y - g.size().y / 2.0), g, col);
 }
 
 /// State from the marks of the shown photos.
@@ -1652,6 +1761,8 @@ fn tile_number(m: &Mark) -> String {
     if m.collapsed {
         // how many: "7", filtered "3 von 7" (not "3/7", which reads as a place like the numbers of an open stack)
         if m.shown < m.total { crate::trf!("{a} von {b}", a = m.shown, b = m.total) } else { m.total.to_string() }
+    } else if m.pos == 0 {
+        m.shown.to_string()
     } else {
         format!("{}/{}", m.pos, m.shown)
     }
@@ -1682,7 +1793,7 @@ mod tests {
     #[test]
     fn the_series_view_has_its_own_open_state() {
         // the view "Serien": one tile per series unless opened there; its stored state does not count there
-        let st = Stack { id: 1, kind: StackKind::Series, origin: "auto".into(), cover: None, cover_by_user: false, collapsed: false, reviewed: None, reason: Default::default(), day: None, images: vec![1, 2] };
+        let st = Stack { id: 1, kind: StackKind::Series, origin: "auto".into(), cover: None, cover_by_user: false, collapsed: false, reviewed: None, reason: Default::default(), day: None, images: vec![1, 2], ordered: false };
         let mut open = std::collections::HashSet::new();
         assert!(super::collapsed(&st, true, &open), "a tile in the view \"Serien\"");
         assert!(!super::collapsed(&st, false, &open), "elsewhere the stored state");
@@ -1750,6 +1861,7 @@ mod tests {
             reason: Default::default(),
             day: None,
             images: vec![1, 2],
+            ordered: false,
         }]);
         let with = height(&mut library);
         assert!(without > 0.0);
@@ -1773,7 +1885,7 @@ mod tests {
     }
 
     fn stack(id: i64, images: Vec<i64>, collapsed: bool) -> Stack {
-        Stack { id, kind: StackKind::Series, origin: "auto".into(), cover: Some(images[0]), cover_by_user: false, collapsed, reviewed: None, reason: Default::default(), day: None, images }
+        Stack { id, kind: StackKind::Series, origin: "auto".into(), cover: Some(images[0]), cover_by_user: false, collapsed, reviewed: None, reason: Default::default(), day: None, images, ordered: false }
     }
 
     /// The grid's numbers after filtering: (image, tile text) in grid order.
@@ -1869,6 +1981,27 @@ mod tests {
         assert!(!m.usable && m.tip.contains("bleiben aufgeklappt"), "{}", m.tip);
         assert_eq!(library.strip_double_click(3, true), None);
         assert!(!library.series.stacks[1].collapsed);
+    }
+
+    /// The cover of an expanded stack carries the cover symbol and says so in its tooltip (still two lines at most);
+    /// it follows a new cover at once, and a collapsed stack shows none (its tile stands for the cover).
+    #[test]
+    fn the_cover_of_an_open_stack_is_marked() {
+        let rows = rows_with_pairs(&[(1, "A", false), (2, "B", false), (3, "C", false)]);
+        let mut library = library_with(rows, vec![stack(1, vec![1, 2, 3], false)]);
+        library.sort_order = SortOrder::Name;
+        let all: Vec<usize> = (0..library.rows.len()).collect();
+        library.series_collapse(all.clone());
+        let covers = |l: &LibraryView| [1, 2, 3].map(|i| l.strip_mark(i).is_some_and(|m| m.cover));
+        assert_eq!(covers(&library), [true, false, false]);
+        let m = library.strip_mark(1).unwrap();
+        assert!(m.tip.starts_with("Titelfoto") && m.tip.lines().count() <= 2, "{}", m.tip);
+        assert!(!library.strip_mark(2).unwrap().tip.contains("Titelfoto"));
+        library.series.stacks[0].cover = Some(3);
+        assert_eq!(covers(&library), [false, false, true]);
+        library.series.stacks[0].collapsed = true;
+        library.series_collapse(all);
+        assert_eq!(covers(&library), [false, false, false]);
     }
 
     /// A member hidden by a filter: the shown ones are numbered 1…n of the shown; collapsed: "shown/all".
@@ -2477,7 +2610,7 @@ mod tests {
         let m = |file, order| Member { file, stack: 0, order };
         assert_eq!(shown_order(vec![m(30, 2), m(10, 0), m(20, 1), m(30, 2)]), [10, 20, 30]);
         let v = vec![(false, "B_03.CR2".to_string(), 3), (false, "b_01.CR2".to_string(), 1), (true, "B_02-HDR.dng".to_string(), 9), (false, "B_02.CR2".to_string(), 2)];
-        assert_eq!(file_order(v), [9, 1, 2, 3]);
+        assert_eq!(ser::file_order(v), [9, 1, 2, 3]);
     }
 
     /// Members of the open stack of the active photo are marked (bright bracket, taller end marks, bright number),

@@ -32,6 +32,19 @@ pub fn averaged(id: egui::TextureId) -> egui::TextureId {
     egui_wgpu::averaged(id)
 }
 
+/// Where to draw a finished picture of `size` pixels that lies in `rect` (points) at its own resolution: exactly its
+/// pixels, on whole pixels of the screen, so none of them is mixed with its neighbours (`rect` is moved by half a pixel
+/// at most). At any other size there is nothing to line up and `rect` stays as it is.
+pub fn on_pixels(rect: egui::Rect, size: egui::Vec2, pixels_per_point: f32) -> egui::Rect {
+    // (the shape of a preview is rounded to whole pixels: up to one pixel more or less is still its own resolution)
+    let off = rect.size() * pixels_per_point - size;
+    if off.x.abs() >= 1.0 || off.y.abs() >= 1.0 {
+        return rect;
+    }
+    let min = ((rect.center().to_vec2() * pixels_per_point - size * 0.5).round() / pixels_per_point).to_pos2();
+    egui::Rect::from_min_size(min, size / pixels_per_point)
+}
+
 /// Kernel at distance `d` (texels) for `ratio` texels per screen pixel.
 fn kernel(d: f32, ratio: f32, averaging: Averaging) -> f32 {
     if averaging == Averaging::Quick {

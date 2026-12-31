@@ -42,6 +42,8 @@ const SITE_LANGS = readJson(path.join(site, 'sprachen.json'))?.langs || {};
 // only languages marked live (sprachen.json) are delivered: a language in translation stays off the site
 const LANG_DIRS = Object.entries(SITE_LANGS).filter(([, l]) => l.prefix && l.live).map(([code, l]) => ({ code, dir: l.prefix.replace(/\/$/, '') }));
 const SITE_DIRS = { fonts: /\.(woff2|txt)$/, img: /\.(jpg|png|svg)$/, hilfe: /^[a-z0-9-]+\.html$|^(hilfe\.(js|css)|suche(-text)?\.js)$/ };
+// The articles (generated, German only) with their pictures and films; there is no folder while none is online.
+if (fs.existsSync(path.join(site, 'artikel'))) SITE_DIRS.artikel = /^[a-z0-9-]+\.(html|webp|jpg|png|mp4|webm)$|^artikel\.(css|js)$|^feed\.xml$/;
 const errors = [];
 const warnings = [];
 for (const { dir } of LANG_DIRS) SITE_DIRS[dir] = /^[a-z0-9-]+\.html$|^suche(-text)?\.js$/;
@@ -218,6 +220,7 @@ function checkSite() {
       errors.push(`${f.rel}: loads from another address: ${m[0].slice(0, 100)}`);
     }
     if (/@import|url\(\s*["']?https?:/i.test(html)) errors.push(`${f.rel}: loads a resource from another address (CSS)`);
+    if (/<meta\b[^>]*\bdata-draft\b/i.test(html)) errors.push(`${f.rel}: is a draft (preview of the articles), not for the site`);
     if (BEACON_ANY.test(html)) errors.push(`${f.rel}: mentions the analytics host (Web Analytics is off: no page may carry its script)`);
   }
   // no delivered file (pages, scripts, workers, data) names the analytics host
@@ -245,7 +248,7 @@ function checkSite() {
   }
   // other languages: the same core pages, the search data, <html lang>, and every hreflang/canonical points to a page that exists
   const rels = new Set(files.map((f) => f.rel));
-  const pageOfUrl = (u) => { const p = u.replace(/^https?:\/\/[^/]+/, '').replace(/^\//, ''); return p === '' || p.endsWith('/') ? p + 'index.html' : p + '.html'; };
+  const pageOfUrl = (u) => { const p = u.replace(/^https?:\/\/[^/]+/, '').replace(/^\//, ''); return p === '' || p.endsWith('/') ? p + 'index.html' : /\.xml$/.test(p) ? p : p + '.html'; };
   for (const { code, dir } of LANG_DIRS) {
     for (const need of ['index.html', 'datenschutz.html', 'impressum.html', 'hilfe.html', 'hilfe/suche.js', 'hilfe/suche-text.js']) {
       if (!rels.has(`${dir}/${need}`)) errors.push(`site: ${dir}/${need} missing (language ${code})`);
@@ -356,7 +359,7 @@ function pagePatterns() {
   // a folder below another one with pages (en/hilfe under en) is covered by the outer pattern ("*" crosses slashes; a
   // rule that another makes redundant is an error in wrangler): its asset extensions are excluded at the outer one
   const outer = (dir) => withPages.find((o) => o !== dir && dir.startsWith(`${o}/`));
-  for (const dir of withPages) {
+  for (const dir of dirs.keys()) { // folders without pages too (pictures and films of an article)
     const o = outer(dir);
     if (o) for (const e of dirs.get(dir)) dirs.get(o).add(e);
   }

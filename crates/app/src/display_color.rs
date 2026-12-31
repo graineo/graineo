@@ -16,6 +16,7 @@
 //! The computed pixels stay untouched: only how macOS shows the finished
 //! framebuffer values on screen changes (export, histogram, color picker stay the same).
 
+use crate::native_window::Which;
 #[cfg(target_os = "macos")]
 use std::sync::OnceLock;
 
@@ -39,38 +40,77 @@ fn mode() -> Mode {
     })
 }
 
-/// Call every frame from `App::ui`: sets the color space of the window's Metal layer.
-pub fn apply(frame: &eframe::Frame) {
+/// Every pass of a window, before it is drawn: its picture in the profile of the monitor it is on (macOS: the colour
+/// space of its Metal layer, elsewhere egui's shader).
+pub fn apply(which: Which) {
     #[cfg(target_os = "macos")]
-    mac::apply(frame, mode());
-    #[cfg(not(any(target_os = "macos", target_family = "wasm")))]
-    crate::display_profile::apply(frame);
+    if let Some(window) = which.window() {
+        mac::apply(&window, mode());
+    }
+    #[cfg(not(target_family = "wasm"))]
+    crate::display_profile::apply(which);
+    #[cfg(target_family = "wasm")]
+    let _ = which;
 }
 
 /// Every frame: the window asks for EDR (brightness above SDR white) only while an HDR photo is shown. wgpu turns
 /// EDR on for the extended float surface; colours beyond sRGB need no EDR (extended sRGB below 0 / above 1 in
 /// colour, values up to white). Logs the state of the window layer on change (format, colour space, EDR).
-pub fn set_edr(frame: &eframe::Frame, on: bool) {
+pub fn set_edr(which: Which, on: bool) {
     #[cfg(target_os = "macos")]
-    mac::set_edr(frame, on);
+    if let Some(window) = which.window() {
+        mac::set_edr(which, &window, on);
+    }
     #[cfg(not(target_os = "macos"))]
-    let _ = (frame, on);
+    let _ = (which, on);
+}
+
+/// Brightness over SDR white the screen of a window shows now and at most (1 = SDR only).
+pub fn headroom(which: Which) -> (f32, f32) {
+    // Test hook: GRAINEO_HDR_HEADROOM=<factor>[,<factor>] pretends the display has this headroom (the second one: the
+    // display of the second window)
+    if let Some(h) = engine::env::var("GRAINEO_HDR_HEADROOM").ok().and_then(|v| test_headroom(&v, which)) {
+        return (h, h);
+    }
+    #[cfg(target_os = "macos")]
+    return mac::headroom(which);
+    #[cfg(not(target_os = "macos"))]
+    (1.0, 1.0)
+}
+
+fn test_headroom(spec: &str, which: Which) -> Option<f32> {
+    let n: Vec<f32> = spec.split(',').map(|v| v.trim().parse().ok()).collect::<Option<_>>()?;
+    let i = if which == Which::Second { n.len().min(2) - 1 } else { 0 };
+    Some(n[i].max(1.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_window_has_the_headroom_of_its_own_screen() {
+        for (spec, main, second) in [("4", Some(4.0), Some(4.0)), ("4, 1", Some(4.0), Some(1.0)), ("0.5,2", Some(1.0), Some(2.0)), ("x", None, None), ("", None, None)] {
+            assert_eq!((test_headroom(spec, Which::Main), test_headroom(spec, Which::Second)), (main, second), "{spec}");
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
 mod mac {
-    use super::Mode;
+    use super::{Mode, Which};
     use objc2::rc::Retained;
     use objc2::msg_send;
     use objc2_core_graphics::{kCGColorSpaceSRGB, CGColorSpace};
     use objc2_foundation::NSObject;
     use objc2_quartz_core::{CALayer, CAMetalLayer};
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use winit::window::Window;
 
     /// Finds the `CAMetalLayer` that wgpu (via raw-window-metal) attached to the view:
     /// either the root layer itself or a direct sublayer.
-    fn metal_layer(frame: &eframe::Frame) -> Option<Retained<CAMetalLayer>> {
-        let handle = frame.window_handle().ok()?;
+    fn metal_layer(window: &Window) -> Option<Retained<CAMetalLayer>> {
+        let handle = window.window_handle().ok()?;
         let RawWindowHandle::AppKit(h) = handle.as_raw() else { return None };
         // SAFETY: AppKit handle from winit, valid NSView; we are on the main thread (App::ui).
         let view: &NSObject = unsafe { h.ns_view.cast().as_ref() };
@@ -83,10 +123,36 @@ mod mac {
         subs.iter().find_map(|l| l.downcast::<CAMetalLayer>().ok())
     }
 
-    pub fn set_edr(frame: &eframe::Frame, on: bool) {
+    /// Headroom of the screen of a window. While the main window is the only one, that of the screen with the keyboard
+    /// focus, as always.
+    pub fn headroom(which: Which) -> (f32, f32) {
+        use objc2::class;
+        let own = (which == Which::Second || crate::second_window::is_open()).then(|| which.window().and_then(|w| screen_of(&w))).flatten();
+        // SAFETY: main thread; plain reads of NSScreen
+        unsafe {
+            let Some(s) = own.or_else(|| msg_send![class!(NSScreen), mainScreen]) else { return (1.0, 1.0) };
+            let now: f64 = msg_send![&*s, maximumExtendedDynamicRangeColorComponentValue];
+            let possible: f64 = msg_send![&*s, maximumPotentialExtendedDynamicRangeColorComponentValue];
+            (now.max(1.0) as f32, possible.max(1.0) as f32)
+        }
+    }
+
+    /// The `NSScreen` with the largest part of the window.
+    fn screen_of(window: &Window) -> Option<Retained<NSObject>> {
+        let handle = window.window_handle().ok()?;
+        let RawWindowHandle::AppKit(h) = handle.as_raw() else { return None };
+        // SAFETY: AppKit handle from winit, valid NSView; main thread
+        unsafe {
+            let view: &NSObject = h.ns_view.cast().as_ref();
+            let window: Option<Retained<NSObject>> = msg_send![view, window];
+            msg_send![&*window?, screen]
+        }
+    }
+
+    pub fn set_edr(which: Which, window: &Window, on: bool) {
         use std::sync::Mutex;
-        static SHOWN: Mutex<Option<String>> = Mutex::new(None);
-        let Some(layer) = metal_layer(frame) else { return };
+        static SHOWN: Mutex<[Option<String>; 2]> = Mutex::new([None, None]);
+        let Some(layer) = metal_layer(window) else { return };
         if layer.wantsExtendedDynamicRangeContent() != on {
             layer.setWantsExtendedDynamicRangeContent(on);
         }
@@ -94,15 +160,16 @@ mod mac {
         let name = layer.colorspace().and_then(|c| CGColorSpace::name(Some(&c))).map(|n| n.to_string()).unwrap_or_else(|| "none".into());
         let state = format!("pixel format {}, colour space {name}, EDR {}", { let f: usize = unsafe { msg_send![&*layer, pixelFormat] }; f }, layer.wantsExtendedDynamicRangeContent());
         if let Ok(mut g) = SHOWN.lock() {
-            if g.as_deref() != Some(state.as_str()) {
-                engine::log(&format!("display layer: {state}"));
-                *g = Some(state);
+            let shown = &mut g[which as usize];
+            if shown.as_deref() != Some(state.as_str()) {
+                engine::log(&format!("display layer{}: {state}", if which == Which::Second { " of the second window" } else { "" }));
+                *shown = Some(state);
             }
         }
     }
 
-    pub fn apply(frame: &eframe::Frame, mode: Mode) {
-        let Some(layer) = metal_layer(frame) else { return };
+    pub fn apply(window: &Window, mode: Mode) {
+        let Some(layer) = metal_layer(window) else { return };
         let has = layer.colorspace().is_some();
         match mode {
             Mode::Srgb if !has => {

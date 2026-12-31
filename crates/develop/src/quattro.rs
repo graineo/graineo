@@ -19,6 +19,7 @@
 //!    (`ColorModeCalibration`): counts = ISO · CC(WB) · CMCM(mode) · diag(WB · n2c) · x.
 //!    Our output stage (`render_counts`) runs on that with the Quattro tone curve.
 
+use pools::compute_path;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
@@ -2551,12 +2552,13 @@ fn grid_counts(cal: &Calibration, mode: Option<&str>, grid: &GridColour, w: usiz
         let contrast = lce_applies(cal.iso_gain * cal.sensor_iso)
             .then(|| ((ENC_SCALE * cal.count_scale * cal.sensor_iso / 100.0) as f32, &crate::quattro_color::CONTRAST_GAINS[..], crate::quattro_color::CONTRAST_SOFT));
         let job = crate::quattro_grid_gpu::GridJob { cells: &cg, top_cells: &top_cells, gw, gh, top: c.top, black: c.black, gain: (cal.count_scale * cal.wb_gain[2]) as f32, w, h, limited: grid.limited, floor, add, contrast };
-        if let Some((data, buffer)) = crate::quattro_grid_gpu::run(&job) {
+        if let Some((data, buffer)) = compute_path::on_card(pools::Stage::QuattroGrid, || crate::quattro_grid_gpu::run(&job)) {
             return (data, Some(buffer));
         }
     }
     // the processor (only here: the card job enlarges on the card itself, and these four full-size planes were computed
     // and thrown away in front of it)
+    let _step = compute_path::on_processor(pools::Stage::QuattroGrid, None);
     let enlarge = if grid.limited { crate::quattro_nr::enlarge_limited } else { crate::quattro_nr::enlarge };
     let up: [Vec<f32>; 3] = std::array::from_fn(|c| enlarge(&cg.chunks_exact(3).map(|p| p[c]).collect::<Vec<_>>(), gw, gh, w, h));
     let t_up = enlarge(&grid.data.iter().map(|p| p[2] * g[2]).collect::<Vec<_>>(), gw, gh, w, h);

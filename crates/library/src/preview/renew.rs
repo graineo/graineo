@@ -68,6 +68,19 @@ pub(crate) fn note(tx: &Connection, file: i64, size: i64, mtime: Option<i64>) ->
     Ok(true)
 }
 
+/// These files got new settings while their originals were not reachable: their previews are developed again once the
+/// drive is back. A note already there covers this too.
+pub fn note_edited(db: &Db, files: &[i64]) -> rusqlite::Result<()> {
+    db.write_block(|tx, _| {
+        for file in files {
+            tx.prepare_cached("INSERT OR IGNORE INTO info(name, value) SELECT ?1 || id, ifnull(size, 0) || ':' || ifnull(mtime, 0) || ':' FROM file WHERE id = ?2")?.execute(params![PREFIX, file])?;
+        }
+        Ok::<_, rusqlite::Error>(())
+    })?;
+    wake();
+    Ok(())
+}
+
 /// A file whose previews may show an earlier state.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Stale {

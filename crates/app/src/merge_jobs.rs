@@ -14,6 +14,11 @@ pub(crate) fn arrived(jobs: Vec<MergeJob>) {
     *JOBS.lock().unwrap_or_else(|e| e.into_inner()) = jobs;
 }
 
+/// The merge of `file` ended (the next list comes a moment later).
+pub(crate) fn ended(file: i64) {
+    JOBS.lock().unwrap_or_else(|e| e.into_inner()).retain(|j| j.file != file);
+}
+
 /// The merges running now, as last delivered.
 pub(crate) fn jobs() -> Vec<MergeJob> {
     JOBS.lock().unwrap_or_else(|e| e.into_inner()).clone()
@@ -22,6 +27,11 @@ pub(crate) fn jobs() -> Vec<MergeJob> {
 /// Does a merge of `file` run (as last delivered)?
 pub(crate) fn running(file: i64) -> bool {
     JOBS.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|j| j.file == file)
+}
+
+/// Does the user hold the merge of `file`?
+pub(crate) fn held(file: i64) -> bool {
+    JOBS.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|j| j.file == file && j.held)
 }
 
 /// Does any merge run?

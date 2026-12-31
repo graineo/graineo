@@ -339,12 +339,12 @@ impl crate::App {
     fn panels_shown(&self, darkroom: bool) -> Vec<Panel> {
         let mut v = Vec::new();
         if darkroom {
-            if !self.darkroom.image_only {
+            if self.print_room.open || !self.area_image_only() {
                 if self.area_left_open() {
                     v.push(Panel::Left);
                 }
                 // Print has the page overview on the right, not a panel of this width
-                if !self.print_room.open && self.darkroom_right_shown() {
+                if !self.print_room.open && if self.merge_area_active() { !self.merge_area.right_closed } else { self.darkroom_right_shown() } {
                     v.push(Panel::Right);
                 }
             }
@@ -391,13 +391,13 @@ impl crate::App {
 
     pub(crate) fn request_panel_space(&mut self, panel: Panel) -> bool {
         if self.can_open_panel(panel) { return true; }
-        self.notes.done(crate::tr("Nicht genug Platz").to_string(), self.egui_ctx.input(|i| i.time));
+        self.notes.fault(crate::activity::Fault::new(crate::tr("Nicht genug Platz"), ""));
         false
     }
 
     /// Once per frame before the panels: the widths to draw with ([`fit`]).
     pub(crate) fn fit_panels(&mut self, ctx: &egui::Context, darkroom: bool, full: bool) {
-        crate::layout_probe::begin_frame(if self.print_room.open { "print" } else if darkroom { "darkroom" } else if self.in_grid() { "photos-grid" } else { "photos-single" });
+        crate::layout_probe::begin_frame(if self.print_room.open { "print" } else if self.merge_area_active() { "merge" } else if darkroom { "darkroom" } else if self.in_grid() { "photos-grid" } else { "photos-single" });
         if RESET.swap(false, std::sync::atomic::Ordering::Relaxed) {
             self.panel_widths = Widths::default();
         }
@@ -541,7 +541,7 @@ mod tests {
     #[test]
     fn photo_min_holds_the_toolbar() {
         // view (5 cells), "MEHR", zoom percentage, notice place, two zone gaps, plan gaps and the bar's margin
-        let toolbar = lr::bar_cells_width(5, lr::BAR_CELL) + crate::toolbar_plan::MORE_W + crate::photo_toolbar::zoom_group_width(true) + 20.0 + 2.0 * 12.0 + 3.0 * crate::toolbar_plan::GAP + 8.0;
+        let toolbar = lr::bar_cells_width(5, lr::BAR_CELL) + crate::toolbar_plan::MORE_W + crate::photo_toolbar::zoom_group_width(true, true) + 20.0 + 2.0 * 12.0 + 3.0 * crate::toolbar_plan::GAP + 8.0;
         assert!(toolbar <= PHOTO_MIN, "toolbar needs {toolbar}");
         assert!(toolbar > PHOTO_MIN - 40.0, "PHOTO_MIN is not much more than the toolbar needs ({toolbar})");
     }

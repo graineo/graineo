@@ -512,8 +512,9 @@ pub fn empty_state(enabled: bool, shown: Shown, passed: bool, throttled: bool) -
 /// Keys of the series named in the card of the view "Serien" (from `shortcuts.rs`, never by hand).
 pub fn help_controls() -> String {
     crate::trf!(
-        "Eigener Stapel: Foto → Als Stapel bündeln ({g}) · Sichten: Foto → Serie sichten ({r})",
+        "Eigener Stapel: Foto → Als Stapel bündeln ({g}) · Titelfoto: Foto → Als Titelfoto ({c}) · Sichten: Foto → Serie sichten ({r})",
         g = crate::shortcuts::display("stack_group"),
+        c = crate::shortcuts::display("stack_cover"),
         r = crate::shortcuts::display("stack_review")
     )
 }

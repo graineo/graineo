@@ -26,6 +26,8 @@ type Then = Box<dyn FnOnce(&mut LibraryView, &mut Vec<Action>) + Send>;
 pub struct Loaded {
     /// order of the loads (a newer one replaces an older one, never the other way round)
     seq: u64,
+    /// RAW+JPEG together while the dates were counted
+    together: bool,
     /// rating changes up to this number were certainly in the database when the load began
     settled: u64,
     /// the quick collection may be taken over (no write of it was pending or sent meanwhile)
@@ -39,11 +41,15 @@ pub struct Loaded {
     /// selection folders (root, relative path), `library::folder_model`
     selections: HashSet<(i64, String)>,
     collections: Vec<Collection>,
+    collection_pairs: HashMap<i64, usize>,
     keywords: Vec<Keyword>,
     last_run: Option<i64>,
     quick: (Option<i64>, HashSet<i64>),
     /// RAWs of the RAW+JPEG pairs that show their JPEG (`library::pair_version`)
     pair_jpeg: HashSet<i64>,
+    /// what is merged of what (library_merges.rs), and how often that was read again when the load began
+    merges: super::library_merges::Merges,
+    merges_read: u64,
     /// keyword assignments per image, if the column filters are in use
     facet_keywords: Option<HashMap<i64, Vec<i64>>>,
     stats: Stats,
@@ -93,10 +99,10 @@ impl Stats {
 }
 
 /// "By date" from the capture times (`2026-09-19T13:03:00`), newest first; plus the number without a date.
-pub(super) fn dates_of(rows: &[Row]) -> (Vec<DateYear>, usize) {
+pub(super) fn dates_of(rows: &[Row], together: bool) -> (Vec<DateYear>, usize) {
     let mut m: BTreeMap<&str, BTreeMap<&str, BTreeMap<&str, usize>>> = Default::default();
     let mut without = 0;
-    for z in rows.iter().filter(|z| z.folder != VIEW_FOLDER) {
+    for z in rows.iter().filter(|z| z.folder != VIEW_FOLDER && !super::library_photo_count::with_its_raw(z, together)) {
         match z.capture.as_deref().filter(|a| a.len() >= 10 && a.is_char_boundary(10)) {
             Some(a) => *m.entry(&a[..4]).or_default().entry(&a[..7]).or_default().entry(&a[..10]).or_default() += 1,
             None => without += 1,
@@ -118,10 +124,13 @@ pub(super) fn dates_of(rows: &[Row]) -> (Vec<DateYear>, usize) {
 pub struct Ticket {
     counter: Arc<AtomicU64>,
     facets: bool,
+    /// RAW+JPEG together: a pair counts once
+    together: bool,
     settled: u64,
     quick_sent: Option<u64>,
     /// the preview store, until its keys of before 1.8.1 are moved ([`library::preview::legacy_keys`])
     previews: Option<Arc<library::preview::Cache>>,
+    merges_read: u64,
 }
 
 impl Ticket {
@@ -174,9 +183,14 @@ impl Ticket {
         }
         let mut stats = Stats::default();
         stats.add(&rows);
-        let dates = dates_of(&rows);
+        let dates = dates_of(&rows, self.together);
+        let collection_pairs = super::library_photo_count::pairs_in_collections(db, &rows);
+        let merges = super::library_merges::Merges::read(db, &rows).unwrap_or_default();
         Ok(Loaded {
             seq,
+            merges,
+            merges_read: self.merges_read,
+            together: self.together,
             settled: self.settled,
             quick_sent: self.quick_sent,
             rows,
@@ -186,6 +200,7 @@ impl Ticket {
             folder,
             selections,
             collections,
+            collection_pairs,
             keywords,
             last_run,
             quick,
@@ -248,7 +263,7 @@ impl LibraryView {
     pub fn load_ticket(&self) -> Ticket {
         let pending = self.quick_pending.load(Ordering::SeqCst) > 0;
         let previews = self.preview_cache().filter(|c| !library::preview::legacy_keys::done(c));
-        Ticket { counter: self.loader.counter.clone(), facets: self.facets.is_some() || self.facets_job.is_some(), settled: self.loader.rating_settled, quick_sent: (!pending).then_some(self.loader.quick_sent), previews }
+        Ticket { counter: self.loader.counter.clone(), facets: self.facets.is_some() || self.facets_job.is_some(), together: self.stack, settled: self.loader.rating_settled, quick_sent: (!pending).then_some(self.loader.quick_sent), previews, merges_read: self.merges_read }
     }
 
     /// Re-read everything from the database (after import/sync, …) – in the background; the result is adopted in a later
@@ -437,6 +452,7 @@ impl LibraryView {
         self.folder = l.folder;
         self.selections = l.selections;
         self.set_collections(l.collections);
+        self.collection_pairs = l.collection_pairs;
         self.keywords = l.keywords;
         self.last_run = l.last_run;
         // quick collection: only if nothing of it was written in the meantime (the display is ahead then)
@@ -444,7 +460,9 @@ impl LibraryView {
             (self.quick_id, self.quick) = l.quick;
         }
         self.pair_loaded(l.pair_jpeg);
-        self.build_tree_with(Some(l.dates));
+        self.merges_loaded(l.merges, l.merges_read);
+        // (the switch "zusammen | einzeln" moved while this load ran: its dates are counted again)
+        self.build_tree_with(Some(l.dates).filter(|_| l.together == self.stack));
         (self.cameras, self.formats, self.years) = stats.finish();
         // rebuild the column filters; the selection is kept (via the names)
         if let Some(g) = self.take_facets_state() {
@@ -593,7 +611,7 @@ mod apple_photos_tests {
         let both = db.create_collection("Both").unwrap();
         db.add_to_collection(both, &[1, 2]).unwrap();
         db.quick_set(&[1, 2], true).unwrap();
-        let ticket = Ticket { counter: Arc::default(), facets: false, settled: 0, quick_sent: None, previews: None };
+        let ticket = Ticket { counter: Arc::default(), facets: false, together: true, settled: 0, quick_sent: None, previews: None, merges_read: 0 };
         let was = crate::apple_photos_ui::an();
         let mut seen = Vec::new();
         for on in [false, true] {

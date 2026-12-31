@@ -158,7 +158,7 @@ fn x3f(file: &Path, out: Option<PathBuf>) -> Result<(), String> {
     println!("SIZE\tbase\t{}\t{}", base.width, base.height);
     println!("HASH\tspphash\t{:016x}", fnv_f32(&base.data));
     drop(base);
-    let full = session.render_full(&s);
+    let full = session.render_full(&s).expect("exact base");
     c.stage("full-image");
     println!("SIZE\tfull\t{}\t{}", full.width, full.height);
     println!("HASH\tfull\t{:016x}", fnv_u16(&full.data));

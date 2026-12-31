@@ -1,7 +1,7 @@
 //! The toolbar below the photo (1.7, Develop and the darkroom): one surface over the full width of the photo area,
 //! exactly [`lr::TOOLBAR_H`] high, borderless cells of [`lr::BAR_CELL`]. Left the view (and, room permitting, flag,
 //! stars and labels), in the middle the overlays (in the darkroom also its tools, then "MEHR" for what gave way),
-//! right the condition mark, the rotation and the zoom: fit, −, the percentage, +. A click on the percentage
+//! right the condition mark, the rotation and the zoom: navigator, fit, −, the percentage, +. A click on the percentage
 //! switches between fit and 100 % like Z (the small arrow next to it lists the steps). Groups that do not fit move
 //! whole into "MEHR" in a fixed rank (toolbar_plan.rs); nothing ever overlaps.
 
@@ -24,10 +24,12 @@ pub(crate) const STEPS_W: f32 = 14.0;
 /// Width reserved for the condition mark (always kept, so nothing moves when it appears).
 const NOTICE_W: f32 = 20.0;
 
-/// Width of the zoom group: fit, −, percentage with its arrow, + (only percentage and arrow when `compact`).
-pub fn zoom_group_width(compact: bool) -> f32 {
+/// Width of the zoom group: navigator, fit, −, percentage with its arrow, + (only percentage and arrow when `compact`;
+/// without the navigator in the comparison, which has none).
+pub fn zoom_group_width(compact: bool, navigator: bool) -> f32 {
     let pct = PCT_W + STEPS_W;
-    if compact { pct } else { 3.0 * lr::BAR_CELL + pct + 3.0 * lr::BAR_CELL_GAP }
+    let cells = if navigator { 4.0 } else { 3.0 };
+    if compact { pct } else { cells * (lr::BAR_CELL + lr::BAR_CELL_GAP) + pct }
 }
 
 /// Left edge of the middle zone: centred in the bar, pushed aside so that it keeps [`ZONE_GAP`] to both sides.
@@ -78,7 +80,7 @@ impl App {
             Group::Labels => lr::bar_cells_width(5, SMALL_CELL),
             Group::Rotate => lr::bar_cells_width(2, lr::BAR_CELL),
             Group::Overlays => lr::bar_cells_width(7, lr::BAR_CELL),
-            Group::ZoomButtons => zoom_group_width(false) - zoom_group_width(true),
+            Group::ZoomButtons => zoom_group_width(false, true) - zoom_group_width(true, true),
             Group::Darkroom => darkroom_w,
         };
         let mut groups: Vec<(Group, f32)> = [Group::View, Group::ZoomButtons, Group::Flag, Group::Stars, Group::Labels, Group::Rotate, Group::Overlays].iter().map(|g| (*g, width_of(*g))).collect();
@@ -94,7 +96,7 @@ impl App {
         let people_w = people_label.as_ref().map_or(0.0, |t| ui.painter().layout_no_wrap(t.clone(), egui::TextStyle::Button.resolve(ui.style()), lr::TEXT()).size().x + 20.0 + GROUP_GAP);
         let proof_note = crate::proof::note().map(|n| n.to_string());
         let proof_w = proof_note.as_ref().map_or(0.0, |t| ui.painter().layout_no_wrap(t.clone(), egui::TextStyle::Body.resolve(ui.style()), lr::TEXT()).size().x + GROUP_GAP);
-        let mut fixed = vec![zoom_group_width(true), NOTICE_W];
+        let mut fixed = vec![zoom_group_width(true, true), NOTICE_W];
         if people_w > 0.0 { fixed.push(people_w - GROUP_GAP); }
         if proof_w > 0.0 { fixed.push(proof_w - GROUP_GAP); }
         if outdated {
@@ -137,7 +139,7 @@ impl App {
         let left_end = if x > bar.left() { x - GROUP_GAP } else { bar.left() };
 
         // right: zoom at the edge, then the rotation and the condition mark
-        let zw = zoom_group_width(self.zoom_compact);
+        let zw = zoom_group_width(self.zoom_compact, true);
         let mut right = bar.right() - zw;
         group(self, ui, place(right, zw), loaded, "zoom", &mut |app, ui| app.zoom_menu(ui));
         if has(Group::Rotate) {
@@ -372,7 +374,8 @@ mod tests {
 
     #[test]
     fn zoom_group_widths() {
-        assert_eq!(zoom_group_width(true), PCT_W + STEPS_W);
-        assert!(zoom_group_width(false) > zoom_group_width(true) + 3.0 * lr::BAR_CELL);
+        assert_eq!(zoom_group_width(true, true), PCT_W + STEPS_W);
+        assert!(zoom_group_width(false, false) > zoom_group_width(true, false) + 3.0 * lr::BAR_CELL);
+        assert_eq!(zoom_group_width(false, true) - zoom_group_width(false, false), lr::BAR_CELL + lr::BAR_CELL_GAP);
     }
 }

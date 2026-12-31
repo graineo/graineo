@@ -18,7 +18,7 @@ fn effect(path: &std::path::Path, nr: (f64, f64)) -> f64 {
     let render = |s: &Settings| {
         let mut session = develop::Session::open_for(path, s).expect("open");
         session.ensure_spp(s).expect("base");
-        session.render_full(s)
+        session.render_full(s).expect("exact base")
     };
     let (a, b) = (render(&standard), render(&variant));
     compare(&a, &b).expect("comparison").de_mean
@@ -64,7 +64,7 @@ fn the_intensity_makes_the_look_visible_on_classic_photos() {
             let s = Settings { variant: RenderVariant::Foveon2003, profile_amount: amount, sigma_engine: Some(develop::spp::SppEngine::Reference), ..Default::default() };
             let mut session = develop::Session::open_for(&path, &s).expect("open");
             session.ensure_spp(&s).expect("base");
-            session.render_full(&s)
+            session.render_full(&s).expect("exact base")
         };
         let (zero, full) = (at(0.0), at(1.0));
         let de = compare(&zero, &full).expect("comparison").de_mean;

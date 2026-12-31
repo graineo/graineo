@@ -36,6 +36,7 @@ pub(super) fn menu(ui: &mut egui::Ui, imp: &mut Import, pick: &mut side::Picks) 
     ui.set_min_width(260.0);
     let current = imp.source.clone();
     let mut any = false;
+    let mut copied = false;
     for card in imp.cards.clone() {
         any = true;
         let (r, eject) = row(ui, LineIcon::Drive, &folder_name(&card), current.as_ref() == Some(&card), true);
@@ -55,6 +56,10 @@ pub(super) fn menu(ui: &mut egui::Ui, imp: &mut Import, pick: &mut side::Picks) 
     if !imp.cameras.rows().is_empty() {
         any = true;
         camera::sources(ui, imp, pick, &|ui, name, chosen| row(ui, LineIcon::Camera, name, chosen, false).0);
+    }
+    if let Some(m) = imp.cameras.missing() {
+        any = true;
+        copied = camera_install::show(ui, &m);
     }
     if any {
         ui.separator();
@@ -81,6 +86,12 @@ pub(super) fn menu(ui: &mut egui::Ui, imp: &mut Import, pick: &mut side::Picks) 
     lr::hover_tip(ui, &r, "Fotos und Bewertungen aus einem Capture-One-Katalog übernehmen (eigenes Fenster)");
     if r.clicked() {
         pick.capture_one = true;
+    }
+    // every other click in the menu closes it; after copying the check mark stays to be seen (the click that opened
+    // the menu lies outside)
+    let area = ui.min_rect();
+    if !copied && ui.input(|i| i.pointer.any_click() && i.pointer.interact_pos().is_some_and(|p| area.contains(p))) {
+        ui.close();
     }
 }
 

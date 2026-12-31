@@ -13,12 +13,15 @@ pub struct MergeJob {
     pub overall: f32,
     /// remaining seconds when read (after the first 5 %)
     pub remaining: Option<f32>,
+    /// the user holds it
+    #[serde(default)]
+    pub held: bool,
 }
 
 impl MergeJob {
     /// Engine side: the view of one job of `rawdev::merged`.
     pub fn of(j: &rawdev::merged::Status) -> Self {
-        MergeJob { file: j.file, name: j.name.clone(), overall: j.overall(), remaining: j.remaining_secs() }
+        MergeJob { file: j.file, name: j.name.clone(), overall: j.overall(), remaining: j.remaining_secs(), held: j.held }
     }
 }
 
@@ -56,6 +59,9 @@ pub struct MergeStatus {
     /// the motion plane of `base_key` (asked for once per base): `Some(None)` = the base has none, `None` = not
     /// asked or not computed yet
     pub motion: Option<Option<(Vec<f32>, usize, usize)>>,
+    /// focus stack: the depth map of the result `key`, corrections included ([`rawdev::focus_merged::depth`]), when asked
+    /// for and there
+    pub depth: Option<(Vec<[f32; 3]>, usize, usize)>,
     /// `recipe_changed` count the request was sent under (an older answer carries an outdated recipe)
     pub revision: u64,
     /// every merge running now, of any photo (title bar, quitting, the automatic steps: `merge_jobs` of the app)
@@ -71,7 +77,7 @@ fn merge_files(file: i64) -> Stored {
 }
 
 /// The engine's part of `Job::MergeStatus` (`file` -1: only the running jobs).
-pub fn read_status(file: i64, key: String, base_key: String, motion: bool, revision: u64) -> MergeStatus {
+pub fn read_status(file: i64, key: String, base_key: String, (motion, depth): (bool, bool), revision: u64) -> MergeStatus {
     let all = rawdev::merged::jobs();
     let jobs: Vec<MergeJob> = all.iter().map(MergeJob::of).collect();
     if file < 0 {
@@ -80,14 +86,38 @@ pub fn read_status(file: i64, key: String, base_key: String, motion: bool, revis
     let job = all.iter().find(|j| j.file == file).map(|j| (j.phase, j.fraction, j.overall()));
     let stored = merge_files(file);
     let stored_full_cached = stored.key.as_deref().is_some_and(rawdev::merged::cached);
+    let depth = depth.then(|| rawdev::focus_merged::depth(&key)).flatten().map(|m| (m.px, m.w, m.h));
     let motion = motion
         .then(|| match rawdev::merged::motion(&base_key) {
             Some((m, w, h)) => Some(Some((m.to_vec(), w, h))),
+            None if rawdev::focus_merged::has_depth(&base_key) => Some(None),
             // not there yet (still computing): asked again later
             None if rawdev::merged::read_base_meta(&base_key).is_none() => None,
             None => Some(None),
         })
         .flatten();
-    MergeStatus { file, full_cached: rawdev::merged::cached(&key), key, base_key, job, stored, stored_full_cached, motion, revision, jobs }
+    MergeStatus { file, full_cached: rawdev::merged::cached(&key), key, base_key, job, stored, stored_full_cached, motion, depth, revision, jobs }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A corrected stack lies on another result, its base: the depth map shown is the one of the result on screen.
+    #[test]
+    fn the_depth_map_is_the_one_of_the_result_shown() {
+        let dir = rawdev::merged::cache_dir();
+        std::fs::create_dir_all(&dir).unwrap();
+        let map = |key: &str, at: f32| {
+            let path = dir.join(format!("{key}-depth.hdrc"));
+            hdr::store::write(&path, &hdr::Merged { px: vec![[at, 1.0, 0.0]; 4], w: 2, h: 2, noise: raw::noise::NoiseModel { a: [0.0; 3], b: [0.0; 3] } }).unwrap();
+            path
+        };
+        let (base, corrected) = (format!("test-{}-base", std::process::id()), format!("test-{}-corrected", std::process::id()));
+        let files = [map(&base, 0.25), map(&corrected, 0.75)];
+        let s = read_status(7, corrected, base, (true, true), 0);
+        files.iter().for_each(|f| std::fs::remove_file(f).unwrap());
+        assert_eq!(s.depth.map(|d| d.0[0][0]), Some(0.75));
+    }
+}

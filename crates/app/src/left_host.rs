@@ -4,19 +4,20 @@ use eframe::egui;
 use crate::{area_nav::Area, lr, panel_zones, rail_rules::{rail_click, rail_state, Mark, Point, RailState}, tool_placement::View, workspace::ToolTab, App};
 
 impl App {
-    pub(crate) fn left_host(&mut self, ui: &mut egui::Ui, darkroom: bool, full: bool, sources_w: f32, bottom_gap: i8) {
+    pub(crate) fn left_host(&mut self, ui: &mut egui::Ui, own_area: bool, full: bool, sources_w: f32, bottom_gap: i8) {
         let ctx = ui.ctx().clone();
-        if !darkroom && !full {
+        if !own_area && !full {
             self.left_rail_panel(ui, bottom_gap);
         }
-        if darkroom {
-            // the darkroom draws its rail and fach itself (darkroom_panel.rs), ahead of the panels over the photo
+        if own_area {
+            // the darkroom and the merge area draw their rail and fach themselves (darkroom_panel.rs, merge_area_panels.rs),
+            // ahead of the panels over the photo
             return;
         }
         // A rail click can change the home tray during this frame.
         panel_zones::set_left_home_tray(self.placement.view(self.placement_view()).left_tool().is_some());
-        let t_sources = lr::slide(&ctx, "sources", !darkroom && (self.left_open() || self.peek[2]));
-        if !darkroom && t_sources > 0.001 {
+        let t_sources = lr::slide(&ctx, "sources", self.left_open() || self.peek[2]);
+        if t_sources > 0.001 {
             // 1.7: the left column holds one or two surfaces: the block "ORDNER ANSEHEN" while a folder is viewed, and the
             // library (BIBLIOTHEK, ORDNER, SAMMLUNGEN …), which then shrinks to its locked heading
             let outer = egui::Margin { right: lr::GAP_I, bottom: bottom_gap, ..Default::default() };
@@ -88,7 +89,7 @@ impl App {
 
     /// Is the left fach of the area drawn now open? Each area keeps its own state.
     pub(crate) fn area_left_open(&self) -> bool {
-        if self.print_room.open { !self.print_room.left_closed } else { self.darkroom_left_open }
+        if self.print_room.open { !self.print_room.left_closed } else if self.merge_area_active() { !self.merge_area.left_closed } else { self.darkroom_left_open }
     }
 
     /// Is the left fach open in the surface drawn now (an area keeps its own state)?
@@ -98,7 +99,7 @@ impl App {
 
     pub(crate) fn toggle_left_rail(&mut self) {
         if self.area_view().is_area() {
-            if self.print_room.open { self.print_toggle_left(); } else { self.darkroom_toggle_part(crate::darkroom::Part::Left); }
+            if self.print_room.open { self.print_toggle_left(); } else if self.merge_area_active() { self.merge_area_toggle(panel_zones::Side::Left); } else { self.darkroom_toggle_part(crate::darkroom::Part::Left); }
             return;
         }
         let open = self.left_open() || self.peek[2];
@@ -150,15 +151,15 @@ impl App {
     pub(crate) fn choose_area_tool(&mut self, tool: Option<ToolTab>) {
         let view = self.area_view();
         let print = self.print_room.open;
-        if !print && !self.darkroom_left_open && !self.request_panel_space(crate::panel_width::Panel::Left) { return; }
+        if !print && !self.area_left_open() && !self.request_panel_space(crate::panel_width::Panel::Left) { return; }
         match tool {
             Some(tool) => { self.placement.view_mut(view).select(tool); }
             None => self.placement.view_mut(view).select_library(),
         }
-        if print { self.print_room.left_closed = false; } else { self.darkroom_left_open = true; }
+        if print { self.print_room.left_closed = false; } else if self.merge_area_active() { self.merge_area.left_closed = false; } else { self.darkroom_left_open = true; }
     }
 
-    /// The three area points of the rail: Photos, Darkroom, Print. The area that owns the middle is always marked (a
+    /// The area points of the rail: Photos, Merge, Darkroom, Print (the order of the work). The area that owns the middle is always marked (a
     /// blue block while its home fach is open, an edge stroke otherwise); the look stands right behind Photos. Returns
     /// the point that was clicked; the rule of what it does is `rail_rules::rail_click`.
     fn rail_area_points(&mut self, ui: &mut egui::Ui, has_image: bool, with_tools: &[ToolTab], marks: crate::rail_marks::Marks) -> Option<Point> {
@@ -169,7 +170,7 @@ impl App {
         let mut chosen = None;
         for to in Area::ALL {
             // the look stands right behind Photos (`tool_table::stands_with_areas`)
-            if to == Area::Darkroom {
+            if to == Area::Merge {
                 for &tool in with_tools {
                     let tip = crate::tool_table::tooltip(tool);
                     let (clicked, _) = self.rail_tool_button(ui, tool, Side::Left, open && active == Some(tool), has_image, marks.has(tool), &tip);
@@ -177,6 +178,7 @@ impl App {
                 }
             }
             if to == Area::Print && crate::browser::desktop_only(crate::menu::Cmd::Print) { continue; }
+            if to == Area::Merge && crate::browser::ACTIVE { continue; }
             if to == Area::Darkroom && crate::browser::desktop_only(crate::menu::Cmd::Darkroom) { continue; }
             let blocked = self.area_blocked(to);
             let enabled = blocked.is_none();
@@ -188,9 +190,10 @@ impl App {
                     _ => lr::with_shortcut(crate::tr("Filmlabor: Film, Entwicklung, Korn"), "darkroom"),
                 }),
                 Area::Print => (lr::Icon::Printer, "area:print", lr::with_shortcut(crate::tr("Drucken: Layout, Bild, Ausgabe"), "print")),
+                Area::Merge => (lr::Icon::Stack, "area:merge", crate::tr("Zusammenfügen: HDR, Fokus-Stapel").to_string()),
             };
             let mark = rail.of_area(to);
-            let label = crate::rail_labels::on().then(|| match to { Area::Photos => "Fotos", Area::Darkroom => "Filmlabor", Area::Print => "Drucken" });
+            let label = crate::rail_labels::on().then(|| match to { Area::Photos => "Fotos", Area::Darkroom => "Filmlabor", Area::Print => "Drucken", Area::Merge => "Zusammenfügen" });
             let marker = mark.map(|m| (Side::Left, m == Mark::Block));
             if let Some(m) = mark { crate::layout_probe::note_mark(to.name(), m.name()); }
             let response = lr::tool_rail_button_labeled_marker(ui, icon, label, mark == Some(Mark::Block), enabled, false, &tip, false, 1.0, marker);
@@ -217,6 +220,11 @@ impl App {
             Area::Print => {
                 self.placement.view_mut(View::Print).select_library();
                 self.print_room.left_closed = false;
+            }
+            Area::Merge => {
+                if self.merge_area.left_closed && !self.request_panel_space(crate::panel_width::Panel::Left) { return; }
+                self.placement.view_mut(View::Merge).select_library();
+                self.merge_area.left_closed = false;
             }
         }
     }
@@ -257,7 +265,7 @@ impl App {
             Self::task_rail_rule(ui);
             // a low window or a large interface: the area points stay, the trays that do not fit move into "⋯"
             let step = lr::RAIL_BUTTON.y + ui.spacing().item_spacing.y;
-            let foot = lr::RAIL_BUTTON.y + 16.0 + if crate::graphics_api::software_active() { lr::ICON_BUTTON + ui.spacing().item_spacing.y } else { 0.0 };
+            let foot = lr::RAIL_BUTTON.y + 16.0 + if crate::graphics_api::software_active() { lr::ICON_BUTTON + ui.spacing().item_spacing.y } else { 0.0 } + if crate::second_window::available() { step } else { 0.0 };
             let room = ((ui.available_height() - foot) / step).floor().max(0.0) as usize;
             let shown = if tools.len() > room { room.saturating_sub(1) } else { tools.len() };
             for &tool in &tools[..shown] {
@@ -284,13 +292,15 @@ impl App {
         // the graphics card badge ("Ohne Grafikkarte") sits at the foot of the rail, above the Activity point
         let software = crate::graphics_api::software_active();
         let tasks = self.placement.view(view).tools(Side::Left).iter().any(|t| tool_table::get(*t).group == tool_table::Group::Tasks);
-        if tasks || software {
+        let second = crate::second_window::available();
+        if tasks || software || second {
             let low = ui.available_height() < lr::RAIL_BUTTON.y + 16.0;
             let layout = if low { egui::Layout::top_down(egui::Align::Center) } else { egui::Layout::bottom_up(egui::Align::Center) };
             let chosen = ui.with_layout(layout, |ui| {
                 if low { Self::task_rail_rule(ui); }
                 let chosen = if tasks { self.task_rail_buttons(ui, Side::Left, active, open, !low) } else { None };
                 if !low { Self::task_rail_rule(ui); }
+                if second { self.second_window_button(ui); }
                 crate::graphics_api::badge(ui);
                 chosen
             }).inner;

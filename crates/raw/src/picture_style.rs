@@ -320,7 +320,10 @@ impl Source {
         // DNGPrivateData (Ricoh/Pentax: "RICOH\0II…", "PENTAX \0…", "AOC\0…")
         if let Some(e) = ifd0.iter().find(|e| e.tag == 0xc634) {
             let p = t.value_pos(e)?;
-            mn = Some((p, e.n as usize));
+            // (graineo's own holds no makernote)
+            if !self.d.get(p..).is_some_and(|d| d.starts_with(b"graineo\0")) {
+                mn = Some((p, e.n as usize));
+            }
         }
         if let Some(e) = ifd0.iter().find(|e| e.tag == 0x8769) {
             let off = t.u32(t.value_pos(e)?)? as usize + t.basis;

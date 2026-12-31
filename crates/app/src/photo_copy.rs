@@ -22,6 +22,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use eframe::egui;
+use engine::live::Cancel;
 
 use engine::image_kind::ImageKind;
 use crate::large_preview::Going;
@@ -45,6 +46,18 @@ static STATE: Mutex<Option<Progress>> = Mutex::new(None);
 enum Progress {
     Working { generation: u64, done: usize, total: usize },
     Finished { generation: u64, items: Vec<Ready>, skipped: Vec<String> },
+}
+
+/// The photos being prepared for the clipboard, for the activity list.
+pub(crate) fn working_text() -> Option<String> {
+    match *STATE.lock().unwrap() {
+        Some(Progress::Working { generation, done, total }) if generation == GENERATION.load(Ordering::SeqCst) => Some(if total > 1 {
+            crate::trf!("Fotos werden für die Zwischenablage vorbereitet … {a} von {n}", a = done + 1, n = total)
+        } else {
+            crate::tr("Foto wird für die Zwischenablage vorbereitet …").to_string()
+        }),
+        _ => None,
+    }
 }
 
 /// One photo ready for the clipboard.
@@ -128,16 +141,18 @@ fn encode(img: &image::RgbImage) -> Result<Vec<u8>, String> {
 
 /// Develop a photo for the clipboard (helper thread).
 pub(crate) fn develop_one(path: &std::path::Path, settings: &develop::Settings, stored: bool, keep_going: Going) -> Result<image::RgbImage, String> {
-    develop_level(path, settings, stored, LEVEL, Some(keep_going))
+    develop_level(path, settings, stored, LEVEL, Some(keep_going), &Cancel::new())
 }
 
 /// [`develop_one`] reduced to `level` px on the long edge (the slideshow: the screen's size). `wait`: compute the neural
-/// denoising if it is missing, as long as it says so; `None`: never ([`crate::large_preview::DENOISE_NOT_READY`]).
-pub(crate) fn develop_level(path: &std::path::Path, settings: &develop::Settings, stored: bool, level: u32, wait: Option<Going>) -> Result<image::RgbImage, String> {
+/// denoising if it is missing, as long as it says so; `None`: never ([`crate::large_preview::DENOISE_NOT_READY`]). Stops
+/// at its next step once `cancel` asks for it (then an error).
+pub(crate) fn develop_level(path: &std::path::Path, settings: &develop::Settings, stored: bool, level: u32, wait: Option<Going>, cancel: &Cancel) -> Result<image::RgbImage, String> {
     // a merged photo (no file of its own): its result, merged first when it is not in the cache – a copy is an output,
     // never the reference frame standing in
     if (!path.exists() || library::merge::has_merge_name(path)) && rawdev::merged::lookup(path).is_some() {
-        let mut doc = rawdev::RawDoc::open_for_output(path, settings, wait.unwrap_or(&|| true))?.ok_or("abgebrochen")?;
+        let mut doc = rawdev::RawDoc::open_for_output(path, settings, &|| !cancel.is_cancelled() && wait.is_none_or(|w| w()))?.ok_or("abgebrochen")?;
+        crate::large_preview::go_on(cancel)?;
         rawdev::lightroom::apply_orientation(&mut doc);
         let s = if stored { settings.clone() } else { rawdev::lightroom::initial_settings(&doc).unwrap_or_default() };
         return crate::large_preview::render_doc_with(&doc, &s, level, wait);
@@ -145,13 +160,14 @@ pub(crate) fn develop_level(path: &std::path::Path, settings: &develop::Settings
     match engine::image_kind::of(path) {
         // an unedited RAW looks as on opening (Lightroom initial values, otherwise the defaults)
         ImageKind::Raw if !stored => {
-            let mut doc = rawdev::RawDoc::open(&crate::large_preview::local_file(path)?, &|| true)?.ok_or("abgebrochen")?;
+            let mut doc = rawdev::RawDoc::open(&crate::large_preview::local_file(path)?, &|| !cancel.is_cancelled())?.ok_or("abgebrochen")?;
             doc.logical_path = path.to_path_buf();
+            crate::large_preview::go_on(cancel)?;
             rawdev::lightroom::apply_orientation(&mut doc);
             let s = rawdev::lightroom::initial_settings(&doc).unwrap_or_default();
             crate::large_preview::render_doc_with(&doc, &s, level, wait)
         }
-        _ => crate::large_preview::render_with(path, settings, level, wait),
+        _ => crate::large_preview::render_with(path, settings, level, wait, cancel),
     }
 }
 
@@ -310,14 +326,7 @@ impl App {
     pub(crate) fn photo_copy_frame(&mut self, ctx: &egui::Context) {
         let state = STATE.lock().unwrap().clone();
         match state {
-            None => {}
-            Some(Progress::Working { generation, done, total }) => {
-                if generation == GENERATION.load(Ordering::SeqCst) && total > 1 {
-                    self.status = crate::trf!("Fotos werden für die Zwischenablage vorbereitet … {a} von {n}", a = done + 1, n = total);
-                } else if generation == GENERATION.load(Ordering::SeqCst) {
-                    self.status = crate::tr("Foto wird für die Zwischenablage vorbereitet …").to_string();
-                }
-            }
+            None | Some(Progress::Working { .. }) => {}
             Some(Progress::Finished { generation, items, skipped }) => {
                 *STATE.lock().unwrap() = None;
                 if generation != GENERATION.load(Ordering::SeqCst) {

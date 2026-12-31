@@ -1,7 +1,7 @@
-//! `graineo-dev camera [--load] [--auto]`: diagnosis of the camera import with a real camera (ImageCaptureCore, macOS).
+//! `graineo-dev camera [--load] [--auto]`: diagnosis of the camera import with a real camera (`library::cameras`: macOS, Windows, Linux).
 //! Lists the cameras, opens the first one, waits for its catalog, counts the files and asks for three of them a
 //! thumbnail, the first 64 KB and the partial checksum, each with its time. Only reads; `--load` also downloads one
-//! JPEG into `/private/tmp/graineo-kamera-diagnose` (nothing is ever deleted or written on the camera). `--auto` lets
+//! JPEG into `graineo-kamera-diagnose` in the temporary folder (nothing is ever deleted or written on the camera). `--auto` lets
 //! the camera fetch all thumbnails itself (comparison). Every step of the camera module goes to stderr.
 
 use std::collections::BTreeMap;
@@ -19,11 +19,14 @@ pub fn run(args: &[String]) -> Result<()> {
         std::env::set_var("GRAINEO_CAMERA_AUTOTHUMBS", "1");
     }
     let download = args.iter().any(|a| a == "--load");
-    let Some(browser) = library::camera_mac::Browser::start(Box::new(|| {})) else { bail!("not on the main thread") };
+    let Some(browser) = library::cameras::Browser::start(Box::new(|| {})) else { bail!("no camera search on this system (macOS: only on the main thread)") };
     println!("Searching for cameras (10 s) …");
     let t = Instant::now();
     while browser.rows().is_empty() && t.elapsed() < Duration::from_secs(10) {
-        library::camera_mac::pump(0.2);
+        if let Some(m) = browser.missing() {
+            bail!("{m} is not installed");
+        }
+        library::cameras::pump(0.2);
         browser.tick();
     }
     let rows = browser.rows();
@@ -39,7 +42,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let t = Instant::now();
     let mut last = None;
     while !src.connected() && t.elapsed() < Duration::from_secs(180) {
-        library::camera_mac::pump(0.2);
+        library::cameras::pump(0.2);
         let st = browser.rows().into_iter().find(|r| r.id == id).map(|r| r.state);
         if st != last {
             println!("  {:6.2} s  {:?}", t.elapsed().as_secs_f64(), st);
@@ -53,41 +56,17 @@ pub fn run(args: &[String]) -> Result<()> {
         bail!("catalog not ready after 180 s");
     }
     println!("Catalog ready after {:.1} s", t.elapsed().as_secs_f64());
-    println!("  locked (ICDeviceLocked): {:?}", browser.is_locked(&id));
-    for l in browser.describe(&id) {
-        println!("  {l}");
-    }
-    // the storages the camera offers (memory card, internal memory, info storage …), PTP read only
-    if let Some(job) = browser.storages_job(&id) {
-        let done = Arc::new(AtomicBool::new(false));
-        let d2 = done.clone();
-        let h = std::thread::spawn(move || {
-            let r = job();
-            d2.store(true, Ordering::SeqCst);
-            r
-        });
-        while !done.load(Ordering::SeqCst) {
-            library::camera_mac::pump(0.1);
-        }
-        match h.join() {
-            Ok(Ok(list)) => {
-                println!("  Storages: {}", list.len());
-                for s in list {
-                    println!("    id {} = {:08x} · kind {} ({}) · \"{}\" · name \"{}\" · {} / {} bytes free", s.id, s.id, s.kind, if s.holds_photos() { "for photos" } else { "read only/info" }, s.description, s.label, s.free, s.capacity);
-                }
-            }
-            Ok(Err(e)) => println!("  Storages: ERROR {e}"),
-            Err(_) => println!("  Storages: thread crashed"),
-        }
-    }
+    #[cfg(target_os = "macos")]
+    details(&browser, &id);
     // later announcements (files that come after the catalog), and the app's re-reading of an empty list
     println!("listening for another 20 s …");
     let t2 = Instant::now();
     while t2.elapsed() < Duration::from_secs(20) {
-        library::camera_mac::pump(0.2);
+        library::cameras::pump(0.2);
         browser.tick();
     }
     println!("afterwards: {:?}", browser.rows().into_iter().find(|r| r.id == id).map(|r| r.state));
+    #[cfg(target_os = "macos")]
     for l in browser.describe(&id) {
         println!("  {l}");
     }
@@ -100,12 +79,44 @@ pub fn run(args: &[String]) -> Result<()> {
         r
     })?;
     while !done.load(Ordering::SeqCst) {
-        library::camera_mac::pump(0.1);
+        library::cameras::pump(0.1);
     }
     let r = worker.join().map_err(|_| anyhow::anyhow!("diagnostic thread crashed"))?;
     drop(browser);
-    library::camera_mac::pump(0.5);
+    library::cameras::pump(0.5);
     r
+}
+
+/// What only ImageCaptureCore tells about a camera: its properties, the folder tree and its storages.
+#[cfg(target_os = "macos")]
+fn details(browser: &library::cameras::Browser, id: &str) {
+    println!("  locked (ICDeviceLocked): {:?}", browser.is_locked(id));
+    for l in browser.describe(id) {
+        println!("  {l}");
+    }
+    // the storages the camera offers (memory card, internal memory, info storage …), PTP read only
+    if let Some(job) = browser.storages_job(id) {
+        let done = Arc::new(AtomicBool::new(false));
+        let d2 = done.clone();
+        let h = std::thread::spawn(move || {
+            let r = job();
+            d2.store(true, Ordering::SeqCst);
+            r
+        });
+        while !done.load(Ordering::SeqCst) {
+            library::cameras::pump(0.1);
+        }
+        match h.join() {
+            Ok(Ok(list)) => {
+                println!("  Storages: {}", list.len());
+                for s in list {
+                    println!("    id {} = {:08x} · kind {} ({}) · \"{}\" · name \"{}\" · {} / {} bytes free", s.id, s.id, s.kind, if s.holds_photos() { "for photos" } else { "read only/info" }, s.description, s.label, s.free, s.capacity);
+                }
+            }
+            Ok(Err(e)) => println!("  Storages: ERROR {e}"),
+            Err(_) => println!("  Storages: thread crashed"),
+        }
+    }
 }
 
 fn probe(src: &dyn Source, download: bool) -> Result<()> {
@@ -143,8 +154,8 @@ fn probe(src: &dyn Source, download: bool) -> Result<()> {
     }
     if download {
         if let Some(f) = files.iter().filter(|f| f.rel.to_uppercase().ends_with(".JPG")).min_by_key(|f| f.size) {
-            let dir = std::path::Path::new("/private/tmp/graineo-kamera-diagnose");
-            std::fs::create_dir_all(dir)?;
+            let dir = std::env::temp_dir().join("graineo-kamera-diagnose");
+            std::fs::create_dir_all(&dir)?;
             let tmp = dir.join(format!("lauf-{}", std::process::id()));
             std::fs::create_dir_all(&tmp)?;
             let c = library::card_import::Candidate { path: isrc::camera_path(&src.id(), &f.rel), size: f.size, format: "JPG".into(), ..Default::default() };

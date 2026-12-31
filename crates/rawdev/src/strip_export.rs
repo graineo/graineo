@@ -45,20 +45,30 @@ pub struct Plan {
     /// output sharpening and its reach in output pixels (0 when off)
     sharpen: develop::output_sharpen::OutputSharpen,
     sharpen_margin: usize,
-    tiff_compression: tiffw::Compression,
 }
+
+/// Makes rows of the finished picture, from the top ([`Plan::render_rows`]).
+pub type Rows<'a> = &'a dyn Fn(std::ops::Range<usize>) -> Result<Rgb16, String>;
 
 /// The plan of a strip export, or `None` for the whole-image path (image below `from_pixels` output pixels, a format
 /// or setting that needs the whole image, see the module text).
-pub fn plan(doc: &RawDoc, s: &Settings, format: Format, space: Space, opts: &develop::export::Options, from_pixels: usize) -> Option<Plan> {
-    let e = doc.effective_settings(s);
+pub fn plan(doc: &RawDoc, s: &Settings, format: Format, space: Space, from_pixels: usize) -> Option<Plan> {
     let streamable = matches!(format, Format::Jpeg { .. } | Format::Tiff16 | Format::Png16);
+    if !streamable {
+        return None;
+    }
+    picture(doc, s, space).filter(|p| p.out.0 * p.out.1 >= from_pixels)
+}
+
+/// The finished picture in rows, whatever its size and file; `None` when these settings need the whole image.
+pub fn picture(doc: &RawDoc, s: &Settings, space: Space) -> Option<Plan> {
+    let e = doc.effective_settings(s);
     let finishing = s.output_upscale || s.output_size.is_some() || s.output_watermark.is_some() || develop::film::border_fractions(&s.film).is_some();
     let local = develop::local::active(&e);
     let local_whole = local && !develop::local::region_possible(&e);
     // the wide-gamut crop path has no local adjustments and no tone-equalizer mask view
     let wide_unsupported = space != Space::Srgb && (local || e.tone_eq_mask);
-    if !doc.finished || !streamable || finishing || e.film.is_active() || local_whole || wide_unsupported {
+    if !doc.finished || finishing || e.film.is_active() || local_whole || wide_unsupported {
         return None;
     }
     let full = doc.full_size;
@@ -66,7 +76,7 @@ pub fn plan(doc: &RawDoc, s: &Settings, format: Format, space: Space, opts: &dev
     let out = geometry::output_size(&frame);
     let margin = RawDoc::region_margin(&e, full);
     let sharpen_margin = develop::output_sharpen::margin(s.output_sharpen, out.0.max(out.1));
-    (out.0 * out.1 >= from_pixels).then_some(Plan { frame, full, out, margin, space, sharpen: s.output_sharpen, sharpen_margin, tiff_compression: opts.tiff_compression })
+    Some(Plan { frame, full, out, margin, space, sharpen: s.output_sharpen, sharpen_margin })
 }
 
 impl Plan {
@@ -146,58 +156,46 @@ impl Plan {
     }
 
     /// Render strip after strip and hand each to `sink` (rows from the top).
-    fn each_strip(&self, doc: &RawDoc, s: &Settings, mut sink: impl FnMut(Rgb16) -> Result<(), String>) -> Result<(), String> {
+    fn each_strip(&self, make: Rows, mut sink: impl FnMut(Rgb16) -> Result<(), String>) -> Result<(), String> {
         for rows in self.strips() {
-            sink(self.render_rows(doc, s, rows)?)?;
+            sink(make(rows)?)?;
         }
         Ok(())
     }
 
-    /// Develop and write the image (`format` as accepted by [`plan`]). For a JPEG its SDR luminance at half size, made
-    /// from the 8-bit pixels it was encoded from (as the whole-image path, [`crate::export::export_color_sdr`]), so the
-    /// gain map does not decode the file again.
-    pub fn write(&self, doc: &RawDoc, s: &Settings, format: Format, path: &Path) -> Result<Option<crate::export::SdrLuminance>, String> {
-        crate::film_profiles::check(s)?;
+    /// Write a PNG or TIFF from the rows `make` develops, strip after strip.
+    pub fn write(&self, format: Format, compression: tiffw::Compression, path: &Path, make: Rows) -> Result<(), String> {
         let (w, h) = self.out;
         let icc = develop::export::output_icc(self.space);
-        if !matches!(format, Format::Jpeg { .. }) {
-            eprintln!("export in strips: {w}×{h}, {} strips, {}, {:?}", self.strips().len(), self.space.name(), format);
-        }
+        eprintln!("export in strips: {w}×{h}, {} strips, {}, {:?}", self.strips().len(), self.space.name(), format);
         match format {
-            Format::Jpeg { quality } => {
-                let (jw, jh) = develop::export::jpeg_dimensions(w, h).map_err(io)?;
-                let rgb = self.render_rgb8(doc, s)?;
-                develop::export::write_jpeg_rgb8(&rgb, path, quality, jw, jh, icc.as_deref()).map_err(io)?;
-                Ok(Some(gainmap::sdr_luminance_half(&rgb, w, h)))
-            }
             Format::Png16 => {
                 let mut png = develop::png16::Stream::new(create(path)?, w, h, icc.as_deref().map(|p| (self.space.name(), p))).map_err(io)?;
-                self.each_strip(doc, s, |img| png.rows(&img.data).map_err(io))?;
-                develop::export::finish_file(png.finish().map_err(io)?).map_err(io).map(|_| None)
+                self.each_strip(make, |img| png.rows(&img.data).map_err(io))?;
+                develop::export::finish_file(png.finish().map_err(io)?).map_err(io)
             }
-            Format::Tiff16 if self.tiff_compression == tiffw::Compression::None => {
+            Format::Tiff16 if compression == tiffw::Compression::None => {
                 let mut tags = develop::export::tiff16_image_tags(w, h, icc);
                 tags.extend(tiffw::strip_tags(h, tiffw::Samples::U16, tiffw::Compression::None));
                 let header = tiffw::header(tags, w * h * 6).map_err(io)?;
                 let mut file = create(path)?;
                 file.write_all(&header).map_err(io)?;
-                self.each_strip(doc, s, |img| file.write_all(&le_bytes(&img.data)).map_err(io))?;
-                develop::export::finish_file(file).map_err(io).map(|_| None)
+                self.each_strip(make, |img| file.write_all(&le_bytes(&img.data)).map_err(io))?;
+                develop::export::finish_file(file).map_err(io)
             }
-            Format::Tiff16 => self.write_compressed_tiff(doc, s, path, icc).map(|_| None),
+            Format::Tiff16 => self.write_compressed_tiff(make, compression, path, icc),
             _ => Err("no format for the strip export".into()),
         }
     }
 
     /// The whole image as 8-bit RGB for the JPEG encoder, which needs it at once (3 bytes per pixel): rendered strip by
     /// strip. Checks the JPEG size limit first (nothing is rendered for an image JPEG cannot hold).
-    pub fn render_rgb8(&self, doc: &RawDoc, s: &Settings) -> Result<Vec<u8>, String> {
-        crate::film_profiles::check(s)?;
+    pub fn rgb8(&self, make: Rows) -> Result<Vec<u8>, String> {
         let (w, h) = self.out;
         develop::export::jpeg_dimensions(w, h).map_err(io)?;
         eprintln!("export in strips: {w}×{h}, {} strips, {}, JPEG", self.strips().len(), self.space.name());
         let mut rgb = Vec::with_capacity(w * h * 3);
-        self.each_strip(doc, s, |img| {
+        self.each_strip(make, |img| {
             rgb.extend_from_slice(&img.to_rgb8());
             Ok(())
         })?;
@@ -207,9 +205,8 @@ impl Plan {
     /// 16-bit TIFF with LZW/Deflate: the rows of the render strips are regrouped into TIFF strips of a fixed height
     /// ([`tiffw::rows_per_strip`], as the whole-image writer), compressed in parallel and written as soon as they are
     /// complete; the directory follows at the end ([`tiffw::StreamWriter`]).
-    fn write_compressed_tiff(&self, doc: &RawDoc, s: &Settings, path: &Path, icc: Option<Vec<u8>>) -> Result<(), String> {
+    fn write_compressed_tiff(&self, make: Rows, c: tiffw::Compression, path: &Path, icc: Option<Vec<u8>>) -> Result<(), String> {
         let (w, h) = self.out;
-        let c = self.tiff_compression;
         let row_bytes = w * 6;
         let rows = tiffw::rows_per_strip(row_bytes, h, c);
         let group = rows * row_bytes;
@@ -225,7 +222,7 @@ impl Plan {
             pending.drain(..n);
             Ok(())
         };
-        self.each_strip(doc, s, |img| {
+        self.each_strip(make, |img| {
             pending.extend_from_slice(&le_bytes(&img.data));
             put(&mut pending, false)
         })?;

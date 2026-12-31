@@ -106,7 +106,7 @@ fn expand(pattern: &str, day: &str, cam: &CameraVars) -> Option<String> {
     Some(replace_ci(&s, "{serial}", &flat(&cam.serial)))
 }
 
-fn expand_day(pattern: &str, day: &str) -> Option<String> {
+pub(crate) fn expand_day(pattern: &str, day: &str) -> Option<String> {
     if !crate::card_import::is_day(day) {
         return None;
     }
@@ -123,7 +123,7 @@ fn invisible(c: char) -> bool {
 
 /// One folder name made safe for macOS and Windows; empty if nothing usable is left. No hidden folder: leading dots
 /// go (`.graineo/…` would put photos into the app's own folder, whose network Trash "Endgültig leeren" empties).
-fn clean_part(part: &str) -> String {
+pub(crate) fn clean_part(part: &str) -> String {
     let s: String = part.chars().filter(|c| !invisible(*c)).map(|c| if c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*') { '_' } else { c }).collect();
     let s = s.trim().trim_start_matches(['.', ' ']).trim_end_matches(['.', ' ']).to_string();
     if s.is_empty() {

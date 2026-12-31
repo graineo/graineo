@@ -3,6 +3,7 @@
 //! used before. The processor path is bit-identical to it but runs in parallel (rows); the GPU path (setting „Grafikkarte
 //! verwenden“) computes the same sums in f32 on the graphics card and deviates at most by rounding (±1 of 65535).
 
+use pools::compute_path;
 use rayon::prelude::*;
 
 use crate::Rgb16;
@@ -204,10 +205,11 @@ pub fn resize_cpu(img: &Rgb16, nw: usize, nh: usize, filter: ResizeFilter) -> Rg
 /// computation) – so the processor computes; the GPU path only with `GRAINEO_RESIZE_GPU=1` (measurements).
 pub fn resize(img: &Rgb16, nw: usize, nh: usize, filter: ResizeFilter) -> Rgb16 {
     if pools::exec::stage(pools::Stage::Resize) {
-        if let Some(out) = crate::resize_gpu::resize(img, nw, nh, filter) {
+        if let Some(out) = compute_path::on_card(pools::Stage::Resize, || crate::resize_gpu::resize(img, nw, nh, filter)) {
             return out;
         }
     }
+    let _step = compute_path::on_processor(pools::Stage::Resize, None);
     resize_cpu(img, nw, nh, filter)
 }
 

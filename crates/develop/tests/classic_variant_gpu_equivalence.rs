@@ -32,10 +32,10 @@ fn classic_2003_output_on_the_card_equals_the_processor() {
         for amount in [1.0, 0.5, 0.0] {
             let s = look(amount);
             develop::sigma_out_gpu::suspend(true);
-            let (c8, c16) = (session.render_full(&s), session.render_full_fine(&s));
+            let (c8, c16) = (session.render_full(&s).expect("exact base"), session.render_full_fine(&s).expect("exact base"));
             develop::sigma_out_gpu::suspend(false);
             assert!(develop::sigma_out_gpu::enabled(), "the output stage is not allowed on the card");
-            let (g8, g16) = (session.render_full(&s), session.render_full_fine(&s));
+            let (g8, g16) = (session.render_full(&s).expect("exact base"), session.render_full_fine(&s).expect("exact base"));
             for (name, a, b) in [("8 bit", &c8, &g8), ("16 bit fine", &c16, &g16)] {
                 let r = compare(a, b).expect("comparison");
                 let verdict = r.verdict(&LIMITS);
@@ -56,7 +56,7 @@ fn classic_2003_output_on_the_card_equals_the_processor() {
         // the variant looks different from the standard (the test would pass for two equal wrong pictures otherwise)
         let standard = Settings::default();
         develop::sigma_out_gpu::suspend(true);
-        let plain = session.render_full(&standard);
+        let plain = session.render_full(&standard).expect("exact base");
         develop::sigma_out_gpu::suspend(false);
         assert!(compare(&cpu8, &plain).expect("comparison").de_mean > 0.3, "{}: the variant changed nothing", path.display());
     }

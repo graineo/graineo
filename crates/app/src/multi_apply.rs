@@ -31,7 +31,7 @@ pub type Step = Arc<dyn Fn(&Settings) -> Settings + Send + Sync>;
 
 /// One photo of a request. `set`: exactly these settings (undo/redo); `patch`: only these values laid onto the photo's
 /// settings as loaded when its block is saved ([`patch_of`], an auto setting measured earlier: edits made meanwhile
-/// stay); otherwise the steps of the request.
+/// stay); `own`: a step of this photo's own (reset, a strength by its ISO); otherwise the steps of the request.
 #[derive(Clone)]
 pub struct Target {
     pub image: i64,
@@ -39,6 +39,7 @@ pub struct Target {
     pub path: PathBuf,
     pub set: Option<Settings>,
     pub patch: Option<Arc<serde_json::Value>>,
+    pub own: Option<Step>,
 }
 
 /// The values that differ from `before` to `after` (stored form, objects compared key by key, anything else whole).
@@ -158,10 +159,11 @@ pub fn run(
                 }
             };
             let before = stored(&now);
-            let after = match (&t.set, &t.patch) {
-                (Some(s), _) => stored(s),
-                (None, Some(p)) => stored(&apply_patch(&now, p)),
-                (None, None) => stored(&req.steps.iter().fold(now, |s, f| f(&s))),
+            let after = match (&t.set, &t.patch, &t.own) {
+                (Some(s), ..) => stored(s),
+                (None, Some(p), _) => stored(&apply_patch(&now, p)),
+                (None, None, Some(f)) => stored(&f(&now)),
+                (None, None, None) => stored(&req.steps.iter().fold(now, |s, f| f(&s))),
             };
             if after != before {
                 changes.push((t, Change { image: t.image, copy: t.copy.clone(), before, after }, meta));
@@ -255,7 +257,7 @@ impl Runner {
         let mut q = m.lock().unwrap_or_else(|e| e.into_inner());
         // a waiting request with the same photos takes the new step along (the last state counts, one pass)
         if let Some(last) = q.waiting.back_mut() {
-            let same = last.record == record && targets.iter().all(|t| t.set.is_none() && t.patch.is_none()) && last.targets.iter().all(|t| t.set.is_none() && t.patch.is_none()) && last.targets.len() == targets.len() && last.targets.iter().zip(&targets).all(|(a, b)| a.image == b.image && a.copy == b.copy);
+            let same = last.record == record && targets.iter().all(|t| t.set.is_none() && t.patch.is_none() && t.own.is_none()) && last.targets.iter().all(|t| t.set.is_none() && t.patch.is_none() && t.own.is_none()) && last.targets.len() == targets.len() && last.targets.iter().zip(&targets).all(|(a, b)| a.image == b.image && a.copy == b.copy);
             if same && !alone && !steps.is_empty() {
                 last.steps.extend(steps);
                 return last.id;
@@ -331,7 +333,7 @@ mod tests {
     use std::collections::HashMap;
 
     fn targets(n: usize) -> Vec<Target> {
-        (0..n as i64).map(|i| Target { image: i, copy: None, path: PathBuf::from(format!("/x/{i}.X3F")), set: None, patch: None }).collect()
+        (0..n as i64).map(|i| Target { image: i, copy: None, path: PathBuf::from(format!("/x/{i}.X3F")), set: None, patch: None, own: None }).collect()
     }
 
     fn plus(ev: f64) -> Step {
@@ -389,7 +391,7 @@ mod tests {
         assert!(patch.as_object().is_some_and(|m| m.len() == 2 && m.contains_key("wb_temp")), "{patch}");
         let lib = Lib::new(2);
         lib.s.borrow_mut().get_mut(&1).unwrap().raw.tint = 12.0;
-        let t = |i| Target { image: i, copy: None, path: PathBuf::new(), set: None, patch: Some(Arc::new(patch.clone())) };
+        let t = |i| Target { image: i, copy: None, path: PathBuf::new(), set: None, patch: Some(Arc::new(patch.clone())), own: None };
         lib.go(&Request { id: 1, steps: vec![], targets: vec![t(0), t(1)], record: true, history: None }, None);
         let s = lib.s.borrow();
         assert_eq!((s[&1].wb_temp, s[&1].wb_tint, s[&1].raw.tint), (0.3, -0.1, 12.0));
@@ -429,7 +431,7 @@ mod tests {
         let msgs = lib.go(&Request { id: 1, steps: vec![plus(0.3)], targets: targets(600), record: true, history: None }, None);
         let changes: Vec<Change> = msgs.into_iter().flat_map(|m| if let Msg::Block { changes, .. } = m { changes.into_iter().map(|(c, _)| c).collect() } else { Vec::new() }).collect();
         // one undo step: all photos back (the request of ⌘Z sets "before")
-        let back: Vec<Target> = changes.iter().map(|c| Target { image: c.image, copy: None, path: PathBuf::new(), set: Some(c.before.clone()), patch: None }).collect();
+        let back: Vec<Target> = changes.iter().map(|c| Target { image: c.image, copy: None, path: PathBuf::new(), set: Some(c.before.clone()), patch: None, own: None }).collect();
         lib.go(&Request { id: 2, steps: vec![], targets: back, record: false, history: None }, None);
         let s = lib.s.borrow();
         assert!((0..600).all(|i| s[&i] == stored(&start[&i])));
@@ -474,7 +476,7 @@ mod tests {
         let db = library::db::Db::open(&library::db_path()).unwrap();
         library::reconcile::add_root(&db, &root, &|_| {}).unwrap();
         let files: Vec<(i64, PathBuf)> = (0..n).map(|k| dir.join(format!("p{k:04}.png"))).map(|p| (library::store::locate(&p).expect("in the library").0, p)).collect();
-        let targets: Vec<Target> = files.iter().map(|(f, p)| Target { image: *f, copy: None, path: p.clone(), set: None, patch: None }).collect();
+        let targets: Vec<Target> = files.iter().map(|(f, p)| Target { image: *f, copy: None, path: p.clone(), set: None, patch: None, own: None }).collect();
         let before = library::store::commits();
         let mut r = Runner::default();
         let id = r.submit(None, vec![plus(0.5)], targets, true);
@@ -540,7 +542,7 @@ mod tests {
                 sysdirs::thread::sleep(std::time::Duration::from_millis(10));
             }
         };
-        let targets: Vec<Target> = files.iter().map(|(f, p)| Target { image: *f, copy: None, path: p.clone(), set: None, patch: None }).collect();
+        let targets: Vec<Target> = files.iter().map(|(f, p)| Target { image: *f, copy: None, path: p.clone(), set: None, patch: None, own: None }).collect();
         let id = r.submit_with(None, vec![plus(0.4)], targets, true, job(false), false);
         let changes = wait(&r, id);
         assert_eq!(changes.len(), n);
@@ -552,7 +554,7 @@ mod tests {
             assert_eq!((steps[1].kind.as_str(), steps[1].command, cursor), ("paste", Some(cmd.id), None));
         }
         // undo of the command: every cursor back on the start, the paste step stays
-        let back: Vec<Target> = changes.iter().map(|c| Target { image: c.image, copy: None, path: files.iter().find(|(f, _)| *f == c.image).unwrap().1.clone(), set: Some(c.before.clone()), patch: None }).collect();
+        let back: Vec<Target> = changes.iter().map(|c| Target { image: c.image, copy: None, path: files.iter().find(|(f, _)| *f == c.image).unwrap().1.clone(), set: Some(c.before.clone()), patch: None, own: None }).collect();
         let id = r.submit_with(None, Vec::new(), back, false, job(true), false);
         wait(&r, id);
         assert!(library::store::flush(std::time::Duration::from_secs(60)));

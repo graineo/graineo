@@ -86,8 +86,9 @@ pub fn gpu_table(xt: [[u8; 6]; 6]) -> (Vec<[i32; 2]>, i32, i32) {
 }
 
 /// `xt[y][x]` is the color (0/1/2) of the 6×6 pattern relative to the image origin.
-/// `in_` normalized mosaic values (w×h). Result RGB per pixel, may be negative (noise around black).
-pub(crate) fn markesteijn(in_: &[f32], width: usize, height: usize, xt: [[u8; 6]; 6], passes: usize) -> Vec<[f32; 3]> {
+/// `in_` normalized mosaic values (w×h). Result RGB per pixel, may be negative (noise around black). Once `goes_on`
+/// says no the remaining tiles are left out.
+pub(crate) fn markesteijn(in_: &[f32], width: usize, height: usize, xt: [[u8; 6]; 6], passes: usize, goes_on: &(dyn Fn() -> bool + Sync)) -> Vec<[f32; 3]> {
     let fc = |row: isize, col: isize| -> usize { xt[(row + 600).rem_euclid(6) as usize][(col + 600).rem_euclid(6) as usize] as usize };
     let dir: [isize; 4] = [1, TSI, TSI + 1, TSI - 1];
     let ndir: usize = 4 << (passes > 1) as usize;
@@ -138,7 +139,7 @@ pub(crate) fn markesteijn(in_: &[f32], width: usize, height: usize, xt: [[u8; 6]
         let band_a = (top + pad_tile).max(0);
 
         let mut left = -pad_tile;
-        while left < w - pad_tile {
+        while left < w - pad_tile && goes_on() {
             let mrow = (top + TSI).min(h + pad_tile);
             let mcol = (left + TSI).min(w + pad_tile);
             let ti = |row: isize, col: isize| -> usize { ((row - top) * TSI + (col - left)) as usize };

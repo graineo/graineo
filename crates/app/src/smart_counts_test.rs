@@ -128,7 +128,7 @@ fn numbers_follow_every_change() {
 fn a_series_of_changes_is_counted_together() {
     let _app_lock = crate::ui_test::app_lock();
     let db = Db::standard().unwrap();
-    let wish = super::Wish { path: db.path.clone(), shown: library::db::Shown::All, aesthetic: None };
+    let wish = super::Wish { path: db.path.clone(), shown: library::db::Shown::All, aesthetic: None, together: true };
     let mut w = super::Watcher::default();
     assert!(w.look(&wish).unwrap().is_some(), "first count");
     assert!(w.look(&wish).unwrap().is_none(), "nothing changed");
@@ -189,7 +189,7 @@ fn large_library() {
     }
     for _ in 0..3 {
         let t = Instant::now();
-        library::smart_counts::count(&Db::read_only(&db.path).unwrap(), library::db::Shown::All, None).unwrap();
+        library::smart_counts::count(&Db::read_only(&db.path).unwrap(), library::db::Shown::All, None, true).unwrap();
         eprintln!("smart-large: one count of 20 rules over {n} photos: {} ms", t.elapsed().as_millis());
     }
     let ctx = egui::Context::default();

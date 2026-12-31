@@ -30,7 +30,7 @@ pub fn run(args: &[String]) -> Result<()> {
     s.shadow = -0.11;
     let mut session = Session::open(file).map_err(|e| anyhow::anyhow!("{e}"))?;
     let base = session.ensure_spp(&s).map_err(anyhow::Error::msg)?;
-    let full = session.render_full_fine(&s);
+    let full = session.render_full_fine(&s).expect("exact base");
     std::fs::write(format!("{out}-export.u16"), {let v: Vec<u16> = {
         let mut v = Vec::with_capacity(region[2] * region[3] * 3);
         for y in region[1]..region[1] + region[3] {
@@ -45,7 +45,7 @@ pub fn run(args: &[String]) -> Result<()> {
         export.extend_from_slice(&rgb[(y * fw + region[0]) * 3..(y * fw + region[0] + region[2]) * 3]);
     }
     save(&format!("{out}-export.png"), region[2], region[3], export.clone())?;
-    let crop = session.render_region(&s, region).to_rgb8();
+    let crop = session.render_region(&s, region).expect("exact base").to_rgb8();
     let (m, x, f) = diff(&export, &crop);
     println!("region 16-bit: mean {m:.2} max {x} far {:.3} %", f * 100.0);
     save(&format!("{out}-region.png"), region[2], region[3], crop)?;

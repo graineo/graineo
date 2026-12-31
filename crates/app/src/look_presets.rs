@@ -13,7 +13,7 @@
 
 use eframe::egui;
 
-use develop::{Settings, View};
+use develop::Settings;
 
 use crate::film_look::{look_view, LookView};
 use crate::{darkroom_recipes::Source, history, hover_preview::HoverSource, lr, presets, recipe_grid, tone_eq_ui, App};
@@ -43,7 +43,7 @@ enum MenuAction {
 impl App {
     /// The card VORGABEN below the look list of the fach Look (called by `profile_browser_ui`).
     pub(crate) fn look_presets_section(&mut self, ui: &mut egui::Ui) {
-        let locked = self.darkroom_active() || self.print_room.open;
+        let locked = self.area_view().is_area();
         let cur = self.settings().cloned();
         let sigma = self.current.as_ref().is_some_and(|c| c.loaded.facts.is_none());
         let view = look_view();
@@ -139,6 +139,7 @@ impl App {
             if let Some((key, p)) = picked {
                 apply = Some(p.apply(c));
                 clicked_key = Some(key);
+                crate::recent_picks::note_look(Some(crate::recent_picks::RecentLook::preset(&p.name, matches!(q, Source::BuiltIn(_)))));
                 if let Some(i) = self.current.as_ref().map(|c| c.index) {
                     history::hint(i, history::Hint::preset(&p.name));
                 }
@@ -259,7 +260,7 @@ impl App {
             if let Some(s) = self.settings().cloned() {
                 self.presets.push(presets::Preset {
                     name: self.look_presets.name.trim().to_string(),
-                    settings: presets::own_preset_settings(Settings { view: View::Developed, ..s }),
+                    settings: presets::own_preset_settings(&s),
                     scope: presets::Scope::Look,
                     hint: crate::tr("Eigene Vorgabe").into(),
                 });
@@ -284,6 +285,7 @@ impl App {
             crate::dialog::Answer::Open => self.look_presets.rename = Some((index, name)),
             crate::dialog::Answer::Cancel => self.look_presets.rename = None,
             crate::dialog::Answer::Primary => {
+                crate::recent_picks::preset_renamed(&self.presets[index].name, Some(name.trim()));
                 self.presets[index].name = name.trim().to_string();
                 presets::save(&self.presets);
                 self.look_presets.rename = None;

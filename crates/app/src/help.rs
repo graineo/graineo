@@ -60,7 +60,7 @@ pub static ACTIVITY: Card = card(
 // ── Merged photos (tool "Zusammenfügen") ──
 pub static HDR_FRAMES: Card = card(
     "Die Aufnahmen der Belichtungsreihe, nach Belichtung geordnet.",
-    "• **Haken** – Aufnahme benutzen; ohne Haken bleibt sie gedimmt an ihrem Platz\n• **Stern** – Referenz: ihre Lage, Farbe und Belichtung gelten für das Ergebnis\n• **Maustaste halten** – diese Aufnahme groß zeigen (loslassen = zurück zum HDR)\n• **Foto aus dem Filmstreifen hierher ziehen** – als Aufnahme hinzufügen",
+    "• **Haken** – Aufnahme benutzen; ohne Haken bleibt sie gedimmt an ihrem Platz\n• **Stern** – Referenz: ihre Lage, Farbe und Belichtung gelten für das Ergebnis\n• **Maustaste halten** – diese Aufnahme groß zeigen (loslassen = zurück zum HDR)\n• **+** – Fotos als Aufnahmen hinzufügen",
     None,
 );
 
@@ -176,7 +176,7 @@ static FILM_PAPER: Card = card(
 );
 static FILM_DARKROOM: Card = card(
     "Belichten und Kopieren wie im Labor.",
-    "Die Filmbelichtung bestimmt, wo das Bild auf der Filmkurve liegt; der Abzug gleicht die Helligkeit aus. Abzugshelligkeit, Wärme und Tönung entsprechen Belichtungszeit und Farbfiltern im Vergrößerer.\n\n• **Abzugshelligkeit** – Belichtungszeit im Vergrößerer in Blenden: + dunklerer, − hellerer Abzug.\n• **Abzug wärmer** – Gelbfilter im Vergrößerer (±1 ≈ ±15 CC): + wärmer, − kühler. Wirkt nur beim Abzug auf Papier.\n• **Abzug Tönung** – Purpurfilter im Vergrößerer: − grüner, + magenta. Wirkt nur beim Abzug auf Papier.",
+    "Die Filmbelichtung bestimmt, wo das Bild auf der Filmkurve liegt; der Abzug gleicht die Helligkeit aus. Abzugbelichtung, Wärme und Tönung entsprechen Belichtungszeit und Farbfiltern im Vergrößerer.\n\n• **Abzugbelichtung** – Belichtungszeit im Vergrößerer in Blenden: + dunklerer, − hellerer Abzug; ohne Papier umgekehrt.\n• **Abzug wärmer** – Gelbfilter im Vergrößerer (±1 ≈ ±15 CC): + wärmer, − kühler. Wirkt nur beim Abzug auf Papier.\n• **Abzug Tönung** – Purpurfilter im Vergrößerer: − grüner, + magenta. Wirkt nur beim Abzug auf Papier.",
     None,
 );
 static FILM_EXPOSURE: Card = card("", "Über- oder Unterbelichten des Negativs in Blenden; der Abzug gleicht die Helligkeit aus.\n• **+** – satte, feinkörnige Bilder\n• **−** – flaue Schatten, gröberes Korn\n\nBei Dia und Negativ-Scan ändert sich die Helligkeit direkt.", None);
@@ -201,7 +201,7 @@ static FILM_GRAIN_SECTION: Card = card(
     None,
 );
 pub static FILM_SCAN: Card = card("Optionale Schwarz- und Weißpegel für den Direktscan.", "**Automatisch** nimmt 0,1 % und 99,9 % aus der ganzen Vorschau und speichert die Pegel; Ausschnitte und Export verwenden dieselben Werte. Flache Bilder werden nicht künstlich gespreizt.\n\nSchwarz 0 und Weiß 1 = unverändert. Bei Papier sind die Regler gesperrt.", None);
-pub static FILM_CURVES: Card = card("Filmkurve, Papierkurve und Gesamtausgabe.", "• **Film**, **Papier** – normierte Datenblattdichte über der logarithmischen Belichtung\n• **Gesamt** – die tatsächlich berechnete neutrale Tonantwort mit Entwicklung, Grad, Push/Pull und Abzughelligkeit, ohne räumliche Effekte\n\nDie Y-Achsen haben unterschiedliche Bedeutung.", None);
+pub static FILM_CURVES: Card = card("Filmkurve, Papierkurve und Gesamtausgabe.", "• **Film**, **Papier** – normierte Datenblattdichte über der logarithmischen Belichtung\n• **Gesamt** – die tatsächlich berechnete neutrale Tonantwort mit Entwicklung, Grad, Push/Pull und Abzugbelichtung, ohne räumliche Effekte\n\nDie Y-Achsen haben unterschiedliche Bedeutung.", None);
 pub static FILM_HUE: Card = card("Feinabstimmung der Grün- und Blautöne.", "0 ist der Standard des Films im gewählten Look.\n• **Grün** – dreht Gelbgrün und Grün um bis zu 8° Richtung Grün (links: Richtung Gelb)\n• **Blau** – dunkle Blautöne satter und bläulicher (links: blasser, türkiser)\n\nGrau, Haut, Rot und Orange bleiben unberührt. Bei „Abgestimmt“ bringt jeder Film schon eine kleine Korrektur mit, bei „Datenblatt“ gilt nur der Regler.", None);
 pub static FILM_FOVEON: Card = card("Schwarzweißfilm direkt aus den drei Foveon-Schichten.", "Der Foveon-Sensor ist gebaut wie ein Film: drei Schichten übereinander, oben Blau, unten Rot.\n• **Aus den Sensorschichten belichten** – der Film bekommt seine Belichtung direkt aus den Schichten, gewichtet nach der gemessenen Empfindlichkeit von Sensor und Film. Rot, Blau und Laub werden so hell oder dunkel wie auf dem echten Film.\n• **Korn gleicht Sensorrauschen aus** – das Filmkorn wird um das Rauschen verringert, das schon im Foto ist. Ein Film wirkt bei ISO 100 und ISO 1600 gleich körnig. Bei Farbfilm wird zuerst das Farbrauschen stärker gemindert; die Farbwolken des Films treten an seine Stelle.\n\nNur für Sigma-Merrill-Fotos; aus den Schichten belichtet wird nur Schwarzweißfilm.\n\n### Tipp\nAufnahmefilter wirken wie vor dem Objektiv: Gelb, Orange und Rot dunkeln den Himmel ab.", None);
 pub static FILM_LOOK: Card = card("Look des Films: Datenblatt oder abgestimmt.", "• **Datenblatt** – der Film, wie sein Datenblatt ihn beschreibt: ohne Standardfilter, Helligkeits-, Papier- und Gradvorgaben\n• **Abgestimmt** (Standard) – je Film ein nach Sicht abgestimmter Look: bei Schwarzweiß je Film ein passender Kontrastfilter, meist Gelb, bei Farbe etwas gepflegtere Grün- und satte dunkle Blautöne\n\nDie Regler unter „Farbton“ verstärken oder nehmen das zurück; danach ist alles frei einstellbar.", None);
@@ -221,7 +221,7 @@ static LIB_CATALOG: Card = card(
 );
 static LIB_FOLDERS: Card = card(
     "Die Ordner auf der Platte, genau wie sie sind.",
-    "Je Stammordner ein Baum mit Bildanzahl. graineo kopiert, verschiebt und benennt nichts um.\n\n## Grau, durchgestrichen\nSpeicherort nicht erreichbar. Die Fotos bleiben über die Vorschauen sichtbar; Sterne, Stichwörter und Personen lassen sich weiter ändern. Entwickeln, Export und Löschen brauchen das Original.\n\n## Ordner hinzufügen\n• **+** rechts im Kopf – nimmt einen Ordner in die Bibliothek auf; die Fotos bleiben, wo sie sind (wie „Fotos importieren …“ mit „Hinzufügen“)\n• **Ordner ansehen …** (⌘O, Menü Ablage) – nur ansehen, ohne Import; verändert nichts",
+    "Je Laufwerk ein Baum mit Bildanzahl. Von selbst kopiert, verschiebt und benennt graineo nichts um.\n\n## Grau, durchgestrichen\nSpeicherort nicht erreichbar. Die Fotos bleiben über die Vorschauen sichtbar; Sterne, Stichwörter und Personen lassen sich weiter ändern. Entwickeln, Export und Löschen brauchen das Original.\n\n## Ordner hinzufügen\n• **+** rechts im Kopf – nimmt einen Ordner in die Bibliothek auf; die Fotos bleiben, wo sie sind (wie „Fotos importieren …“ mit „Hinzufügen“)\n• **Ordner ansehen …** (⌘O, Menü Ablage) – nur ansehen, ohne Import; verändert nichts",
     None,
 );
 static LIB_COLLECTIONS: Card = card(
@@ -236,7 +236,7 @@ static LIB_KEYWORDS: Card = card(
 );
 static LIB_RATING: Card = card(
     "Sterne, Markierung und Farbetikett.",
-    "Gespeichert in der Bibliothek, bei X3F zusätzlich in der Begleitdatei. Neben andere Originale wird nichts geschrieben.\n\n### Tasten\n0–5 Sterne · P markieren · X ablehnen · U aufheben · 6–9 Rot/Gelb/Grün/Blau (gleiche Taste nimmt das Etikett weg) · mit ⇧ danach zum nächsten Bild",
+    "Gespeichert in der Bibliothek; in Begleitdateien oder JPEG-Dateien nur, wenn das in den Einstellungen unter Bibliothek eingeschaltet ist.\n\n### Tasten\n0–5 Sterne · P markieren · X ablehnen · U aufheben · 6–9 Rot/Gelb/Grün/Blau (gleiche Taste nimmt das Etikett weg) · mit ⇧ danach zum nächsten Bild",
     None,
 );
 static LIB_METADATA: Card = card(
@@ -283,7 +283,7 @@ pub fn sensor_card(id: &str) -> &'static Card {
 }
 pub static LIBRARY_CHECK: Card = card(
     "Bibliothek mit den Ordnern abgleichen.",
-    "• **Prüfen** – gleicht die Bibliothek mit den Ordnern ab: nimmt neue Fotos auf, meldet fehlende und nicht verbundene\n• **Neu aufbauen** – erzeugt die Bibliothek frisch aus Ordnern, Begleitdateien und Lightroom; die alte bleibt daneben liegen\n\nOhne Begleitdateien stecken die Bearbeitungen nur in der Bibliothek und ihren Sicherungen.",
+    "• **Prüfen** – gleicht die Bibliothek mit den Ordnern ab: nimmt neue Fotos auf, meldet fehlende und nicht verbundene\n• **Neu aufbauen** – erzeugt die Bibliothek frisch aus Ordnern, Begleitdateien und Lightroom; Bearbeitungen, Stichwörter und Sammlungen kommen aus der bisherigen mit, die alte bleibt daneben liegen\n\nOhne Begleitdateien stecken die Bearbeitungen nur in der Bibliothek und ihren Sicherungen.",
     None,
 );
 pub static GPU: Card = card(
@@ -333,12 +333,12 @@ pub static METADATA_REREAD: Card = card(
 // The camera import (USB/PTP, `import_camera.rs`) is part of the import window; the card has its own section for it.
 pub static IMPORT: Card = card(
     "Bringt Fotos von einer Karte oder aus einem Ordner in die Bibliothek.",
-    "• **Hinzufügen** – die Fotos bleiben, wo sie sind; ihre Ordner kommen in die Bibliothek (abgehakt wird je Ordner)\n• **Kopieren** – jede Datei wird ins Ziel kopiert, danach vom Ziel zurückgelesen (am Zwischenspeicher des Macs vorbei) und mit SHA-256 verglichen; erst dann gilt sie als importiert. Die Quelle bleibt unverändert\n• **Verschieben** – wie Kopieren; die Originale eines Fotos kommen erst in den Papierkorb, wenn alle seine Kopien (RAW, JPEG, XMP, zweite Kopie) geprüft sind\n\n### Marken\n• **schon da** – dieselbe Datei (gleicher Inhalt, Name egal) ist schon in der Bibliothek; sie wird übersprungen\n• **vermutlich da** – gleiche Größe und gleicher Name oder Aufnahmezeit wie ein Foto, dessen Laufwerk gerade nicht verbunden ist; nicht angehakt, du entscheidest\n• **identisch** – bytegleiche Kopie eines anderen Fotos in derselben Quelle; nur das erste wird importiert\n\n### Im Hintergrund weiter\nSchließt das Fenster, der Import läuft weiter und graineo bleibt bedienbar. Die Statusanzeige oben zeigt den Fortschritt, ein Klick darauf holt das Fenster zurück. Fehlt unterwegs das Ziel oder die Karte, wartet der Import, bis sie wieder da sind.\n\n### Kamera per USB\nKameras, die sich nicht als Laufwerk melden (PTP), stehen links unter den Karten. Von einer Kamera wird immer kopiert und genauso geprüft; auf der Kamera wird nichts gelöscht. Wird sie getrennt oder schaltet sie ab, wartet der Import, bis sie wieder da ist.",
+    "• **Hinzufügen** – die Fotos bleiben, wo sie sind; ihre Ordner kommen in die Bibliothek (abgehakt wird je Ordner)\n• **Kopieren** – jede Datei wird ins Ziel kopiert, danach vom Ziel zurückgelesen (am Zwischenspeicher des Macs vorbei) und mit SHA-256 verglichen; erst dann gilt sie als importiert. Die Quelle bleibt unverändert\n• **Verschieben** – wie Kopieren; die Originale eines Fotos kommen erst in den Papierkorb, wenn alle seine Kopien (RAW, JPEG, XMP, zweite Kopie) geprüft sind\n\n### Marken\n• **in der Bibliothek** – dieselbe Datei (gleicher Inhalt, Name egal); sie wird übersprungen\n• **vermutlich da** – gleiche Größe und gleicher Name oder Aufnahmezeit wie ein Foto, dessen Laufwerk gerade nicht verbunden ist; nicht angehakt, du entscheidest\n• **identisch** – bytegleiche Kopie eines anderen Fotos in derselben Quelle; nur das erste wird importiert\n\n### Im Hintergrund\nDas Fenster schließt, der Import läuft weiter. Den Fortschritt zeigt der Ring am Import-Symbol im Kopf QUELLE, ein Klick darauf holt das Fenster zurück. Pausieren geht im Fach Aktivität. Fehlt unterwegs das Ziel oder die Karte, wartet der Import, bis sie wieder da sind.\n\n### Kamera per USB\nKameras, die sich nicht als Laufwerk melden (PTP), stehen im Quellen-Menü unter den Karten. Von einer Kamera wird immer kopiert und genauso geprüft; auf der Kamera wird nichts gelöscht. Wird sie getrennt oder schaltet sie ab, wartet der Import, bis sie wieder da ist.",
     None,
 );
 pub static LR_IMPORT: Card = card(
     "Holt Fotos, Bewertungen, Stichwörter, Sammlungen, Gesichter und Bearbeitungen aus dem Lightroom-Katalog in die Bibliothek.",
-    "Der Katalog wird nur gelesen; Lightroom und die Fotos bleiben unverändert.\n• **Prüfen** – liest den Katalog und zeigt, was kommt; geschrieben wird noch nichts\n• **Importieren** – schreibt in die Bibliothek; die Bearbeitungen kommen im selben Lauf mit\n• **Erneut prüfen** – holt spätere Änderungen aus Lightroom nach; was du seither in graineo geändert hast, bleibt\n• **Sammlungssatz** – die Sammlungen des Katalogs kommen in diesen Satz; leer: ganz oben\n• **Smart-Sammlungen** – kommen nur mit ihrem Namen\n\n### Tipp\nLightroom vorher beenden, sonst fehlen die neuesten Änderungen.",
+    "Der Katalog wird nur gelesen; Lightroom und die Fotos bleiben unverändert.\n• **Prüfen** – liest den Katalog und zeigt, was kommt; geschrieben wird noch nichts\n• **Importieren** – schreibt in die Bibliothek; die Bearbeitungen kommen im selben Lauf mit\n• **Erneut prüfen** – holt spätere Änderungen aus Lightroom nach; was du seither in graineo geändert hast, bleibt\n• **Sammlungssatz** – die Sammlungen des Katalogs kommen in diesen Satz; leer: ganz oben\n• **Smart-Sammlungen** – kommen mit ihrer Regel, soweit graineo sie abbilden kann; sonst nur mit Namen\n\n### Tipp\nLightroom vorher beenden, sonst fehlen die neuesten Änderungen.",
     None,
 );
 pub static LR_HANDOVER: Card = card(
@@ -567,7 +567,7 @@ static BALANCE: Card = card("", "Verschiebt die Grenze, ab der ein Ton als Schat
 // ── Effects ──
 static ATMOSPHERE: Card = card("", "Nebel als Luft in der Szene: Er liegt vor allen Tonreglern (Tiefen, Lichter, Tonwert-Equalizer und Belichtung wirken auch auf ihn) und färbt dunkle Fotos dunkel, nicht milchig. Die Entfernung kommt aus dem Modul „Tiefe“.\n\n• **Menge** – Konzentration des Nebels\n• **Start** – Ab welcher Entfernung er beginnt\n• **Lampen leuchten** – Lampen im Foto leuchten im Nebel\n• **Tiefe** aus – ein gleichmäßiger Schleier\n\nWirkt nicht bei Sigma Classic.", None);
 static VIGNETTE: Card = card("", "Bezieht sich auf den freigestellten Ausschnitt. Dezent eingesetzt lenkt sie den Blick zur Bildmitte.\n\n• **Mittelpunkt** – Klein: Die Abdunklung beginnt nah an der Mitte und läuft breit aus. Groß: Nur die äußersten Ecken werden erfasst.", example_pair!("vignette", "Vorher", "−0,60"));
-static GRAIN: Card = card("", "Ein ortsfestes Muster, das in den Mitteltönen am stärksten ist und in Tiefschwarz und Weiß kaum. Es sitzt in Vorschau, 100 % und Export an derselben Stelle.\n\n• **Korngröße** – Die Größe bezieht sich auf die Bildbreite – das Korn wirkt bei jeder Ausgabegröße gleich grob.\n• **Rauigkeit** – Mischt eine zweite, halb so große Kornlage hinzu: Das Korn wirkt unregelmäßiger, eher wie Film als wie Rauschen.", example_pair!("grain", "100 %", "Korn 0,50"));
+static GRAIN: Card = card("", "Ein ortsfestes Muster, das in den Mitteltönen am stärksten ist und in Tiefschwarz und Weiß kaum. Es sitzt in Vorschau, 100 % und Export an derselben Stelle.\n\n• **Film** – Silberkorn; „Kornverlauf“ macht es überall gleich grob oder wie bei echtem Film gröber in den Schatten und feiner in den Lichtern\n• **Digital** – gleichmäßiges Rauschen\n• **Korngröße** – Die Größe bezieht sich auf die Bildbreite – das Korn wirkt bei jeder Ausgabegröße gleich grob.\n• **Rauigkeit** – Nur bei „Digital“. Mischt eine zweite, halb so große Kornlage hinzu: Das Korn wirkt unregelmäßiger, eher wie Film als wie Rauschen.", example_pair!("grain", "100 %", "Korn 0,50"));
 static MATTE: Card = card("", "Der dunkelste Ton wird zu einem Grau angehoben, alle anderen rücken anteilig nach. Wirkt nach Kurve und Farbtonung – eine steile Kurve drückt ihn nicht wieder zu.", example_pair!("matte_shadows", "Vorher", "0,12"));
 
 // ── Profile ──
@@ -1022,14 +1022,6 @@ pub static COMPARE: Card = card(
 pub static LOOK_COMPARE: Card = card(
     "Looks nebeneinander vergleichen.",
     "Vergleichsknopf (zwei Felder, oben rechts) einschalten und bis zu drei Look-Kacheln anklicken; ein zweiter Klick nimmt einen wieder heraus.\n• **Erstes Feld** – der aktuelle Stand\n• **Weitere Felder** – derselbe Stand mit dem gewählten Look\n\nZoomen und Verschieben wirken in allen Feldern gleich. Ein Klick auf ein Feld übernimmt dessen Look.\n\n### Tasten\n⌘-Klick vergleicht ohne Schalter · ⌘Z rückgängig · Esc beendet",
-    None,
-);
-
-/// Choice of the search model (Settings → Search, prefs_search_model.rs). Numbers: own measurement
-/// (XTD10, Rust implementation); placeholders until measured.
-pub static SEARCH_MODEL: Card = card(
-    "Das Suchmodell vergleicht Suchwörter mit dem Inhalt der Fotos.",
-    "• **Schnell** – wenig Speicher, liest neue Fotos schnell ein, versteht Deutsch schwächer\n• **Mehrsprachig** – größeres Text-Modell: versteht Deutsch deutlich besser, die Fotos bleiben eingelesen\n• **Beste Treffer** – neues Bild- und Text-Modell: am genauesten, alle Fotos werden einmal neu eingelesen\n\nEin neues Bildmodell liest alle Fotos einmal im Hintergrund ein; die Suche nutzt bis dahin das bisherige. Zurückwechseln geht sofort, eingelesene Fotos bleiben erhalten.\n\n### Qualität\nDie Skala folgt einer eigenen Messung: 1000 Fotos mit je einer kurzen Beschreibung (Testsatz XTD10); gezählt wird, wie oft das gesuchte Foto auf Platz 1 steht (Werte in der Karte jedes Modells). Die deutschen Beschreibungen sind teils maschinell übersetzt; bei eigenen Fotos liegen die Werte anders, die Reihenfolge bleibt.\n\n### Tempo\nGemessen auf einem Mac mit M1 Pro. Das Einlesen läuft gedrosselt mit halber Kraft, damit der Mac leise bleibt.",
     None,
 );
 

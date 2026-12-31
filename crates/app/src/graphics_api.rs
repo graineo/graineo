@@ -19,6 +19,9 @@
 //! why, what it means and what helps. Not offered on macOS
 //! (Metal has no software renderer).
 //!
+//! **A chosen interface that is not there** (`graphics_missing`): found before the window opens, this run goes the
+//! automatic way.
+//!
 //! **Automatic fallback** (only `auto`): every start leaves `window-starting.json` until the window has drawn with
 //! its device (`window_ready`). Is the marker still there at the next start, that start died inside the graphics
 //! driver; a lost window device counts the same. Then the next start takes the next interface of the chain
@@ -28,7 +31,7 @@
 //! "moving on" to Direct3D 12 after a loss there changed nothing. Each loss moves on by exactly one step, without a
 //! counter per day; the step stays until the setting is changed. The chain ends with the software renderer: a
 //! further loss there moves nothing on, and the self-restart after a lost device (`crash_log`) happens at most once
-//! in two minutes, so there is no restart loop. Reaching the end is said once in the title bar
+//! in two minutes, so there is no restart loop. Reaching the end is said once in the list of activities
 //! ([`take_software_notice`]), not in a dialog.
 //!
 //! **Mesa NVK on older NVIDIA cards** (Linux, forum report: Quadro M2000M, Maxwell, NVK's shader compiler aborted)
@@ -106,7 +109,7 @@ static SOFTWARE_ON: AtomicBool = AtomicBool::new(false);
 /// This session reached the software renderer through the automatic mode (not chosen); fixed at the start, so the card
 /// keeps saying why even after "Wieder automatisch".
 static SOFTWARE_AUTOMATIC: AtomicBool = AtomicBool::new(false);
-/// The automatic mode reached the software renderer since the last start: say so once (title bar).
+/// The automatic mode reached the software renderer since the last start: say so once (list of activities).
 static SOFTWARE_NOTICE: AtomicBool = AtomicBool::new(false);
 
 /// Windows and Linux have more than one interface worth choosing (macOS: Metal only).
@@ -156,6 +159,16 @@ pub fn setting() -> String {
     }
 }
 
+/// The setting this session goes by: a chosen interface that this computer does not have counts as `auto`
+/// (`graphics_missing`; the setting itself stays). Pure for the test.
+fn in_use_of(setting: String, missing: Option<&str>) -> String {
+    if missing == Some(setting.as_str()) { "auto".into() } else { setting }
+}
+
+fn in_use() -> String {
+    in_use_of(setting(), crate::graphics_missing::missing())
+}
+
 /// The interface of the automatic mode reached so far (`""` = wgpu's own choice).
 fn auto_step() -> &'static str {
     let v = library::settings::value("graphicsApiAuto");
@@ -184,7 +197,7 @@ pub fn backend_in(chain: &[&'static str], setting: &str, auto: &str) -> Option<&
 /// Move the automatic mode on by one interface (after a start that died in the driver or a lost window device).
 /// Returns the new interface, if there was one left.
 fn advance(reason: &str, problem: Problem) -> Option<&'static str> {
-    if !active() || setting() != "auto" {
+    if !active() || in_use() != "auto" {
         return None;
     }
     note_problem(&problem);
@@ -274,8 +287,11 @@ pub fn at_start() {
     if !active() {
         return;
     }
+    if std::env::var_os("WGPU_BACKEND").is_none() {
+        crate::graphics_missing::look(&setting());
+    }
     if marker_path().is_some_and(|p| p.exists()) {
-        // the end of the chain is said in the title bar, not in the dialog
+        // the end of the chain is said in the list of activities, not in the dialog
         if advance("the previous start ended before the window could draw (graphics driver)", Problem::Start).is_some_and(|n| n != SOFTWARE) {
             NOTICE.store(true, Ordering::Relaxed);
         }
@@ -286,7 +302,7 @@ pub fn at_start() {
     let backend = current_backend();
     if backend == Some(SOFTWARE) {
         SOFTWARE_ON.store(true, Ordering::Relaxed);
-        SOFTWARE_AUTOMATIC.store(setting() == "auto", Ordering::Relaxed);
+        SOFTWARE_AUTOMATIC.store(in_use() == "auto", Ordering::Relaxed);
         pools::set_software_render(true);
         // cleared only once the message was shown (a start that dies before shows it at the next one)
         if library::settings::value(SOFTWARE_NOTICE_KEY).as_bool() == Some(true) {
@@ -323,7 +339,7 @@ pub fn window_backend() -> Option<&'static str> {
 
 /// The interface handed to wgpu (`None`: wgpu's choice; `software`: the software renderer).
 pub fn current_backend() -> Option<&'static str> {
-    backend_in(chain(), &setting(), auto_step())
+    backend_in(chain(), &in_use(), auto_step())
 }
 
 /// This session runs without the graphics card: the window on a software renderer, every computation on the
@@ -359,6 +375,7 @@ pub fn set(choice: &str) {
 /// Save the setting and reset the automatic chain, without a trial (settings, trial revert, emergency exit).
 pub fn apply(choice: &str) {
     library::settings::set("graphicsApi", serde_json::json!(choice));
+    crate::graphics_missing::forget();
     library::settings::set("graphicsApiAuto", serde_json::json!(""));
     library::settings::set("graphicsApiAutoSkip", serde_json::json!(""));
     library::settings::set(SOFTWARE_NOTICE_KEY, serde_json::json!(false));
@@ -384,7 +401,7 @@ pub fn label_now(key: &str) -> &'static str {
 }
 
 /// The notice after an automatic switch to another graphics interface, once (the switch to the software renderer is
-/// said in the title bar instead, see [`take_software_notice`]).
+/// said in the list of activities instead, see [`take_software_notice`]).
 pub fn show_notice(ctx: &egui::Context) {
     if !NOTICE.load(Ordering::Relaxed) {
         return;
@@ -407,8 +424,8 @@ pub fn show_notice(ctx: &egui::Context) {
     }
 }
 
-/// `true` once at the first start after the automatic mode reached the software renderer (a short message in the
-/// title bar, like other notices of the app; no dialog).
+/// `true` once at the first start after the automatic mode reached the software renderer (a message in the
+/// list of activities, like other notices of the app; no dialog).
 pub fn take_software_notice() -> bool {
     let due = SOFTWARE_NOTICE.swap(false, Ordering::Relaxed);
     if due {
@@ -724,6 +741,17 @@ mod tests {
         assert_eq!(backend_in(c, SOFTWARE, "gl"), Some(SOFTWARE));
         // Linux has no Direct3D 12 step
         assert_eq!(backend_in(&CHAIN_LINUX, "auto", "dx12"), None);
+    }
+
+    #[test]
+    fn a_missing_choice_goes_the_automatic_way() {
+        let c = &CHAIN_WINDOWS;
+        let backend = |setting: &str, missing, step| backend_in(c, &in_use_of(setting.into(), missing), step);
+        assert_eq!(backend("vulkan", Some("vulkan"), ""), None, "wgpu's own choice");
+        assert_eq!(backend("vulkan", Some("vulkan"), "gl"), Some("gl"), "or the step reached");
+        assert_eq!(backend("vulkan", None, ""), Some("vulkan"));
+        // chosen since: takes effect at the next start like any choice
+        assert_eq!(backend("gl", Some("vulkan"), ""), Some("gl"));
     }
 
     #[test]

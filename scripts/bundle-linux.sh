@@ -77,6 +77,8 @@ cat > "$D/README-linux.txt" <<README
 graineo $VER, Linux build ($ARCH). Updates install themselves when the program folder is writable (as with install.sh).
 Face detection and Apple Photos are not available. Needs a Vulkan driver (Mesa: mesa-vulkan-drivers; with
 lavapipe also without a GPU, slow), libxkbcommon, fontconfig and X11 or Wayland.
+Import from a camera by USB needs libgphoto2 (Debian/Ubuntu: libgphoto2-6 or libgphoto2-6t64, Fedora/Arch: libgphoto2);
+without it everything else works.
 Install: ./install.sh   (program and film data to ~/.local/share/graineo/app, command ~/.local/bin/graineo,
 entry in the application menu). Remove: ~/.local/share/graineo/app/install.sh --uninstall (keeps your library).
 Or start without installing: ./graineo   (keep the folder together; the film data are also built into the program)

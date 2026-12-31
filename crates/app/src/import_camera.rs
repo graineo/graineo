@@ -2,20 +2,21 @@
 //! window below the cards. The import logic is the same as for a card (`library::import_source`); this module finds the
 //! cameras and serves their files.
 //!
-//! - **macOS**: ImageCaptureCore. The device browser runs only while the import window exists. A camera is opened only
-//!   when it is chosen (or when it is the only source): session, catalog of its files (read step by step by the
-//!   camera, the column shows how far), thumbnails of the visible cells, partial checksums, downloads. Cameras that
-//!   mount as a drive are left out (they appear as a card).
+//! - The device access is `library::cameras` (macOS: ImageCaptureCore, Windows: Windows Portable Devices, Linux: the
+//!   distribution's libgphoto2). It looks for cameras only while the import window exists. A camera is opened only when
+//!   it is chosen (or when it is the only source): session, catalog of its files (read step by step, the column shows how
+//!   far), thumbnails of the visible cells, partial checksums, downloads. Cameras that mount as a drive are left out
+//!   (they appear as a card).
 //! - A camera that goes away (cable, switched off, asleep) keeps its row ("getrennt"); a running import waits for it and
-//!   continues when it is back. A locked phone or a camera that asks for permission shows what to do.
-//! - **Other systems**: no cameras (later perhaps Windows Portable Devices).
+//!   continues when it is back. A locked phone, a camera held by another program or one that asks for permission shows
+//!   what to do; a missing system library has its own line ([`Cameras::missing`]).
 //! - **On by default** (`GRAINEO_NO_CAMERA=1` switches it off); a test run with its own `GRAINEO_DATA_DIR` looks for cameras
 //!   only with `GRAINEO_CAMERA=1`.
 //! - Tests and screenshots (only with `GRAINEO_DATA_DIR` and `GRAINEO_CAMERA=1`): `GRAINEO_FAKE_CAMERA=<folder>` shows a folder as camera
-//!   (`GRAINEO_FAKE_CAMERA_STATE=reading|restricted|disconnected` for the states; `GRAINEO_FAKE_CAMERA_DRIP=<n>@<ms>` announces the files bit by bit, n more
+//!   (`GRAINEO_FAKE_CAMERA_STATE=reading|restricted|disconnected|busy|denied|missing` for the states; `GRAINEO_FAKE_CAMERA_DRIP=<n>@<ms>` announces the files bit by bit, n more
 //!   every ms, as a Canon does after its catalog). Real cameras are looked for in test runs only
 //!   with `GRAINEO_CAMERA=1`; `GRAINEO_NO_CAMERA=1` switches them off everywhere; `GRAINEO_CAMERA_LOG=1` logs every
-//!   request to stderr (`library::camera_mac`).
+//!   request to stderr (`library::cameras`).
 
 use super::*;
 use library::import_source::{self as isrc, CamState, Row, Source};
@@ -57,8 +58,9 @@ impl Drip {
 pub(super) struct Cameras {
     fake: Option<(Arc<isrc::FolderSource>, CamState)>,
     drip: Option<Drip>,
-    #[cfg(target_os = "macos")]
-    mac: Option<library::camera_mac::Browser>,
+    real: Option<library::cameras::Browser>,
+    /// test aid: pretend that the system library is missing
+    fake_missing: bool,
 }
 
 impl Cameras {
@@ -72,6 +74,8 @@ impl Cameras {
                 Ok("reading") => CamState::Catalog(40),
                 Ok("restricted") => CamState::Restricted,
                 Ok("disconnected") => CamState::Gone,
+                Ok("busy") => CamState::Busy,
+                Ok("denied") => CamState::Denied,
                 _ => CamState::Ready(n),
             };
             if state != CamState::Ready(n) {
@@ -90,15 +94,15 @@ impl Cameras {
         });
         // with a stand-in camera the real ones stay out of it
         let real = enabled() && fake.is_none();
-        let _ = (ctx, real);
+        let fake_missing = fake.is_some() && engine::env::var("GRAINEO_FAKE_CAMERA_STATE").as_deref() == Ok("missing");
         Cameras {
-            fake,
+            fake: fake.filter(|_| !fake_missing),
             drip,
-            #[cfg(target_os = "macos")]
-            mac: if real {
+            fake_missing,
+            real: if real {
                 let ctx = ctx.clone();
                 // the camera reports file after file: draw at most every 100 ms
-                library::camera_mac::Browser::start(Box::new(move || ctx.request_repaint_after(std::time::Duration::from_millis(100))))
+                library::cameras::Browser::start(Box::new(move || ctx.request_repaint_after(std::time::Duration::from_millis(100))))
             } else {
                 None
             },
@@ -107,7 +111,6 @@ impl Cameras {
 
     /// Cameras to show (in the order they were found).
     pub fn rows(&self) -> Vec<Row> {
-        #[allow(unused_mut)]
         let mut v: Vec<Row> = self
             .fake
             .iter()
@@ -120,11 +123,18 @@ impl Cameras {
                 Row { id: s.id(), name: s.name(), state }
             })
             .collect();
-        #[cfg(target_os = "macos")]
-        if let Some(m) = &self.mac {
+        if let Some(m) = &self.real {
             v.extend(m.rows());
         }
         v
+    }
+
+    /// The system library without which cameras cannot be read, if it is missing (Linux).
+    pub fn missing(&self) -> Option<String> {
+        if self.fake_missing {
+            return Some("libgphoto2".into());
+        }
+        self.real.as_ref().and_then(|b| b.missing())
     }
 
     /// Once per frame: the work that talks to the camera (reading an empty list again, asking for its storages) and
@@ -137,8 +147,7 @@ impl Cameras {
                 ctx.request_repaint_after(std::time::Duration::from_millis(d.every_ms.clamp(16, 500)));
             }
         }
-        #[cfg(target_os = "macos")]
-        if let Some(m) = &self.mac {
+        if let Some(m) = &self.real {
             m.tick();
         }
     }
@@ -148,8 +157,7 @@ impl Cameras {
         if let Some((s, _)) = self.fake.as_ref().filter(|(s, _)| isrc::device_key(&s.id()) == isrc::device_key(id)) {
             return Some(s.clone());
         }
-        #[cfg(target_os = "macos")]
-        if let Some(m) = &self.mac {
+        if let Some(m) = &self.real {
             return Some(m.open(id));
         }
         None
@@ -157,9 +165,7 @@ impl Cameras {
 
     /// Read the camera `id` again: close and open its session (its list is read anew).
     pub fn reload(&self, id: &str) {
-        let _ = id;
-        #[cfg(target_os = "macos")]
-        if let Some(m) = &self.mac {
+        if let Some(m) = &self.real {
             m.reload(id);
         }
     }
@@ -194,16 +200,18 @@ pub(super) fn state_text(s: &CamState) -> (String, Color32) {
         CamState::Ready(n) => (crate::trf!("bereit · {n}", n = dialog::count(*n, crate::tr("Datei"), crate::tr("Dateien"))), lr::TEXT_DIM()),
         CamState::Restricted => (crate::tr("gesperrt – entsperren und Zugriff erlauben").to_string(), warn),
         CamState::Locked => (crate::tr("gibt Fotos nicht frei – an der Kamera entsperren").to_string(), warn),
+        CamState::Busy => (crate::tr("belegt – das andere Programm schließen").to_string(), warn),
+        CamState::Denied => (crate::tr("kein Zugriff – USB-Rechte fehlen").to_string(), warn),
         CamState::Gone => (crate::tr("getrennt – anschließen und einschalten").to_string(), warn),
         CamState::InfoOnly(_) => (crate::tr("nur Info-Ablage – Auswahl an der Kamera prüfen").to_string(), warn),
-        CamState::Failed(e) => (e.clone(), crate::lr::STATE_ERROR()),
+        CamState::Failed(e) => (crate::menu::i18n::tr_msg(e).into_owned(), crate::lr::STATE_ERROR()),
     }
 }
 
 /// Longer explanation of a state (tooltip of the state line, the empty grid).
 pub(super) fn state_hint(s: &CamState) -> String {
     let t = match s {
-        CamState::Found => crate::tr("Die Kamera ist per USB verbunden. Ein Klick liest ihre Fotos; auf der Kamera wird nichts verändert."),
+        CamState::Found => crate::tr("Die Kamera ist per USB verbunden. Ein Klick liest ihre Fotos; die Fotos auf der Kamera bleiben unverändert."),
         CamState::Opening => crate::tr("graineo öffnet die Verbindung zur Kamera."),
         CamState::Catalog(_) => crate::tr("Die Kamera stellt die Liste ihrer Dateien zusammen. Bei vielen Fotos dauert das einen Moment."),
         CamState::Ready(0) => crate::tr("Die Kamera meldet keine Speicherkarte und keine Dateien. Meist ist sie ausgeschaltet oder im Ruhezustand und hängt nur noch zum Laden am USB, oder sie zeigt beim Anschließen eine Auswahl am Display. Kamera einschalten, Auswahl am Kamera-Display beim Anschließen prüfen (Datenübertragung wählen), Karte prüfen, dann „Neu einlesen“."),
@@ -212,6 +220,11 @@ pub(super) fn state_hint(s: &CamState) -> String {
         }
         CamState::Ready(_) => crate::tr("Die Kamera ist bereit. Kopiert wird geprüft; auf der Kamera bleibt alles unverändert."),
         CamState::Locked => crate::tr("Die Kamera gibt ihre Fotos nicht frei (gesperrt). An der Kamera entsperren und Datenübertragung oder Wiedergabe wählen, dann „Neu einlesen“. Steht die USB-Verbindung auf Laden, auf Datenübertragung (MTP) oder Massenspeicher stellen; mit Massenspeicher erscheint die Karte als Laufwerk."),
+        CamState::Busy => crate::tr("Ein anderes Programm hält die Kamera, oft die Dateiverwaltung. Dort auswerfen oder das Programm schließen; dann geht es von selbst weiter."),
+        CamState::Denied => crate::tr("Dein Benutzerkonto darf die Kamera nicht öffnen. Kamera abziehen und neu anstecken."),
+        #[cfg(not(target_os = "macos"))]
+        CamState::Restricted => crate::tr("Die Kamera oder das Telefon ist gesperrt oder fragt nach Erlaubnis: entsperren und auf dem Gerät den Zugriff erlauben."),
+        #[cfg(target_os = "macos")]
         CamState::Restricted => crate::tr("Die Kamera oder das Telefon ist gesperrt oder fragt, ob dieser Mac zugreifen darf: entsperren und auf dem Gerät „Erlauben“ bzw. „Vertrauen“ wählen."),
         CamState::Gone => crate::tr("Die Kamera ist nicht mehr verbunden (Kabel, ausgeschaltet oder im Ruhezustand). Sobald sie wieder da ist, geht es weiter."),
         CamState::Failed(_) => crate::tr("Die Kamera hat die Verbindung abgelehnt. Kamera aus- und einschalten, Auswahl am Kamera-Display beim Anschließen prüfen bzw. im USB-Menü der Kamera „PTP“ oder „PC-Verbindung“ wählen und erneut versuchen."),

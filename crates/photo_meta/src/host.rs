@@ -183,6 +183,12 @@ pub trait Host: Send + Sync {
         None
     }
 
+    /// Why the original at `path` is not there, as the state of a file in the library: 1 its place is reachable but the
+    /// file is gone, 2 its drive or folder is not connected. `None`: it is there, or nobody knows. Reads the disk.
+    fn original_gone(&self, _path: &Path) -> Option<u8> {
+        None
+    }
+
     /// Is `path` a photo of an Apple Photos library?
     fn in_photos_library(&self, _path: &Path) -> bool {
         false

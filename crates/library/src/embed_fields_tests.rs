@@ -55,7 +55,7 @@ fn new_packet_self_closing_description_and_prefix_variants() {
 
 #[test]
 fn unusual_packets_are_refused() {
-    let two = FOREIGN.replace("</rdf:RDF>", "<rdf:Description rdf:about=\"\"/></rdf:RDF>");
+    let two = FOREIGN.replace("</rdf:RDF>", "<rdf:Description rdf:about=\"other\"/></rdf:RDF>");
     assert_eq!(merge_xmp(Some(&two), &[set("xmp:Rating", &["1"])]), Err(XMP_BAD));
     let clash = FOREIGN.replace("xmlns:dc=\"http://purl.org/dc/elements/1.1/\"", "xmlns:dc=\"http://example.org/other/\"");
     assert_eq!(merge_xmp(Some(&clash), &[set("dc:subject", &["a"])]), Err(XMP_BAD), "a prefix bound to another namespace");
@@ -64,6 +64,66 @@ fn unusual_packets_are_refused() {
     assert_eq!(merge_xmp(Some(dtd), &[]), Err(XMP_BAD));
     let big = "x".repeat(70_000);
     assert_eq!(merge_xmp(None, &[set("dc:description", &[&big])]), Err(Reason("zu viele Metadaten")));
+}
+
+/// A packet as exiftool writes it: one description per namespace.
+const SPREAD: &str = "<?xpacket begin='\u{feff}' id='W5M0MpCehiHzreSzNTczkc9d'?>\n<x:xmpmeta xmlns:x='adobe:ns:meta/' x:xmptk='Image::ExifTool 12.76'>\n<rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'>\n\n <rdf:Description rdf:about=''\n  xmlns:dc='http://purl.org/dc/elements/1.1/'>\n  <dc:subject>\n   <rdf:Bag>\n    <rdf:li>sea</rdf:li>\n   </rdf:Bag>\n  </dc:subject>\n  <dc:title>\n   <rdf:Alt>\n    <rdf:li xml:lang='x-default'>Old</rdf:li>\n    <rdf:li xml:lang='de'>Alt &gt; neu</rdf:li>\n   </rdf:Alt>\n  </dc:title>\n </rdf:Description>\n\n <!-- note -->\n <rdf:Description rdf:about=''\n  xmlns:foo='http://example.org/foo/' foo:Mark='a > b'>\n  <foo:List rdf:parseType='Resource'><foo:A>1</foo:A></foo:List>\n </rdf:Description>\n\n <rdf:Description rdf:about=''\n  xmlns:xmp='http://ns.adobe.com/xap/1.0/'>\n  <xmp:CreatorTool>Cam</xmp:CreatorTool>\n  <xmp:Rating>2</xmp:Rating>\n </rdf:Description>\n</rdf:RDF>\n</x:xmpmeta>\n<?xpacket end='w'?>";
+
+#[test]
+fn a_packet_in_several_blocks_is_joined_and_loses_nothing() {
+    let old = photo_meta::jpeg_embed::Embedded { xmp: Some(SPREAD.to_string()), ..Default::default() };
+    let w = Wish { stars: Some(5), rating_time: Some(7), texts: vec![("dc:title", Some(5), "New".into())], ..Default::default() };
+    let Plan::Write { xmp, iim } = plan(&old, &w, 1).unwrap() else { panic!("write expected") };
+    let v = view(&xmp);
+    assert_eq!((v["xmp:Rating"].as_str(), v["dc:title"].as_str(), v["dc:subject"].as_str()), ("5", "New", "sea"));
+    assert_eq!((xmp.matches("<rdf:Description").count(), xmp.matches("xmp:Rating").count()), (1, 1), "{xmp}");
+    for keep in ["foo:Mark='a > b'", "<foo:List rdf:parseType='Resource'><foo:A>1</foo:A></foo:List>", "<xmp:CreatorTool>Cam</xmp:CreatorTool>", "<rdf:li xml:lang='de'>Alt &gt; neu</rdf:li>", "<!-- note -->", "x:xmptk='Image::ExifTool 12.76'"] {
+        assert!(xmp.contains(keep), "{keep} in {xmp}");
+    }
+    // written once, the file says it all
+    let embedded = photo_meta::jpeg_embed::Embedded { xmp: Some(xmp), iim: Some(iim), digest: None };
+    assert_eq!(plan(&embedded, &w, 2).unwrap(), Plan::Unchanged);
+    // nothing to say: the blocks stay as they are, the file is not touched
+    assert_eq!(plan(&old, &Wish::default(), 1).unwrap(), Plan::Unchanged);
+    let with_bom = format!("\u{feff}{SPREAD}");
+    assert!(merge_xmp(Some(&with_bom), &[set("xmp:Rating", &["1"])]).unwrap().starts_with("\u{feff}<?xpacket"));
+}
+
+/// Packets of several blocks that are not joined: name of the case and packet.
+pub(crate) fn doubtful_blocks() -> Vec<(&'static str, String)> {
+    let xmp_block = "<rdf:Description rdf:about=''\n  xmlns:xmp='http://ns.adobe.com/xap/1.0/'>";
+    let change = |from: &str, to: &str| {
+        assert!(SPREAD.contains(from), "{from}");
+        SPREAD.replacen(from, to, 1)
+    };
+    vec![
+        ("a rating in two blocks", change("foo:Mark='a > b'>", "xmlns:xmp='http://ns.adobe.com/xap/1.0/' xmp:Rating='4'>")),
+        ("the same rating in two blocks", change("foo:Mark='a > b'>", "xmlns:xmp='http://ns.adobe.com/xap/1.0/' xmp:Rating='2'>")),
+        ("another subject", change(xmp_block, &xmp_block.replace("about=''", "about='uuid:1'"))),
+        ("a prefix with two meanings", change("xmlns:foo='http://example.org/foo/' foo:Mark='a > b'>\n  <foo:List rdf:parseType='Resource'><foo:A>1</foo:A></foo:List>", "xmlns:dc='http://example.org/foo/' dc:Mark='1'>")),
+        ("a language for a whole block", change("foo:Mark='a > b'", "foo:Mark='a > b' xml:lang='de'")),
+        ("a default namespace", change("xmlns:dc='http://purl.org/dc/elements/1.1/'>", "xmlns:dc='http://purl.org/dc/elements/1.1/' xmlns='http://example.org/d/'>").replace("<xmp:CreatorTool>Cam</xmp:CreatorTool>", "<Tool>Cam</Tool>")),
+        ("text between properties", change("<xmp:CreatorTool>", "loose <xmp:CreatorTool>")),
+        ("a node of another kind", change("</rdf:RDF>", "<foo xmlns='http://example.org/'/></rdf:RDF>")),
+        ("a second RDF", change("</x:xmpmeta>", "<rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'/></x:xmpmeta>")),
+        ("cut in the second block", SPREAD[..SPREAD.find("<foo:A>").unwrap()].to_string()),
+        ("cut between the blocks", SPREAD[..SPREAD.find("<!-- note").unwrap()].to_string()),
+        ("cut in the last block", SPREAD[..SPREAD.find("</rdf:RDF>").unwrap()].to_string()),
+    ]
+}
+
+#[test]
+fn blocks_that_cannot_be_joined_without_a_doubt_are_refused() {
+    let w = Wish { stars: Some(5), rating_time: Some(7), ..Default::default() };
+    for (case, packet) in doubtful_blocks() {
+        assert_eq!(merge_xmp(Some(&packet), &[set("xmp:Rating", &["5"])]), Err(XMP_BAD), "{case}");
+        let old = photo_meta::jpeg_embed::Embedded { xmp: Some(packet), ..Default::default() };
+        assert_eq!(plan(&old, &w, 1), Err(XMP_BAD), "{case}");
+    }
+}
+
+pub(crate) fn spread_packet() -> &'static str {
+    SPREAD
 }
 
 fn wish_with(stars: u8, keywords: &[&str], never: bool) -> Wish {

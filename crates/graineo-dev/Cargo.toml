@@ -13,6 +13,7 @@ raw = { path = "../raw" }
 # pure decoding time of non-Sigma RAWs (`graineo-dev decode-bench`), same version as crates/raw
 rawler = "=0.8.0"
 hdr = { path = "../hdr" }
+focus = { path = "../focus", features = ["synth"] }
 # Developing as in the app (`graineo-dev rawapp`): preview, sliders, Lightroom starting values
 rawdev = { path = "../rawdev" }
 # gamut-study: the CAM16-UCS output gamut compressor of the film simulation as a third variant (GPL-3.0)
@@ -32,6 +33,8 @@ gainmap = { path = "../gainmap" }
 jpeg-decoder = "0.3"
 # processor time of measurements (`graineo-dev sync`)
 libc = "0.2"
+# files and prints through the app's own jobs (`graineo-dev compute-paths --files`)
+engine = { path = "../engine" }
 develop = { path = "../develop", features = ["spp-gpu"] }
 # Quality check (`qa`): decode the camera JPEG, result as JSON
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }

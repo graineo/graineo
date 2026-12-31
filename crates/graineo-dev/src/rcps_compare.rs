@@ -172,7 +172,7 @@ pub fn run(file: &str, args: &[String]) -> Result<()> {
         let render = |session: &mut Session, counts: develop::Linear| -> Result<(Vec<u8>, usize, usize, Vec<u8>, usize, usize)> {
             session.install_spp(key.clone(), counts);
             anyhow::ensure!(session.has_spp_for(&s.effective()), "key of the effective settings differs");
-            let full = session.render_full(&s);
+            let full = session.render_full(&s).expect("exact base");
             let base = session.spp_base().context("base")?;
             let matrix = session.spp_matrix().context("matrix")?;
             let prev = Preview::from_spp(&base, matrix, 2400).render(&cal, &s);

@@ -771,6 +771,11 @@ impl LibraryView {
         self.best_drop_target(ui, &resp);
     }
 
+    /// The row is switched off (`library_rows.rs`): its old place takes no dropped files.
+    pub(super) fn best_row_hidden(&mut self) {
+        self.best.row_rect = None;
+    }
+
     /// Dropping photos of the grid, a collection, or a folder of the library from the Finder on the row: dashed frame
     /// while held. A folder outside the library is not taken (the folder model stays untouched).
     fn best_drop_target(&mut self, ui: &mut egui::Ui, resp: &egui::Response) {

@@ -312,7 +312,7 @@ fn patch_difference(name: &str, pattern: [[u8; 6]; 6], rects: &[[usize; 4]]) -> 
     let smax = 2.0f32;
     let m: Vec<f32> = (0..w * h).map(|i| f.mosaic[i] * wb[pattern[(i / w) % 6][(i % w) % 6] as usize] / smax).collect();
     let whole: Vec<[f32; 3]> = raw::development::demosaic_mosaic(&m, w, h, pattern, dm, sensor).into_iter().map(|p| p.map(|v| v * smax)).collect();
-    let geo = regions::Geometry { reference: 0, warps: vec![align::Warp::default()], k: vec![1.0], layer: None, wb, crop: [0, 0, w, h], w, h };
+    let geo = regions::Geometry { reference: 0, warps: vec![align::Warp::default()], k: vec![1.0], layer: None, wb, crop: [0, 0, w, h], w, h, shots: Vec::new() };
     let mut worst = 0f32;
     for rect in rects {
         let p = regions::full_patch(&f, &geo, 0, *rect);
@@ -531,7 +531,7 @@ fn wild_strokes_do_not_panic() {
     let pts: Vec<Vec<[f32; 2]>> = vec![vec![[-5.0, 7.0]], vec![[f32::NAN, f32::NAN], [0.5, 0.5]], vec![[1e30, -1e30], [0.2, 0.2]], vec![[0.0, 0.0], [1.0, 1.0]], vec![[f32::INFINITY, 0.5]], vec![[0.999, 0.999]]];
     for radius in [0.0f32, -1.0, 0.05, 3.0, f32::INFINITY, f32::NAN] {
         for p in &pts {
-            let area = regions::Area { frame: 1, strokes: vec![regions::AreaStroke { erase: false, radius, points: p.clone() }, regions::AreaStroke { erase: true, radius, points: vec![[0.1, 0.1]] }] };
+            let area = regions::Area::of(1, vec![regions::AreaStroke { erase: false, radius, points: p.clone() }, regions::AreaStroke { erase: true, radius, points: vec![[0.1, 0.1]] }]);
             for (w, h) in [(200usize, 100usize), (1, 1), (3, 500)] {
                 let _ = regions::raster(&area, w, h);
                 if let Some((rect, m)) = regions::mask(&area, w, h) {

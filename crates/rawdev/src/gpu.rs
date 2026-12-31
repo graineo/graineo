@@ -5,6 +5,7 @@
 //! The CPU version in `crates/raw` remains the reference (tests: [`compare`]). Without a GPU – or with
 //! `GRAINEO_GPU=0` – the CPU computes automatically. Not used for the Sigma path (SPP hashes untouched).
 
+use pools::compute_path;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
@@ -745,6 +746,10 @@ pub fn detail(px: &[[f32; 3]], w: usize, h: usize, a: &Job) -> Option<Vec<[f32; 
 /// [`detail`], with the result also kept on the GPU ([`Resident`]) for the output kernels of later renderings of the
 /// same detail state ([`output_resident`], [`output_resident_region`]).
 pub fn detail_resident(px: &[[f32; 3]], w: usize, h: usize, a: &Job) -> Option<(Vec<[f32; 3]>, Resident)> {
+    compute_path::on_card(pools::Stage::RawDetail, || detail_resident_job(px, w, h, a))
+}
+
+fn detail_resident_job(px: &[[f32; 3]], w: usize, h: usize, a: &Job) -> Option<(Vec<[f32; 3]>, Resident)> {
     let g = gpu()?;
     let n = w * h;
     if (n * 3 * 4) as u64 > g.max_buffer || w < 16 || h < 16 || !pools::gpu_fits_memory(n) {
@@ -774,6 +779,10 @@ pub fn detail_resident(px: &[[f32; 3]], w: usize, h: usize, a: &Job) -> Option<(
 /// Mosaic (X-Trans: Markesteijn, Bayer: RCD) → demosaic → crop → detail stage → output stage in one job, without the
 /// demosaiced image ever coming back to the CPU. `None`: no GPU, pattern/buffers do not fit – the CPU computes.
 pub fn full_mosaic(m: &raw::development::MosaicPart, a: &Job, out_data: &OutputData) -> Option<(Developed, Resident)> {
+    compute_path::on_card(pools::Stage::RawFusion, || full_mosaic_job(m, a, out_data))
+}
+
+fn full_mosaic_job(m: &raw::development::MosaicPart, a: &Job, out_data: &OutputData) -> Option<(Developed, Resident)> {
     let g = gpu()?;
     if !matches!(m.sensor, raw::Sensor::XTrans | raw::Sensor::Bayer) || m.norm.len() != m.w * m.h {
         return None;
@@ -926,6 +935,10 @@ pub struct GpuBrake {
 /// Also returns the detail stage, still on the GPU ([`Resident`]): with it the next rendering of the same detail state
 /// runs only the output kernels ([`output_resident`]), with the same result.
 pub fn full(px: &[[f32; 3]], w: usize, h: usize, a: &Job, out_data: &OutputData) -> Option<(Developed, Resident)> {
+    compute_path::on_card(pools::Stage::RawFusion, || full_job(px, w, h, a, out_data))
+}
+
+fn full_job(px: &[[f32; 3]], w: usize, h: usize, a: &Job, out_data: &OutputData) -> Option<(Developed, Resident)> {
     let g = gpu()?;
     let n = w * h;
     if (n * 3 * 4) as u64 > g.max_buffer || w < 16 || h < 16 || !pools::gpu_fits_memory(n) {
@@ -976,8 +989,15 @@ pub fn output(px: &[[f32; 3]], w: usize, h: usize, out_data: &OutputData) -> Opt
 /// whole stage on the card (the noise brake's base layer) – the caller computes on the processor. `keep`: leave the
 /// result on the card (in place of [`OutputData::keep`], which belongs to the whole stage).
 pub fn output_window(px: &[[f32; 3]], rect: [usize; 4], stage: [usize; 2], grid: Option<&[f32]>, out_data: &OutputData, keep: bool) -> Option<Developed> {
+    compute_path::on_card(pools::Stage::RawFusion, || output_window_job(px, rect, stage, grid, out_data, keep))
+}
+
+fn output_window_job(px: &[[f32; 3]], rect: [usize; 4], stage: [usize; 2], grid: Option<&[f32]>, out_data: &OutputData, keep: bool) -> Option<Developed> {
     let [x, y, rw, rh] = rect;
     let [w, h] = stage;
+    if out_data.brake.is_some() {
+        compute_path::refuse(pools::Stage::RawFusion, compute_path::Cause::Planned("noise brake of a picture too large for the card"));
+    }
     if out_data.brake.is_some() || rw == 0 || rh == 0 || x + rw > w || y + rh > h || px.len() != rw * rh {
         return None;
     }
@@ -1019,6 +1039,10 @@ pub fn band_rows(w: usize, margin: usize) -> Option<usize> {
 /// Every pixel kept sees the same neighbourhood as in the whole image (the mirrored borders of a band lie in its
 /// margin). `None`: no card, a band failed or the bands would be all margin – the caller computes on the processor.
 pub fn detail_in_bands(px: &[[f32; 3]], w: usize, h: usize, a: &Job, margin: usize) -> Option<Vec<[f32; 3]>> {
+    compute_path::on_card(pools::Stage::RawDetail, || detail_in_bands_job(px, w, h, a, margin))
+}
+
+fn detail_in_bands_job(px: &[[f32; 3]], w: usize, h: usize, a: &Job, margin: usize) -> Option<Vec<[f32; 3]>> {
     if a.lens.is_some() || px.len() != w * h {
         return None;
     }
@@ -1113,6 +1137,10 @@ pub fn output_resident_region(r: &Resident, region: Option<[usize; 4]>, out_data
 }
 
 fn output_from(g: &Gpu, rgb: &wgpu::Buffer, w: usize, h: usize, region: Option<[usize; 4]>, out_data: &OutputData, tone_buf: Option<&wgpu::Buffer>) -> Option<Developed> {
+    compute_path::on_card(pools::Stage::RawFusion, || output_from_job(g, rgb, w, h, region, out_data, tone_buf))
+}
+
+fn output_from_job(g: &Gpu, rgb: &wgpu::Buffer, w: usize, h: usize, region: Option<[usize; 4]>, out_data: &OutputData, tone_buf: Option<&wgpu::Buffer>) -> Option<Developed> {
     let [_, _, rw, rh] = region.unwrap_or([0, 0, w, h]);
     let mut l = Run::new(g, rw, rh);
     l.started = sysdirs::clock::Instant::now();

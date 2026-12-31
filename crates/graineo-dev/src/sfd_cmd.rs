@@ -239,7 +239,7 @@ pub fn merge(args: &[String]) -> Result<()> {
     if let Some(reference) = &fit_ref {
         st = fit_sliders(&mut s, st, &load16(reference)?)?;
     }
-    let img = s.render_full(&st);
+    let img = s.render_full(&st).expect("exact base");
     eprintln!("develop {:.1} s, {}x{}", t1.elapsed().as_secs_f64(), img.width, img.height);
     let f = std::io::BufWriter::new(std::fs::File::create(&out)?);
     let mut enc = tiff::encoder::TiffEncoder::new(f)?;
@@ -326,7 +326,7 @@ fn mean_de(lut: &[f32], r: &Img16, c: &develop::Rgb16) -> f64 {
 /// Coordinate search of the tone sliders that bring the rendering closest to the reference (mean CIEDE2000).
 fn fit_sliders(s: &mut develop::Session, mut st: develop::Settings, r: &Img16) -> Result<develop::Settings> {
     let lut: Vec<f32> = (0..65536).map(|i| srgb_lin(i as f32 / 65535.0)).collect();
-    let mut best = mean_de(&lut, r, &s.render_full(&st));
+    let mut best = mean_de(&lut, r, &s.render_full(&st).expect("exact base"));
     eprintln!("fit start: dE00 {best:.3}");
     let mut step = 0.5f64;
     while step >= 0.05 {
@@ -337,7 +337,7 @@ fn fit_sliders(s: &mut develop::Session, mut st: develop::Settings, r: &Img16) -
                 for dir in [1.0, -1.0] {
                     let mut t = st.clone();
                     set_slider(&mut t, k, get_slider(&st, k) + dir * step);
-                    let e = mean_de(&lut, r, &s.render_full(&t));
+                    let e = mean_de(&lut, r, &s.render_full(&t).expect("exact base"));
                     if e + 1e-4 < best {
                         best = e;
                         st = t;

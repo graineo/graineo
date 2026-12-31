@@ -47,7 +47,7 @@ fn refresh_by_shortcut_and_on_focus() {
     frame(&mut a, vec![key], true);
     wait(&mut a, &mut frame, 3, "after ⌥⌘R");
     // the message lands in the status of the title bar (a short success)
-    let said = a.notes.done.as_ref().map(|d| d.0.clone()).unwrap_or_default();
+    let said = a.notes.last_done().unwrap_or_default();
     assert_eq!(said, crate::library_ui::view_folder_tree_text(1, 0));
     // back in the window after a while: it looks again by itself
     png("d.png");

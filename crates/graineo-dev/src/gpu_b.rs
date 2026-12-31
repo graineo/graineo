@@ -150,8 +150,8 @@ fn region(file: &str, args: &[String]) -> Result<()> {
     };
     let mut render = |s: &develop::Settings, r: Option<[usize; 4]>| -> Result<develop::Rgb16> {
         Ok(match (&mut sess, &mut doc, r) {
-            (Some(se), _, Some(r)) => se.render_region(s, r),
-            (Some(se), _, None) => se.render_full(s),
+            (Some(se), _, Some(r)) => se.render_region(s, r).expect("exact base"),
+            (Some(se), _, None) => se.render_full(s).expect("exact base"),
             (_, Some(d), Some(r)) => d.render_region(s, r).map_err(anyhow::Error::msg)?,
             (_, Some(d), None) => d.render_full(s).map_err(anyhow::Error::msg)?,
             _ => unreachable!(),

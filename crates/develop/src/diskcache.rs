@@ -255,9 +255,20 @@ pub(crate) fn note(path: &Path, kind: &str, revision: u32) -> Option<Vec<u8>> {
     sysdirs::vfs::read(note_file(path, kind, revision)?).ok()
 }
 
+/// Test hook (only with `GRAINEO_DATA_DIR`): `GRAINEO_TEST_BASE_FAILS=<s>` – no exact base can be made from `s` seconds
+/// after the first one was asked for (`0`: none at all). For what the views show then.
+fn failing_for_a_test() -> bool {
+    static FIRST: std::sync::OnceLock<sysdirs::clock::Instant> = std::sync::OnceLock::new();
+    let first = *FIRST.get_or_init(sysdirs::clock::Instant::now);
+    std::env::var_os("GRAINEO_DATA_DIR").is_some() && std::env::var("GRAINEO_TEST_BASE_FAILS").ok().and_then(|v| v.parse().ok()).is_some_and(|s: f32| first.elapsed().as_secs_f32() >= s)
+}
+
 /// SPP base from the cache or newly computed (and then stored).
 /// Bit-exactly the same result as [`crate::spp::working_key`] with the same arguments.
 pub fn working_key(path: &Path, key: &SppKey, cancel: &AtomicBool) -> Result<Linear, String> {
+    if failing_for_a_test() {
+        return Err("test: no exact base".into());
+    }
     // the extended noise reduction: sliders without effect at this ISO are not part of the key (no entries with the
     // same content under several keys, see `foveon_wavelet::effective_key`)
     if key.wavelet.is_some() {
@@ -677,8 +688,11 @@ fn store_bytes(file: &Path, need_est: u64, bytes: impl FnOnce() -> Vec<u8>) -> s
         return Err(std::io::Error::other("not enough space"));
     }
     let buf = bytes();
-    // Atomic: write under a temporary name first, then rename
-    let tmp = file.with_extension(format!("tmp{}", sysdirs::process::id()));
+    // Atomic: write under a temporary name first, then rename. The name is unique per write: two threads may
+    // store the same base at once
+    static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = file.with_extension(format!("tmp{}-{n}", sysdirs::process::id()));
     {
         let mut f = sysdirs::vfs::File::create(&tmp)?;
         f.write_all(&buf)?;

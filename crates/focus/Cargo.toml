@@ -1,0 +1,40 @@
+[package]
+name = "focus"
+description = "Merging focus stacks of RAW files into one linear image that is sharp throughout"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[features]
+# synthetic stacks with known truth and the measurements against it (tests, graineo-dev)
+synth = []
+
+[dependencies]
+# platform facades (files, time, threads): sysdirs::{vfs, clock, thread}
+sysdirs = { path = "../sysdirs" }
+raw = { path = "../raw" }
+merge_core = { path = "../merge_core" }
+# the shared graphics device, its memory book and precedence (the second pass on the card)
+pools = { path = "../pools" }
+wgpu = { version = "31", default-features = false, features = ["std", "dx12", "metal", "gles", "vulkan", "wgsl"] }
+bytemuck = "1.25"
+rayon = "1"
+# a survey kept in the cache: small pictures as half floats, deflated
+half = { version = "2", features = ["bytemuck"] }
+flate2 = "1"
+serde = { version = "1", features = ["derive"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wgpu = { version = "31", default-features = false, features = ["std", "dx12", "metal", "gles", "vulkan", "wgsl", "fragile-send-sync-non-atomic-wasm"] }
+
+[dev-dependencies]
+# the strokes of a correction
+masks = { path = "../masks", default-features = false }
+# the shader is checked to translate for every backend
+naga = { version = "31", features = ["wgsl-in", "hlsl-out", "spv-out", "msl-out"] }
+serde_json = "1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+
+[[test]]
+name = "memory"
+required-features = ["synth"]

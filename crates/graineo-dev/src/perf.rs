@@ -66,15 +66,15 @@ fn film_duration(out: &Path, files: &[&str]) -> Result<()> {
         let [w, h] = session.size();
         let plain = Settings::default();
         // warm up (base, disk cache)
-        let _ = session.render_full(&plain);
+        let _ = session.render_full(&plain).expect("exact base");
         let mut t_plain = Vec::new();
         let mut t_film = Vec::new();
         for _ in 0..RUNS {
             let t = Instant::now();
-            let _ = session.render_full(&plain);
+            let _ = session.render_full(&plain).expect("exact base");
             t_plain.push(ms(t));
             let t = Instant::now();
-            let _ = session.render_full(&trix);
+            let _ = session.render_full(&trix).expect("exact base");
             t_film.push(ms(t));
         }
         let (p, f) = (median(t_plain.clone()), median(t_film.clone()));
@@ -572,7 +572,7 @@ fn masks(out: &Path, files: &[&str]) -> Result<()> {
             let mut run_region = |s: &Settings, r: [usize; 4]| -> Result<(f64, usize, usize)> {
                 let t = Instant::now();
                 let img = match (&mut sess, &mut rawdoc) {
-                    (Some(se), _) => se.render_region(s, r),
+                    (Some(se), _) => se.render_region(s, r).expect("exact base"),
                     (_, Some(d)) => d.render_region(s, r).map_err(anyhow::Error::msg)?,
                     _ => unreachable!(),
                 };

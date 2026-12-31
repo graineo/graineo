@@ -85,16 +85,16 @@ pub fn run(args: &[String]) -> Result<()> {
                 session = Some(sess);
             }
             let mut session = session.expect("runs ≥ 1");
-            let full = session.render_full(&s);
+            let full = session.render_full(&s).expect("exact base");
             let t8 = median((0..runs).map(|_| {
                 let t = Instant::now();
-                drop(session.render_full(&s));
+                drop(session.render_full(&s).expect("exact base"));
                 t.elapsed().as_secs_f64() * 1e3
             }).collect());
-            let fine = session.render_full_fine(&s);
+            let fine = session.render_full_fine(&s).expect("exact base");
             let t16 = median((0..runs).map(|_| {
                 let t = Instant::now();
-                drop(session.render_full_fine(&s));
+                drop(session.render_full_fine(&s).expect("exact base"));
                 t.elapsed().as_secs_f64() * 1e3
             }).collect());
             result.push((median(times), full, t8, fine, t16));

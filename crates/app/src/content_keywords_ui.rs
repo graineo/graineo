@@ -124,9 +124,8 @@ impl LibraryView {
                     move |db| ck::accept(db, image, &name),
                     move |b, actions, r| {
                         match r {
-                            Ok((n, snap)) => {
-                                let text = crate::trf!("{a} ({n} Begleitdatei(en) geschrieben)", a = label, n = n);
-                                actions.push(Action::Status(library_manage::keyword_status(&text, &snap)));
+                            Ok((_, snap)) => {
+                                actions.extend(library_manage::keyword_status(&snap).map(Action::Status));
                                 if !snap.is_empty() {
                                     b.manage.push(library_manage::Undo::Snap { label, snap, keywords: true, smart: false });
                                 }
@@ -145,7 +144,6 @@ impl LibraryView {
                     move |b, actions, r| {
                         match r {
                             Ok(snap) => {
-                                actions.push(Action::Status(label.clone()));
                                 if !snap.is_empty() {
                                     b.manage.push(library_manage::Undo::Snap { label, snap, keywords: false, smart: false });
                                 }

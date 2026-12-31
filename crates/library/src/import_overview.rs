@@ -137,7 +137,7 @@ mod tests {
     }
 
     fn placement<'a>(target: &'a Path, pattern: &'a str, t: &'a Table) -> Placement<'a> {
-        Placement { target, by_date: true, pattern, backup: None, camera: None, cameras: t }
+        Placement { target, by_date: true, pattern, backup: None, camera: None, cameras: t, naming: None }
     }
 
     /// A mixed card: photos of three cameras go to three camera folders; RAW+JPEG counts once; a photo without a

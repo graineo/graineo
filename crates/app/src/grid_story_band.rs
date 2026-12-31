@@ -255,7 +255,7 @@ impl LibraryView {
         if let Some(pt) = resp.interact_pointer_pos().filter(|_| resp.clicked() || resp.dragged()) {
             if let Some(k) = position_at(&strokes, pt.x - rect.left()).filter(|k| *k < tiles.len()) {
                 if let Some(y) = rows.top_of_pos(tiles[k].0) {
-                    self.story.scroll = Some((y - view_h / 2.0 + rows.pitch() / 2.0).max(0.0));
+                    self.story.scroll = Some(crate::grid_jump::center_offset(y, rows.pitch(), view_h, rows.head_cover()));
                 }
             }
         }

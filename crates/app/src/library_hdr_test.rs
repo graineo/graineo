@@ -8,6 +8,9 @@
 
 use super::*;
 
+#[path = "library_merges_test.rs"]
+mod merges_test;
+
 struct Lib {
     dir: PathBuf,
     db: Db,
@@ -144,6 +147,7 @@ fn case(source: &str, filt: Filt, expanded: bool, stack: bool, pick: &[usize], e
         "quick" => Source::Quick,
         "keyword" => Source::Keyword(lib.keyword),
         "series" => Source::Series,
+        "merged" => Source::Merged,
         "date" => Source::Date("2026-11-01".into()),
         "duplicates" => Source::Duplicates,
         other => panic!("{other}"),
@@ -366,16 +370,17 @@ fn selections_and_refusals() {
     load_series(&mut b, c.image);
     let (got, why) = ask(&mut b, &[c.image, lib.bracket[0], lib.bracket[1], lib.bracket[2]], c.image);
     assert_eq!((got.len(), why), (3, None), "the sources, without the HDR");
-    // "Alle Reihen zusammenfügen": the bracket with its merge marked; the X3F bracket is offered and ticked like any
+    // "Alle Reihen zusammenfügen": the bracket merged already is finished, the X3F bracket is offered like any
     // other (Foveon single frames merge since 1.5.1)
     b.selection = both.iter().copied().collect();
     b.active = Some(lib.bracket[1]);
-    let groups = b.hdr_groups();
-    assert_eq!(groups.len(), 2, "the Bayer bracket and the X3F series");
-    let rw2 = groups.iter().find(|g| g.rows[0].format == "RW2").unwrap();
-    assert!(rw2.merged && !rw2.on, "merged already: offered, not ticked");
-    let x3f = groups.iter().find(|g| g.rows[0].format == "X3F").unwrap();
-    assert!(x3f.on && x3f.reason.is_none(), "X3F bracket: ticked, no reason {:?}", x3f.reason);
+    let found = b.merge_series_of(&both);
+    let brackets: Vec<_> = found.iter().filter(|s| s.kind == crate::merge_kind::Kind::Hdr).collect();
+    assert_eq!(brackets.len(), 2, "the Bayer bracket and the X3F series");
+    let done = brackets.iter().find(|s| s.merged.is_some()).unwrap();
+    assert_eq!((done.merged, done.frames), (Some(c.image), 3), "merged already: finished, not offered again");
+    let x3f = brackets.iter().find(|s| s.open()).unwrap();
+    assert!(x3f.rows.iter().all(|r| r.format == "X3F") && x3f.refusal().is_none(), "X3F bracket: can be merged");
     drop(b);
     let _ = sysdirs::vfs::remove_dir_all(&lib.dir);
 }
@@ -424,6 +429,7 @@ fn bracket_doubt_rule() {
         aperture: None,
         focal: None,
         capture,
+        nanos: None,
         width: None,
         height: None,
     };
@@ -462,10 +468,10 @@ fn the_pick_follows_the_selection_and_existing_merges() {
     };
     // the selection with the active photo in it: merged as it is
     set(&mut b, &lib.bracket, lib.bracket[1]);
-    assert!(matches!(b.hdr_pick(None), Pick::Merge(ref r) if images(r) == lib.bracket.to_vec()));
+    assert!(matches!(b.merge_pick(crate::merge_kind::Kind::Hdr, None), Pick::Merge(ref r) if images(r) == lib.bracket.to_vec()));
     // the active photo outside a selection of more than one: the selection counts, asked about with the active photo named
     set(&mut b, &lib.bracket, lib.singles[0]);
-    match b.hdr_pick(None) {
+    match b.merge_pick(crate::merge_kind::Kind::Hdr, None) {
         Pick::Selection(rows, outside) => {
             assert_eq!(images(&rows), lib.bracket.to_vec(), "the selection, not the bracket of the active photo");
             assert_eq!(outside, "IMG_1.JPG");
@@ -474,34 +480,34 @@ fn the_pick_follows_the_selection_and_existing_merges() {
     }
     // the photo shown in Develop counts like the active one
     set(&mut b, &lib.bracket, lib.bracket[0]);
-    assert!(matches!(b.hdr_pick(Some(lib.far[0])), Pick::Selection(..)));
+    assert!(matches!(b.merge_pick(crate::merge_kind::Kind::Hdr, Some(lib.far[0])), Pick::Selection(..)));
     // one photo: its bracket
     set(&mut b, &[], lib.bracket[2]);
-    assert!(matches!(b.hdr_pick(None), Pick::Merge(ref r) if r.len() == 3));
+    assert!(matches!(b.merge_pick(crate::merge_kind::Kind::Hdr, None), Pick::Merge(ref r) if r.len() == 3));
     // nothing exists yet
-    let rows = match b.hdr_pick(None) {
+    let rows = match b.merge_pick(crate::merge_kind::Kind::Hdr, None) {
         Pick::Merge(r) => r,
         other => panic!("{other:?}"),
     };
-    assert!(b.existing_merge(&rows).is_none());
+    assert!(b.existing_merge(crate::merge_kind::Kind::Hdr, &rows).is_none());
     // merged: the same frames now have an HDR, and the HDR itself opens instead of being merged
     let req = crate::hdr_ui::request(rows.clone()).unwrap();
     let p = b.prepare_merge(crate::hdr_ui::Request { stack: true, keyword: String::new(), ..req });
     let (c, _, _, _) = create_merge(&lib.db, &p).unwrap();
     b.reload_now();
     load_series(&mut b, c.image);
-    let (image, name) = b.existing_merge(&rows).expect("the HDR of these frames");
+    let (image, name) = b.existing_merge(crate::merge_kind::Kind::Hdr, &rows).expect("the HDR of these frames");
     assert_eq!((image, name.as_str()), (c.image, "P1000002-HDR"));
-    assert!(b.existing_merge(&rows[..2]).is_none(), "other frames: no HDR of them");
+    assert!(b.existing_merge(crate::merge_kind::Kind::Hdr, &rows[..2]).is_none(), "other frames: no HDR of them");
     set(&mut b, &[c.image], c.image);
-    assert_eq!(b.hdr_pick(None), Pick::Open(c.image), "the tile of the stack with the HDR on top");
+    assert_eq!(b.merge_pick(crate::merge_kind::Kind::Hdr, None), Pick::Open(c.image), "the tile of the stack with the HDR on top");
     set(&mut b, &[], lib.bracket[1]);
-    assert_eq!(b.hdr_pick(Some(c.image)), Pick::Open(c.image), "the HDR shown in Develop");
+    assert_eq!(b.merge_pick(crate::merge_kind::Kind::Hdr, Some(c.image)), Pick::Open(c.image), "the HDR shown in Develop");
     // an SFD shot (X3I) goes to Develop, which merges its own frames
     lib.db.conn.execute(&format!("UPDATE file SET format = 'X3I' WHERE id = (SELECT file FROM image WHERE id = {})", lib.singles[1]), []).unwrap();
     b.reload_now();
     set(&mut b, &[], lib.singles[1]);
-    assert_eq!(b.hdr_pick(None), Pick::Develop(lib.singles[1]));
+    assert_eq!(b.merge_pick(crate::merge_kind::Kind::Hdr, None), Pick::Develop(lib.singles[1]));
     drop(b);
     let _ = sysdirs::vfs::remove_dir_all(&lib.dir);
 }
@@ -566,7 +572,7 @@ fn a_merged_photo_in_the_selection_is_never_left_out_silently() {
     // an HDR of the first two frames
     b.selection = lib.bracket[..2].iter().copied().collect();
     b.active = Some(lib.bracket[0]);
-    let rows = match b.hdr_pick(None) {
+    let rows = match b.merge_pick(crate::merge_kind::Kind::Hdr, None) {
         Pick::Merge(r) => r,
         other => panic!("{other:?}"),
     };
@@ -582,7 +588,7 @@ fn a_merged_photo_in_the_selection_is_never_left_out_silently() {
     };
     // the HDR and all three frames (one of them not its source): asked, the HDR named, nothing of it to open
     set(&mut b, &[c.image, lib.bracket[0], lib.bracket[1], lib.bracket[2]], c.image);
-    match b.hdr_pick(None) {
+    match b.merge_pick(crate::merge_kind::Kind::Hdr, None) {
         Pick::LeavesOut { rows, left, own, outside } => {
             assert_eq!(rows.len(), 3, "the three frames, never the HDR");
             assert_eq!(left, vec![(c.image, "P1000002-HDR".to_string())]);
@@ -593,13 +599,122 @@ fn a_merged_photo_in_the_selection_is_never_left_out_silently() {
     }
     // the HDR and its own frames: offered to open
     set(&mut b, &[c.image, lib.bracket[0], lib.bracket[1]], lib.bracket[0]);
-    assert!(matches!(b.hdr_pick(None), Pick::LeavesOut { own: Some(o), .. } if o == c.image));
+    assert!(matches!(b.merge_pick(crate::merge_kind::Kind::Hdr, None), Pick::LeavesOut { own: Some(o), .. } if o == c.image));
     // the HDR and one of its frames (nothing new possible): still its own
     set(&mut b, &[c.image, lib.bracket[1]], c.image);
-    assert!(matches!(b.hdr_pick(None), Pick::LeavesOut { own: Some(o), ref rows, .. } if o == c.image && rows.len() == 1));
+    assert!(matches!(b.merge_pick(crate::merge_kind::Kind::Hdr, None), Pick::LeavesOut { own: Some(o), ref rows, .. } if o == c.image && rows.len() == 1));
     // without a merged photo nothing changes
     set(&mut b, &lib.bracket, lib.bracket[0]);
-    assert!(matches!(b.hdr_pick(None), Pick::Merge(ref r) if r.len() == 3));
+    assert!(matches!(b.merge_pick(crate::merge_kind::Kind::Hdr, None), Pick::Merge(ref r) if r.len() == 3));
+    drop(b);
+    let _ = sysdirs::vfs::remove_dir_all(&lib.dir);
+}
+
+/// A merge from the grid that stays there: the new photo is the active one in the same view, nothing opens; it leaves
+/// the user alone who went on to other photos, and a view that does not show it.
+#[test]
+fn a_merge_beside_the_work_in_the_grid_stays_there() {
+    assert!(crate::test_data_guard::own_data(), "UI tests need their own data folder");
+    let _app_lock = crate::ui_test::app_lock();
+    let lib = library("stays");
+    let ctx = egui::Context::default();
+    let mut b = view(&ctx, &lib);
+    b.set_source(Source::All);
+    b.apply_filter();
+    b.selection = lib.bracket.iter().copied().collect();
+    b.active = Some(lib.bracket[0]);
+    let made_of = b.selection.clone();
+    let req = crate::hdr_ui::request(b.merge_selection()).unwrap();
+    let p = b.prepare_merge(crate::hdr_ui::Request { stack: true, keyword: String::new(), ..req });
+    let (c, _, _, _) = create_merge(&lib.db, &p).unwrap();
+    b.reload_now();
+    // gone on to one other photo meanwhile
+    b.selection = [lib.bracket[2]].into();
+    b.active = Some(lib.bracket[2]);
+    b.stay_with_merge(c.image, None, &made_of);
+    // (its stack is collapsed: the cover stands for it)
+    assert!(b.active != Some(c.image) && b.selection.len() == 1);
+    // a filter that hides it stays as it is
+    b.selection = made_of.clone();
+    (b.filter.stars_min, b.refilter) = (5, true);
+    b.stay_with_merge(c.image, None, &made_of);
+    assert!(b.filter.stars_min == 5 && b.active != Some(c.image));
+    (b.filter.stars_min, b.refilter) = (0, true);
+    b.apply_filter();
+    b.selection = made_of.clone();
+    b.stay_with_merge(c.image, p.stacked(), &made_of);
+    assert_eq!(b.active, Some(c.image));
+    assert!(b.selection.is_empty() && shown(&b).contains(&c.image) && b.source == Source::All);
+    drop(b);
+    let _ = sysdirs::vfs::remove_dir_all(&lib.dir);
+}
+
+/// Photos added to a focus stack: recipe, frames left out and the stack in the grid change together; ⌘Z takes all back.
+#[test]
+fn photos_added_to_a_focus_stack_are_one_step() {
+    assert!(crate::test_data_guard::own_data(), "UI tests need their own data folder");
+    let _app_lock = crate::ui_test::app_lock();
+    let lib = library("add");
+    let ctx = egui::Context::default();
+    let mut b = view(&ctx, &lib);
+    b.set_source(Source::All);
+    let file_of = |b: &LibraryView, i: i64| b.rows[b.index[&i]].file;
+    // the last two frames, the later one left out
+    b.selection = lib.bracket[1..].iter().copied().collect();
+    let mut req = crate::hdr_ui::request_of(Kind::Focus, b.merge_selection()).unwrap();
+    let brush = masks::Mask::Brush { points: vec![[0.25, 0.5]], radius: 0.1, hardness: 0.5, flow: 1.0, density: 1.0, auto: None };
+    let correction = |from, to| focus::Correction { from, to, mask: brush.clone(), off: true, within: None };
+    let settings = |out: usize, corrections| focus::Settings { left_out: Some(vec![out]), far_first: Some(true), corrections, ..Default::default() };
+    req.recipe = Recipe::Focus(settings(1, vec![correction(0, 1), correction(1, 1)]));
+    let p = b.prepare_merge(crate::hdr_ui::Request { stack: true, keyword: String::new(), ..req });
+    let (c, _, _, _) = create_merge(&lib.db, &p).unwrap();
+    b.reload_now();
+    load_series(&mut b, c.image);
+    let recipe = || {
+        let r = library::merge::recipe(&lib.db.conn, c.file).unwrap();
+        (r.sources.iter().map(|s| s.file).collect::<Vec<_>>(), serde_json::from_str::<focus::Settings>(&r.settings).unwrap())
+    };
+    let stack = || library::series::stack_of(&lib.db.conn, c.image).unwrap().map(|id| library::series::get(&lib.db.conn, id).unwrap().unwrap().images);
+    let (was, was_stack) = (recipe(), stack());
+    let rows = b.hdr_rows_of_files(&[lib.far[0], lib.bracket[0]].map(|i| file_of(&b, i)));
+    b.add_to_stack(c.image, rows);
+    settle(&mut b, &ctx);
+    let order = [lib.far[0], lib.bracket[0], lib.bracket[1], lib.bracket[2]].map(|i| file_of(&b, i));
+    assert_eq!(recipe(), (order.to_vec(), settings(3, vec![correction(2, 3), correction(3, 3)])), "by time, the same photo left out, the corrections with their photos");
+    assert!(stack().unwrap().contains(&lib.far[0]));
+    b.manage_undo();
+    settle(&mut b, &ctx);
+    assert_eq!((recipe(), stack()), (was, was_stack));
+    drop(b);
+    let _ = sysdirs::vfs::remove_dir_all(&lib.dir);
+}
+
+/// A photo that becomes a frame of an HDR counts in its stack in the grid; when it goes from the frames (⌘Z of the merge
+/// area does just that) it is alone again.
+#[test]
+fn a_frame_added_to_an_hdr_counts_in_its_stack() {
+    assert!(crate::test_data_guard::own_data(), "UI tests need their own data folder");
+    let _app_lock = crate::ui_test::app_lock();
+    let lib = library("follow");
+    let ctx = egui::Context::default();
+    let mut b = view(&ctx, &lib);
+    b.set_source(Source::All);
+    b.selection = lib.bracket.iter().copied().collect();
+    let req = crate::hdr_ui::request(b.merge_selection()).unwrap();
+    let p = b.prepare_merge(crate::hdr_ui::Request { stack: true, keyword: String::new(), ..req });
+    let (c, ..) = create_merge(&lib.db, &p).unwrap();
+    b.reload_now();
+    load_series(&mut b, c.image);
+    let count = |b: &LibraryView| b.series.of(c.image).map_or(0, |k| b.series.stacks[k].images.len());
+    let four: Vec<i64> = lib.bracket.iter().chain([&lib.far[0]]).map(|i| b.rows[b.index[i]].file).collect();
+    assert_eq!(count(&b), 4);
+    for (files, n) in [(&four[..], 5), (&four[..3], 4), (&four[..], 5)] {
+        b.update_merge_sources(c.file, files.to_vec(), hdr::Settings::default(), "HDR".into());
+        settle(&mut b, &ctx);
+        load_series(&mut b, c.image);
+        assert_eq!(count(&b), n);
+        assert_eq!(b.series.of(lib.far[0]).is_some(), n == 5);
+    }
     drop(b);
     let _ = sysdirs::vfs::remove_dir_all(&lib.dir);
 }
@@ -797,7 +912,7 @@ fn marker_and_picture_cover_for_each_other() {
     let _ = sysdirs::vfs::remove_dir_all(&l.dir);
 }
 
-/// "Quellen zeigen" from the single image, entered with several photos selected in the grid: the sources are selected
+/// "Aufnahmen zeigen" from the single image, entered with several photos selected in the grid: the sources are selected
 /// in the grid, not what was selected there before.
 #[test]
 fn the_sources_shown_are_the_selection_of_the_grid() {

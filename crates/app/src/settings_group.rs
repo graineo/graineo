@@ -134,11 +134,10 @@ impl App {
         let (targets, skipped) = self.transfer_targets(main);
         let cmd = crate::history::Command::new(crate::history::Hint::sync(&name, None));
         let n = self.settings_command(&targets, cmd, move |s| paste::merge(s, &src, &groups));
-        let mut t = crate::trf!("Einstellungen von {a} auf {n} Fotos übertragen", a = name, n = n);
         if skipped > 0 {
-            t = crate::trf!("{t}; {k} übersprungen (Original nicht erreichbar oder nicht entwickelbar)", t = t, k = skipped);
+            let t = crate::trf!("Einstellungen von {a} auf {n} Fotos übertragen", a = name, n = n);
+            self.status = crate::trf!("{t}; {k} übersprungen (Original nicht erreichbar oder nicht entwickelbar)", t = t, k = skipped);
         }
-        self.status = t;
     }
 
     /// Every frame: a requested reset, the "Transfer" dialog while it is open.
@@ -147,6 +146,7 @@ impl App {
             self.reset_command();
         }
         self.transfer_dialog(ctx);
+        self.treat_dialog(ctx);
     }
 
     /// Dialog of "Transfer" (only while open).
@@ -193,19 +193,23 @@ impl App {
         if !self.entries.get(i).is_some_and(|e| engine::image_kind::of(&e.path).editable() && crate::developable_state(e.state)) {
             return;
         }
+        let reset = self.reset_step(i);
+        self.settings_command(&[i], crate::history::Command::new(crate::history::Hint::reset()), move |s| reset(s));
+    }
+
+    /// What "Reset all settings" makes of the settings of photo `i`.
+    pub(crate) fn reset_step(&self, i: usize) -> crate::multi_apply::Step {
         let path = self.entries[i].path.clone();
-        // a camera without the colour mode "Neutral" (older Foveon cameras with Standard only) keeps its own
+        // a camera without the colour mode "Neutral" (older Foveon cameras with Standard only) keeps its own; known of
+        // the open photo only (the others are developed in the camera's own mode all the same, `Calibration::mode`)
         let no_neutral = self.current.as_ref().filter(|c| c.index == i).is_some_and(|c| c.loaded.kind == engine::image_kind::ImageKind::Foveon && !c.loaded.cal.modes.iter().any(|m| m == crate::sidecar::NEUTRAL_MODE));
-        let reset = move |s: &Settings| {
+        std::sync::Arc::new(move |s: &Settings| {
             let mut r = crate::sidecar::reset(s.view, &path);
             if no_neutral {
                 r.color_mode = None;
             }
             r
-        };
-        if self.settings_command(&[i], crate::history::Command::new(crate::history::Hint::reset()), reset) > 0 {
-            self.status = crate::tr("Alle Einstellungen zurückgesetzt").to_string();
-        }
+        })
     }
 
     /// "Reset to camera default": neutral values, then the global start-value preferences and the camera default
@@ -224,9 +228,7 @@ impl App {
             }
             crate::camera_defaults::start_values(&r, Some(&camera), foreign_raw)
         };
-        if self.settings_command(&[i], crate::history::Command::new(crate::history::Hint::reset()), f) > 0 {
-            self.status = crate::tr("Auf Kamera-Standard zurückgesetzt").to_string();
-        }
+        self.settings_command(&[i], crate::history::Command::new(crate::history::Hint::reset()), f);
     }
 
     /// New settings for the given photos as one undoable command. Returns the number of photos that changed.
@@ -234,7 +236,7 @@ impl App {
     /// there block by block; the undo entry follows when it is done.
     pub(crate) fn settings_command(&mut self, targets: &[usize], cmd: crate::history::Command, f: impl Fn(&Settings) -> Settings + Send + Sync + 'static) -> usize {
         if targets.len() > crate::multi_edit::RIGHT_AWAY_MAX {
-            let list = targets.iter().map(|&i| crate::multi_apply::Target { image: self.entries[i].image, copy: self.entries[i].copy.clone(), path: self.entries[i].path.clone(), set: None, patch: None }).collect();
+            let list = targets.iter().map(|&i| crate::multi_apply::Target { image: self.entries[i].image, copy: self.entries[i].copy.clone(), path: self.entries[i].path.clone(), set: None, patch: None, own: None }).collect();
             self.multi_submit(vec![std::sync::Arc::new(f) as crate::multi_apply::Step], list, true, Some((cmd, false)));
             self.lib.rating_not_recent();
             return targets.len();
@@ -243,7 +245,29 @@ impl App {
             self.ensure_entry(i);
         }
         let items: Vec<(i64, Option<String>, Settings)> = targets.iter().map(|&i| (self.entries[i].image, self.entries[i].copy.clone(), self.entries[i].settings.clone())).collect();
-        let changes = plan(&items, &f);
+        self.record_changes(plan(&items, &f), cmd)
+    }
+
+    /// [`Self::settings_command`] where every photo has a step of its own.
+    pub(crate) fn settings_command_each(&mut self, targets: Vec<(usize, crate::multi_apply::Step)>, cmd: crate::history::Command) -> usize {
+        if targets.len() > crate::multi_edit::RIGHT_AWAY_MAX {
+            let n = targets.len();
+            let list = targets.into_iter().map(|(i, f)| crate::multi_apply::Target { image: self.entries[i].image, copy: self.entries[i].copy.clone(), path: self.entries[i].path.clone(), set: None, patch: None, own: Some(f) }).collect();
+            self.multi_submit(Vec::new(), list, true, Some((cmd, false)));
+            self.lib.rating_not_recent();
+            return n;
+        }
+        let mut changes = Vec::new();
+        for (i, f) in targets {
+            self.ensure_entry(i);
+            let e = &self.entries[i];
+            changes.extend(plan(&[(e.image, e.copy.clone(), e.settings.clone())], |s| f(s)));
+        }
+        self.record_changes(changes, cmd)
+    }
+
+    /// Carry out a command for a few photos right away, as one entry of the undo stack.
+    fn record_changes(&mut self, changes: Vec<Change>, cmd: crate::history::Command) -> usize {
         let n = self.apply_changes(&changes, true, &cmd);
         // whatever was undoable before (rating, move) now comes after this command
         self.lib.rating_not_recent();
@@ -260,7 +284,7 @@ impl App {
             let list: Vec<crate::multi_apply::Target> = changes
                 .iter()
                 .filter_map(|c| pos.get(&(c.image, c.copy.as_deref())).map(|&i| (c, i)))
-                .map(|(c, i)| crate::multi_apply::Target { image: c.image, copy: c.copy.clone(), path: self.entries[i].path.clone(), set: Some(if forward { c.after.clone() } else { c.before.clone() }), patch: None })
+                .map(|(c, i)| crate::multi_apply::Target { image: c.image, copy: c.copy.clone(), path: self.entries[i].path.clone(), set: Some(if forward { c.after.clone() } else { c.before.clone() }), patch: None, own: None })
                 .collect();
             let n = list.len();
             self.multi_submit(Vec::new(), list, false, Some((cmd.clone(), !forward)));

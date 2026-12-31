@@ -64,7 +64,7 @@ pub fn render_set(files: &[&str], mut cb: impl FnMut(Entry) -> Result<()>) -> Re
             let cal = session.cal.clone();
             for (case, s) in cases(true) {
                 let level = develop::geometry::apply(prev.render(&cal, &s), &s, cal.orientation);
-                let full = session.render_full(&s);
+                let full = session.render_full(&s).expect("exact base");
                 cb(Entry {
                     file: name.clone(), case, level_sha: sha256_u16(&level.data), level,
                     full_width: full.width, full_height: full.height, full_sha: sha256_u16(&full.data),

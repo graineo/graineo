@@ -10,17 +10,17 @@ const NEW_LEFT_TASKS: [ToolTab; 1] = [ToolTab::Activity];
 /// behind the look.
 const NEW_LEFT_TRAYS: [ToolTab; 1] = [ToolTab::History];
 #[cfg(test)]
-const TOOLS: [ToolTab; 12] = [ToolTab::Order, ToolTab::Info, ToolTab::Edit, ToolTab::FilmLook, ToolTab::History, ToolTab::Crop, ToolTab::Masks, ToolTab::Retouch, ToolTab::Sensor, ToolTab::Versions, ToolTab::Merge, ToolTab::Activity];
+const TOOLS: [ToolTab; 11] = [ToolTab::Order, ToolTab::Info, ToolTab::Edit, ToolTab::FilmLook, ToolTab::History, ToolTab::Crop, ToolTab::Masks, ToolTab::Retouch, ToolTab::Sensor, ToolTab::Versions, ToolTab::Activity];
 
-/// The surfaces that arrange tools. Library and Develop have a tool rail on each side; Darkroom and Print are
+/// The surfaces that arrange tools. Library and Develop have a tool rail on each side; Darkroom, Print (P5a) and Merge are
 /// areas with a home tray of their own on each side ([`LeftHome`], [`RightHome`]) and only the global trays (Look and
 /// the tasks) on their left rail: they never borrow another view's arrangement.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum View { Library, Develop, Darkroom, Print }
+pub(crate) enum View { Library, Develop, Darkroom, Print, Merge }
 
 /// What the left side shows while no tool of the rail is chosen: the home tray of the surface.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum LeftHome { Library, Darkroom, Print }
+pub(crate) enum LeftHome { Library, Darkroom, Print, Merge }
 
 /// What the right side of a surface is made of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,18 +31,20 @@ pub(crate) enum RightHome {
     Darkroom,
     /// the page overview of Print (shown only with more than one page)
     Pages,
+    /// what the merge is made of (border, state)
+    Merge,
 }
 
 #[allow(dead_code)] // not every view is wired to every method
 impl View {
-    pub(crate) const ALL: [View; 4] = [View::Library, View::Develop, View::Darkroom, View::Print];
+    pub(crate) const ALL: [View; 5] = [View::Library, View::Develop, View::Darkroom, View::Print, View::Merge];
 
     pub(crate) fn left_home(self) -> LeftHome {
-        match self { View::Library | View::Develop => LeftHome::Library, View::Darkroom => LeftHome::Darkroom, View::Print => LeftHome::Print }
+        match self { View::Library | View::Develop => LeftHome::Library, View::Darkroom => LeftHome::Darkroom, View::Print => LeftHome::Print, View::Merge => LeftHome::Merge }
     }
 
     pub(crate) fn right_home(self) -> RightHome {
-        match self { View::Library | View::Develop => RightHome::Tools, View::Darkroom => RightHome::Darkroom, View::Print => RightHome::Pages }
+        match self { View::Library | View::Develop => RightHome::Tools, View::Darkroom => RightHome::Darkroom, View::Print => RightHome::Pages, View::Merge => RightHome::Merge }
     }
 
     /// The right side has a tool rail (the user's arrangement); the areas' own right trays have none.
@@ -50,7 +52,7 @@ impl View {
 
     /// Library and Develop are arranged by the user (tools move between the sides); an area keeps the global trays on
     /// its left rail and nothing else.
-    pub(crate) fn is_area(self) -> bool { matches!(self, View::Darkroom | View::Print) }
+    pub(crate) fn is_area(self) -> bool { matches!(self, View::Darkroom | View::Print | View::Merge) }
 
     /// The library stands on the left rail of every surface. In Library and Develop it chooses the home tray; in an
     /// area the home is the area's own tray, so a click on the library ends the area and shows the library (as leaving
@@ -232,15 +234,15 @@ impl ViewPlacement {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Placement { library: ViewPlacement, develop: ViewPlacement, darkroom: ViewPlacement, print: ViewPlacement }
+pub(crate) struct Placement { library: ViewPlacement, develop: ViewPlacement, darkroom: ViewPlacement, print: ViewPlacement, merge: ViewPlacement }
 
 impl Default for Placement {
-    fn default() -> Self { Self { library: ViewPlacement::default_for(View::Library), develop: ViewPlacement::default_for(View::Develop), darkroom: ViewPlacement::default_for(View::Darkroom), print: ViewPlacement::default_for(View::Print) } }
+    fn default() -> Self { Self { library: ViewPlacement::default_for(View::Library), develop: ViewPlacement::default_for(View::Develop), darkroom: ViewPlacement::default_for(View::Darkroom), print: ViewPlacement::default_for(View::Print), merge: ViewPlacement::default_for(View::Merge) } }
 }
 
 impl Placement {
-    pub(crate) fn view(&self, view: View) -> &ViewPlacement { match view { View::Library => &self.library, View::Develop => &self.develop, View::Darkroom => &self.darkroom, View::Print => &self.print } }
-    pub(crate) fn view_mut(&mut self, view: View) -> &mut ViewPlacement { match view { View::Library => &mut self.library, View::Develop => &mut self.develop, View::Darkroom => &mut self.darkroom, View::Print => &mut self.print } }
+    pub(crate) fn view(&self, view: View) -> &ViewPlacement { match view { View::Library => &self.library, View::Develop => &self.develop, View::Darkroom => &self.darkroom, View::Print => &self.print, View::Merge => &self.merge } }
+    pub(crate) fn view_mut(&mut self, view: View) -> &mut ViewPlacement { match view { View::Library => &mut self.library, View::Develop => &mut self.develop, View::Darkroom => &mut self.darkroom, View::Print => &mut self.print, View::Merge => &mut self.merge } }
     pub(crate) fn move_before(&mut self, view: View, tool: ToolTab, side: Side, before: Option<ToolTab>) -> bool {
         if view.is_area() || !self.view_mut(view).move_before(tool, side, before) { return false; }
         if tool_table::get(tool).global {
@@ -275,10 +277,10 @@ impl Placement {
             state.focus = Side::Right;
         }
     }
-    pub(crate) fn to_json(&self) -> Value { json!({"v": 4, "library": self.library.to_json(), "develop": self.develop.to_json(), "darkroom": self.darkroom.to_json(), "print": self.print.to_json()}) }
+    pub(crate) fn to_json(&self) -> Value { json!({"v": 4, "library": self.library.to_json(), "develop": self.develop.to_json(), "darkroom": self.darkroom.to_json(), "print": self.print.to_json(), "merge": self.merge.to_json()}) }
     pub(crate) fn from_json(value: &Value, old_panels: &Value, old_interface: &Value) -> Self {
         if matches!(value.get("v").and_then(Value::as_u64), Some(1..=4)) {
-            let mut result = Self { library: ViewPlacement::from_json(View::Library, &value["library"]), develop: ViewPlacement::from_json(View::Develop, &value["develop"]), darkroom: ViewPlacement::from_json(View::Darkroom, &value["darkroom"]), print: ViewPlacement::from_json(View::Print, &value["print"]) };
+            let mut result = Self { library: ViewPlacement::from_json(View::Library, &value["library"]), develop: ViewPlacement::from_json(View::Develop, &value["develop"]), darkroom: ViewPlacement::from_json(View::Darkroom, &value["darkroom"]), print: ViewPlacement::from_json(View::Print, &value["print"]), merge: ViewPlacement::from_json(View::Merge, &value["merge"]) };
             for tool in tool_table::ALL.into_iter().filter(|t| tool_table::get(*t).global) {
                 let side = result.develop.side(tool);
                 let selected = result.library.current() == tool;
@@ -490,9 +492,9 @@ mod tests {
         assert_eq!((View::Develop.left_home(), View::Develop.right_home()), (LeftHome::Library, RightHome::Tools));
         assert!(View::ALL.iter().filter(|v| v.has_right_rail()).eq([View::Library, View::Develop].iter()));
         // the library is on every left rail; in the areas its click leaves the area
-        assert!(View::ALL.iter().filter(|v| v.library_click_leaves_area()).eq([View::Darkroom, View::Print].iter()));
+        assert!(View::ALL.iter().filter(|v| v.library_click_leaves_area()).eq([View::Darkroom, View::Print, View::Merge].iter()));
         let mut p = Placement::default();
-        for view in [View::Darkroom, View::Print] {
+        for view in [View::Darkroom, View::Print, View::Merge] {
             // only the global trays, all on the left, and none of the right-hand tools
             assert_eq!(p.view(view).tools(Side::Left), &[ToolTab::FilmLook, ToolTab::History, ToolTab::Activity]);
             assert!(p.view(view).tools(Side::Right).is_empty());
@@ -550,12 +552,12 @@ impl crate::App {
     /// The surface that is drawn now, areas included (`placement_view` is the one of the user-arranged rails and stays
     /// Library or Develop while the darkroom or Print is open).
     pub(crate) fn area_view(&self) -> View {
-        if self.print_room.open { View::Print } else if self.darkroom_active() { View::Darkroom } else { self.placement_view() }
+        if self.print_room.open { View::Print } else if self.merge_area_active() { View::Merge } else if self.darkroom_active() { View::Darkroom } else { self.placement_view() }
     }
 
     /// Keyboard-accessible menu alternative to dragging a movable tool.
     pub(crate) fn move_current_tool_to_other_side(&mut self) {
-        if self.darkroom_active() || self.print_room.open { return; }
+        if self.area_view().is_area() { return; }
         let view = self.placement_view();
         let tool = self.current_tool();
         let side = if self.placement.view(view).side(tool) == Side::Left { Side::Right } else { Side::Left };
@@ -570,7 +572,7 @@ impl crate::App {
     pub(crate) fn apply_tool_drop(&mut self) {
         let Some((key, side, before, drag_view)) = crate::sections::interact::take_tool_drop() else { return };
         let expected = if self.in_grid() { crate::panel_zones::View::Library } else { crate::panel_zones::View::Develop };
-        if drag_view != Some(expected) || self.darkroom_active() || self.print_room.open { return; }
+        if drag_view != Some(expected) || self.area_view().is_area() { return; }
         let Some(tool) = ui_memory::tool_from_key(&key) else { return };
         let before = before.as_deref().and_then(ui_memory::tool_from_key);
         let panel = if side == Side::Left { crate::panel_width::Panel::Left } else { crate::panel_width::Panel::Right };

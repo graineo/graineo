@@ -1,13 +1,10 @@
-//! Tool "Zusammenfügen" of the right rail: everything about the open merged photo in one place.
+//! The recipe of the open merged bracket and everything that changes it, for the merge area (`bracket.rs`).
 //!
-//! - AUFNAHMEN: the frames as layers – tick = used, star = reference; further photos of the series or stack stand
-//!   there unticked, others are dragged in from the filmstrip. Holding the mouse button on a frame shows that single
-//!   exposure in the middle (same place, same zoom), the info box says so with a thin gold frame.
-//! - BEWEGUNG, AUSGABE, Ausrichten: the big switches; a change merges again (a quick preview first, the full resolution
-//!   behind it; the picture stays until the new one is there, `hdr_live.rs`).
-//! - GEISTER ENTFERNEN: "Bereich malen" outlines an area (thin outline, no colour blobs; "Verkleinern" takes away);
-//!   beside it the crops of this area from every frame, a click takes the area from that frame. Pasted locally
-//!   ([`hdr::regions`]), never a new merge. The list works like the masks: eye = compare, ✕ = delete.
+//! - The frames: used or left out, the reference; one of them can be shown instead of the merge (same place, same zoom).
+//! - Motion, output, alignment: a change merges again (a quick preview first, the full resolution behind it; the
+//!   picture stays until the new one is there, `hdr_live.rs`).
+//! - The corrected places: painted here (thin outline, no colour blobs), chosen and set by `bracket_place.rs`. Pasted
+//!   locally ([`hdr::regions`]), never a new merge.
 //! - "Erkannte Bewegung zeigen" lays the detected motion over the photo (steps back while a slider is dragged).
 //!
 //! State lives in the egui context (as in `retouch_ui`); it belongs to the merged photo that is open.
@@ -19,17 +16,6 @@ use std::sync::Mutex;
 
 use crate::hdr_ui::clock;
 use crate::lr;
-
-/// A photo of the series or stack that is not a frame of the merge (yet).
-#[derive(Clone)]
-pub struct Candidate {
-    pub file: i64,
-    /// EV from the shooting data, relative to the reference
-    pub ev: Option<f64>,
-    /// EV from the shooting data (absolute; the order of the list)
-    pub exif_ev: Option<f64>,
-    pub thumb: Option<egui::TextureHandle>,
-}
 
 /// What the tool needs to know about the open merged photo.
 #[derive(Clone)]
@@ -62,10 +48,6 @@ pub struct Info {
     pub job: Option<(rawdev::merged::Phase, f32, f32)>,
     /// EV of each source from the shooting data (absolute; the order of the list)
     pub source_exif_ev: Vec<Option<f64>>,
-    /// number shown for each source: its place in the list of the series (frames and photos offered, by exposure),
-    /// so a frame keeps its number when another is left out or taken in
-    pub numbers: Vec<usize>,
-    pub candidates: Vec<Candidate>,
     /// the frames listed (the photo shown) are the frames of the stored recipe: only then a tick, star or drop may
     /// change the list – while a change of the frames is being computed the two differ
     pub in_step: bool,
@@ -83,8 +65,44 @@ pub struct Info {
     pub offline: bool,
     /// cache key of the stored recipe (`None`: no recipe)
     pub stored_key: Option<String>,
+    /// a focus stack: its settings and what was found out about it (shown by `focus_panel.rs`; `None`: a bracket)
+    pub focus: Option<(focus::Settings, focus::Report)>,
     /// when the recipe was created: with the file it names the merged photo (a file id alone may come again)
     pub created: i64,
+}
+
+impl Info {
+    /// Photos no merge was made of yet, in the form of a merged one (`merge_series.rs`).
+    pub(crate) fn of_series(name: &str, rows: &[crate::hdr_ui::SourceRow]) -> Info {
+        let files: Vec<i64> = rows.iter().map(|r| r.file).collect();
+        Info {
+            file: 0,
+            name: name.to_string(),
+            sources: rows.iter().map(|r| r.path.clone()).collect(),
+            source_files: files.clone(),
+            list_files: files,
+            settings: hdr::Settings::default(),
+            ev: Vec::new(),
+            reference: rows.len() / 2,
+            base_key: String::new(),
+            key: String::new(),
+            tone_now: Default::default(),
+            warnings: Vec::new(),
+            pending: false,
+            full_ready: false,
+            job: None,
+            source_exif_ev: Vec::new(),
+            in_step: true,
+            stale: false,
+            busy: false,
+            failed: None,
+            missing: Vec::new(),
+            offline: false,
+            stored_key: None,
+            focus: None,
+            created: 0,
+        }
+    }
 }
 
 /// A change of the recipe for the app (`merge_update_step`).
@@ -98,6 +116,30 @@ pub struct Change {
     pub sources: Option<Vec<i64>>,
 }
 
+/// What a new area is made with, and what lies over the photo (`bracket_place.rs` says it every frame).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Next {
+    /// the frames it is taken from (empty: the reference)
+    pub frames: Vec<usize>,
+    pub within: Option<hdr::regions::Within>,
+    /// no stroke begins here
+    pub cover: Option<egui::Rect>,
+}
+
+pub(crate) fn set_next(ctx: &Context, next: Next) {
+    let s = state(ctx);
+    if s.next != next {
+        save(ctx, State { next, ..s });
+    }
+}
+
+/// No stroke begins at `r` in this frame.
+pub(crate) fn cover(ctx: &Context, r: egui::Rect) {
+    let mut s = state(ctx);
+    s.next.cover = Some(r);
+    save(ctx, s);
+}
+
 #[derive(Clone)]
 struct State {
     open: bool,
@@ -105,7 +147,7 @@ struct State {
     file: i64,
     created: i64,
     settings: hdr::Settings,
-    /// "Bereich malen" is on
+    /// the brush is up
     tool: bool,
     /// "Verkleinern"
     erase: bool,
@@ -115,10 +157,15 @@ struct State {
     pending: Vec<[f32; 2]>,
     /// area the brush works on (`None`: the next stroke starts a new one)
     selected: Option<usize>,
+    /// the places are merged again from several frames, not taken from one
+    again: bool,
+    next: Next,
     hidden: Vec<bool>,
     show_motion: bool,
     /// frame held down in the list (shown instead of the merge)
     peek: Option<usize>,
+    /// the brighter neighbour laid over it, with its share
+    peek_over: Option<(usize, f32)>,
     change: Option<Change>,
     /// the fusion strength was moved: stored and computed once the mouse button is up
     strength_moved: bool,
@@ -126,7 +173,7 @@ struct State {
 
 impl Default for State {
     fn default() -> Self {
-        State { open: false, file: -1, created: 0, settings: hdr::Settings::default(), tool: false, erase: false, brush: 24.0, pending: Vec::new(), selected: None, hidden: Vec::new(), show_motion: false, peek: None, change: None, strength_moved: false }
+        State { open: false, file: -1, created: 0, settings: hdr::Settings::default(), tool: false, again: false, next: Next::default(), erase: false, brush: 24.0, pending: Vec::new(), selected: None, hidden: Vec::new(), show_motion: false, peek: None, peek_over: None, change: None, strength_moved: false }
     }
 }
 
@@ -193,19 +240,19 @@ pub fn adopt_auto(ctx: &Context, file: i64, auto: Option<hdr::AutoTone>) {
 }
 
 /// Slider "Stärke" under AUSGABE, the same place for both outputs: linear = strength of the automatic tone (0 = off),
-/// fusion = how much of the fusion over the reference exposure. Returns whether the value moved.
-fn strength_slider(ui: &mut egui::Ui, s: &mut State, info: &Info) -> bool {
-    let fusion = s.settings.output == hdr::fusion::Output::Fusion;
+/// fusion = how much of the fusion over the reference exposure. Returns the value (percent) when it was moved.
+pub(crate) fn strength_slider(ui: &mut egui::Ui, settings: &hdr::Settings, info: &Info) -> Option<f64> {
+    let fusion = settings.output == hdr::fusion::Output::Fusion;
     let (mut v, default) = if fusion {
-        (s.settings.fusion_strength as f64 * 100.0, hdr::FUSION_STRENGTH_DEFAULT as f64 * 100.0)
+        (settings.fusion_strength as f64 * 100.0, hdr::FUSION_STRENGTH_DEFAULT as f64 * 100.0)
     } else {
-        (s.settings.auto_tone.map_or(0.0, |a| a.strength as f64 * 100.0), hdr::AUTO_TONE_DEFAULT as f64 * 100.0)
+        (settings.auto_tone.map_or(0.0, |a| a.strength as f64 * 100.0), hdr::AUTO_TONE_DEFAULT as f64 * 100.0)
     };
     let top = ui.cursor().top();
     let moved = lr::slider_plain(ui, "Stärke", &mut v, 0.0..=100.0, default, 1.0);
     let rect = egui::Rect::from_min_max(egui::pos2(ui.min_rect().left(), top), egui::pos2(ui.min_rect().right(), ui.cursor().top()));
     let probe = ui.interact(rect, ui.id().with("hdr-strength-tip"), egui::Sense::hover());
-    let by_hand = !fusion && crate::hdr_auto::moved_by_hand(s.settings.auto_tone.and_then(|a| a.applied), info.tone_now);
+    let by_hand = !fusion && crate::hdr_auto::moved_by_hand(settings.auto_tone.and_then(|a| a.applied), info.tone_now);
     let tip = if fusion {
         crate::tr("Wie stark Lichter und Tiefen ausgeglichen werden (0 % = Referenzaufnahme)")
     } else if by_hand {
@@ -214,11 +261,7 @@ fn strength_slider(ui: &mut egui::Ui, s: &mut State, info: &Info) -> bool {
         crate::tr("Wie stark Lichter und Tiefen ausgeglichen werden (setzt Belichtung, Lichter, Tiefen, Weiß, Schwarz)")
     };
     lr::hover_tip(ui, &probe, tip);
-    if !moved {
-        return false;
-    }
-    set_strength(s, info, v);
-    true
+    moved.then_some(v)
 }
 
 /// The slider "Stärke" moved to `v` percent: the fusion strength, or the strength of the automatic tone (which tunes
@@ -243,6 +286,9 @@ fn view_of(s: &State) -> hdr::Settings {
 
 /// Remember a change: `save` = part of the recipe (not only a comparison).
 fn changed(s: &mut State, save: bool, sources: Option<Vec<i64>>) {
+    // (a new list of frames the app has not taken yet stays part of it)
+    let sources = sources.or_else(|| s.change.take().and_then(|c| c.sources));
+    let save = save || sources.is_some();
     s.change = Some(Change { view: view_of(s), save: save.then(|| s.settings.clone()), sources });
 }
 
@@ -288,8 +334,8 @@ pub(crate) fn locked_text(info: &Info) -> String {
     crate::trf!("Quelle nicht erreichbar: {a}. Das Bild bleibt, wie es ist – ändern und neu berechnen geht wieder, wenn sie da ist.", a = info.missing.join(", "))
 }
 
-/// Settings for a new list of sources: reference and the frames of the areas follow their files; an area whose frame
-/// left takes the reference.
+/// Settings for a new list of sources: reference and the frames of the areas follow their files; an area none of whose
+/// frames is left takes the reference.
 pub fn remap(settings: &hdr::Settings, old: &[i64], new: &[i64]) -> hdr::Settings {
     let map = |i: usize| old.get(i).and_then(|f| new.iter().position(|n| n == f));
     let mut s = settings.clone();
@@ -297,7 +343,8 @@ pub fn remap(settings: &hdr::Settings, old: &[i64], new: &[i64]) -> hdr::Setting
     // (callers name a reference; the middle of the list only stands in when there is none at all)
     let fallback = s.reference.unwrap_or(new.len() / 2);
     for a in s.regions.iter_mut() {
-        a.frame = map(a.frame).unwrap_or(fallback);
+        let frames: Vec<usize> = a.frames().into_iter().filter_map(map).collect();
+        a.set_frames(if frames.is_empty() { std::slice::from_ref(&fallback) } else { &frames });
     }
     s
 }
@@ -352,53 +399,13 @@ pub fn recipe_index(list: &[i64], stored: &[i64], i: usize) -> Option<usize> {
     stored.iter().position(|s| *s == f && f != 0)
 }
 
-/// A row of the list of frames.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Row {
-    /// a frame of the merge (index in the sources)
-    Source(usize),
-    /// a photo offered (index in the candidates)
-    Candidate(usize),
-}
-
-/// The fixed order of the list: by exposure (EV from the shooting data, darkest first), used or not – a frame left out
-/// or taken in keeps its place. Without exposure data at the end, in their own order.
-pub fn list_order(sources: &[Option<f64>], candidates: &[Option<f64>]) -> Vec<Row> {
-    let mut rows: Vec<(Row, Option<f64>)> = sources.iter().enumerate().map(|(i, e)| (Row::Source(i), *e)).chain(candidates.iter().enumerate().map(|(j, e)| (Row::Candidate(j), *e))).collect();
-    rows.sort_by(|a, b| match (a.1, b.1) {
-        (Some(x), Some(y)) => x.total_cmp(&y),
-        (Some(_), None) => std::cmp::Ordering::Less,
-        (None, Some(_)) => std::cmp::Ordering::Greater,
-        (None, None) => std::cmp::Ordering::Equal,
-    });
-    rows.into_iter().map(|r| r.0).collect()
-}
-
-/// Number shown for source `i` (its place in the list; the index while the list is not known).
-fn number_of(info: &Info, i: usize) -> String {
-    number(info.numbers.get(i).copied().unwrap_or(i))
-}
-
-/// Number shown for frame `k` of the recipe (an area's frame): the number of the row with its file.
-fn recipe_number(info: &Info, k: usize) -> String {
-    match info.source_files.get(k).and_then(|f| info.list_files.iter().position(|l| l == f)) {
-        Some(row) => number_of(info, row),
-        None => number_of(info, k),
-    }
-}
-
-/// Two-digit number of a place ("01").
-fn number(i: usize) -> String {
-    format!("{:02}", i + 1)
-}
-
 // ─────────────────────────────────────────────── textures of the frames (list, area chooser, single exposure)
 
 /// Cached textures of the frames of one merge: small thumbnails and, for the area chooser, the crops of one area.
 #[derive(Default)]
 struct Textures {
     base_key: String,
-    /// quarter turns of the photo: the frames are kept as they lie on the sensor, shown upright like it
+    /// quarter turns of the thumbnails
     q: u8,
     thumbs: Vec<egui::TextureHandle>,
     /// (area bounds, frame textures) of the chooser
@@ -463,7 +470,7 @@ pub(crate) fn frames_arrived(base_key: String, n: usize, crop: Option<[usize; 4]
 use engine::merge_status::{MergeStatus, Stored};
 
 /// Size of the preview of the merge shown, once the engine delivered its frames (asked for when not).
-fn frames_preview(info: &Info) -> Option<[usize; 2]> {
+pub(crate) fn frames_preview(info: &Info) -> Option<[usize; 2]> {
     let g = FRAME_PICS.lock().unwrap_or_else(|e| e.into_inner());
     match g.as_ref().filter(|p| p.base_key == info.base_key && p.n == info.sources.len()) {
         Some(p) => Some(p.preview),
@@ -475,7 +482,8 @@ fn frames_preview(info: &Info) -> Option<[usize; 2]> {
     }
 }
 
-fn frame_thumbs(ctx: &Context, info: &Info, q: u8) -> Vec<egui::TextureHandle> {
+/// The frames as shot, for the list; `q`: quarter turns of the photos (they are kept as they lie on the sensor).
+pub(crate) fn frame_thumbs(ctx: &Context, info: &Info, q: u8) -> Vec<egui::TextureHandle> {
     let mut g = TEXTURES.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(t) = g.as_ref().filter(|t| t.base_key == info.base_key && t.q == q && t.thumbs.len() == info.sources.len()) {
         return t.thumbs.clone();
@@ -492,9 +500,9 @@ fn frame_thumbs(ctx: &Context, info: &Info, q: u8) -> Vec<egui::TextureHandle> {
 }
 
 /// The crops of one area (bounds in preview pixels) from every frame, as shot.
-fn area_crops(ctx: &Context, info: &Info, bounds: [usize; 4], q: u8) -> Vec<egui::TextureHandle> {
+pub(crate) fn area_crops(ctx: &Context, info: &Info, bounds: [usize; 4]) -> Vec<egui::TextureHandle> {
     let mut g = TEXTURES.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((_, c)) = g.as_ref().filter(|t| t.base_key == info.base_key && t.q == q).and_then(|t| t.crops.as_ref()).filter(|(b, _)| *b == bounds) {
+    if let Some((_, c)) = g.as_ref().filter(|t| t.base_key == info.base_key).and_then(|t| t.crops.as_ref()).filter(|(b, _)| *b == bounds) {
         return c.clone();
     }
     let pics = FRAME_PICS.lock().unwrap_or_else(|e| e.into_inner());
@@ -503,8 +511,12 @@ fn area_crops(ctx: &Context, info: &Info, bounds: [usize; 4], q: u8) -> Vec<egui
         ask_frames(&info.base_key, info.sources.len(), Some(bounds));
         return Vec::new();
     };
-    let crops: Vec<egui::TextureHandle> = images.iter().enumerate().map(|(i, img)| ctx.load_texture(format!("hdr-crop-{i}"), crate::render_display::pixels_image(&img.turned(q)), egui::TextureOptions::LINEAR)).collect();
-    if let Some(t) = g.as_mut().filter(|t| t.base_key == info.base_key && t.q == q) {
+    let crops: Vec<egui::TextureHandle> = images.iter().enumerate().map(|(i, img)| ctx.load_texture(format!("hdr-crop-{i}"), crate::render_display::pixels_image(&img), egui::TextureOptions::LINEAR)).collect();
+    let t = g.get_or_insert_with(Textures::default);
+    if t.base_key != info.base_key {
+        *t = Textures { base_key: info.base_key.clone(), ..Default::default() };
+    }
+    {
         t.crops = Some((bounds, crops.clone()));
     }
     crops
@@ -517,29 +529,30 @@ struct Peek {
     tex: Option<egui::TextureHandle>,
     image: Option<egui::ColorImage>,
     busy: bool,
+    /// answered without a picture (the frames are not kept yet): asked again [`ASK_AGAIN`] later
+    empty: Option<sysdirs::clock::Instant>,
 }
 
-static PEEK: Mutex<Option<Peek>> = Mutex::new(None);
+const ASK_AGAIN: std::time::Duration = std::time::Duration::from_millis(500);
 
-fn settings_hash(s: &crate::Settings) -> u64 {
+/// The frames of one base and settings, looked at or ready beside it.
+static PEEK: Mutex<Vec<Peek>> = Mutex::new(Vec::new());
+
+pub(crate) fn settings_hash(s: &crate::Settings) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     format!("{s:?}").hash(&mut h);
     h.finish()
 }
 
-/// Answer of `Job::MergePeek` (`image: None`: not rendered, the frames are not kept yet – asked for again while held).
+/// Answer of `Job::MergePeek` (`image: None`: not rendered, [`Peek::empty`]).
 pub(crate) fn peek_arrived(base_key: String, i: usize, settings: u64, image: Option<engine::pixels::Pixels>) {
     let k = (base_key, i, settings);
     let mut g = PEEK.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(p) = g.as_mut() else { return };
-    p.busy = false;
-    if p.key != k {
-        return;
-    }
-    match image {
-        Some(im) => p.image = Some(crate::render_display::pixels_image(&im)),
-        None => *g = None,
+    if let Some(p) = g.iter_mut().find(|p| p.key == k) {
+        p.empty = image.is_none().then(sysdirs::clock::Instant::now);
+        p.image = image.map(|im| crate::render_display::pixels_image(&im));
+        p.busy = false;
     }
 }
 
@@ -547,20 +560,32 @@ pub(crate) fn peek_arrived(base_key: String, i: usize, settings: u64, image: Opt
 fn peek_texture_for(ctx: &Context, worker: &engine::jobs::Worker<crate::photo_display::Received>, id: engine::DocId, base_key: &str, n: usize, i: usize, settings: &crate::Settings) -> Option<egui::TextureId> {
     let k = (base_key.to_string(), i, settings_hash(settings));
     let mut g = PEEK.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(p) = g.as_mut().filter(|p| p.key == k) {
-        if let Some(img) = p.image.take() {
-            p.tex = Some(ctx.load_texture("hdr-peek", img, egui::TextureOptions::LINEAR));
+    // (a frame of another picture or other settings is not needed any more; the last ones stay until new ones are there)
+    if g.iter().any(|p| p.key.0 == k.0 && p.key.2 == k.2 && p.tex.is_some()) {
+        g.retain(|p| p.busy || p.key.0 == k.0 && p.key.2 == k.2);
+    }
+    if let Some(e) = g.iter().find(|p| p.key == k).and_then(|p| p.empty) {
+        let left = ASK_AGAIN.saturating_sub(e.elapsed());
+        if !left.is_zero() {
+            ctx.request_repaint_after(left);
+            return None;
         }
-        if p.tex.is_none() {
+        g.retain(|p| p.key != k);
+    }
+    if let Some(p) = g.iter_mut().find(|p| p.key == k) {
+        if let Some(img) = p.image.take() {
+            p.tex = Some(ctx.load_texture(format!("hdr-peek-{i}"), img, egui::TextureOptions::LINEAR));
+        }
+        if p.tex.is_none() && p.busy {
             ctx.request_repaint_after(std::time::Duration::from_millis(30));
         }
         return p.tex.as_ref().map(|t| t.id());
     }
-    if g.as_ref().is_some_and(|p| p.busy) {
+    if g.iter().any(|p| p.busy) {
         ctx.request_repaint_after(std::time::Duration::from_millis(30));
         return None;
     }
-    *g = Some(Peek { key: k.clone(), tex: None, image: None, busy: true });
+    g.push(Peek { key: k.clone(), tex: None, image: None, busy: true, empty: None });
     drop(g);
     worker.send(engine::jobs::Job::MergePeek { id, base_key: k.0, n, i, settings: settings.clone(), settings_hash: k.2 });
     None
@@ -569,16 +594,28 @@ fn peek_texture_for(ctx: &Context, worker: &engine::jobs::Worker<crate::photo_di
 /// The single exposure held down in the list: texture to draw instead of the merge.
 pub fn peek_texture(ctx: &Context, worker: &engine::jobs::Worker<crate::photo_display::Received>, id: engine::DocId, info: &Info, settings: &crate::Settings) -> Option<egui::TextureId> {
     let s = state(ctx);
-    let i = s.peek.filter(|_| s.open && s.file == info.file)?;
-    peek_texture_for(ctx, worker, id, &info.base_key, info.sources.len(), i, settings)
+    let i = s.peek.filter(|_| s.open && s.file == info.file && info.focus.is_none())?;
+    let n = info.sources.len();
+    let shown = peek_texture_for(ctx, worker, id, &info.base_key, n, i, settings);
+    // the others are made ready, the nearest first: the way through the exposures does not wait
+    if shown.is_some() {
+        let mut others: Vec<usize> = (0..n).filter(|k| *k != i).collect();
+        others.sort_by_key(|k| (Some(*k) != s.peek_over.map(|o| o.0), k.abs_diff(i)));
+        others.into_iter().any(|k| peek_texture_for(ctx, worker, id, &info.base_key, n, k, settings).is_none());
+    }
+    shown
 }
 
-/// Label of the info box while a single exposure is shown ("AUFNAHME 03 · +1,3 EV · nicht das HDR").
-pub fn peek_label(ctx: &Context, info: &Info) -> Option<String> {
-    let s = state(ctx);
-    let i = s.peek.filter(|_| s.open && s.file == info.file)?;
-    let ev = info.ev.get(i).map(|e| format!(" · {} EV", crate::hdr_ui::ev_label(*e))).unwrap_or_default();
-    Some(crate::trf!("AUFNAHME {n}{ev} · nicht das HDR", n = number_of(info, i), ev = ev))
+/// The developed frame `i` when it is there.
+fn peek_there(info: &Info, i: usize) -> Option<egui::TextureId> {
+    let g = PEEK.lock().unwrap_or_else(|e| e.into_inner());
+    g.iter().rev().find(|p| p.key.0 == info.base_key && p.key.1 == i && p.tex.is_some()).and_then(|p| p.tex.as_ref().map(|t| t.id()))
+}
+
+/// The brighter neighbour laid over the frame shown, with its share.
+pub(crate) fn peek_over(ctx: &Context, info: &Info) -> Option<(egui::TextureId, f32)> {
+    let (i, share) = state(ctx).peek_over?;
+    Some((peek_there(info, i)?, share))
 }
 
 /// Sharp crops of the single exposures for the part of the photo on screen (zoomed in): rendered ahead for every
@@ -592,6 +629,8 @@ struct PeekDetail {
     busy: bool,
     /// a frame was answered
     came: bool,
+    /// ended without any answer (the frames are not kept yet): asked again [`ASK_AGAIN`] later
+    empty: Option<sysdirs::clock::Instant>,
     /// the job's ticket ([`PEEK_TICKET`])
     ticket: u64,
 }
@@ -626,9 +665,10 @@ pub(crate) fn peek_detail_arrived(ticket: u64, frame: Option<(usize, Option<engi
                 *slot = img.map(|im| crate::render_display::pixels_image(&im));
             }
         }
-        // (nothing at all: the frames were not kept yet, or the document was replaced; asked for again)
-        None if !p.came => *g = None,
-        None => p.busy = false,
+        None => {
+            p.busy = false;
+            p.empty = (!p.came).then(sysdirs::clock::Instant::now);
+        }
     }
 }
 
@@ -650,12 +690,12 @@ pub fn visible_region(rect: egui::Rect, avail: egui::Rect, frame: &crate::Frame,
 pub fn peek_detail(ctx: &Context, worker: &engine::jobs::Worker<crate::photo_display::Received>, id: engine::DocId, info: &Info, settings: &crate::Settings, region: [usize; 4], full: [usize; 2], resting: bool) -> Option<(egui::TextureId, [usize; 4])> {
     let st = state(ctx);
     HELD.set(st.peek);
-    if !st.open || st.file != info.file || info.pending {
+    if !st.open || st.file != info.file || info.pending || info.focus.is_some() {
         return None;
     }
     let sh = settings_hash(settings);
     let mut g = PEEK_DETAIL.lock().unwrap_or_else(|e| e.into_inner());
-    let fits = g.as_ref().is_some_and(|p| p.key.0 == info.base_key && p.key.1 == sh && contains(p.key.2, region));
+    let fits = g.as_ref().is_some_and(|p| p.key.0 == info.base_key && p.key.1 == sh && contains(p.key.2, region) && p.empty.is_none_or(|e| e.elapsed() < ASK_AGAIN));
     if !fits && resting {
         // a quarter more on every side: small pans stay sharp
         let (mx, my) = (region[2] / 4, region[3] / 4);
@@ -665,7 +705,7 @@ pub fn peek_detail(ctx: &Context, worker: &engine::jobs::Worker<crate::photo_dis
         let n = info.sources.len();
         // (a newer ticket stops the job of the old region before its next frame)
         let ticket = next_ticket();
-        *g = Some(PeekDetail { key: (info.base_key.clone(), sh, r), images: vec![None; n], tex: vec![None; n], busy: true, came: false, ticket: ticket.key() });
+        *g = Some(PeekDetail { key: (info.base_key.clone(), sh, r), images: vec![None; n], tex: vec![None; n], busy: true, came: false, empty: None, ticket: ticket.key() });
         worker.send(engine::jobs::Job::MergePeekDetail { id, base_key: info.base_key.clone(), n, region: r, settings: settings.clone(), ticket, held: HELD.clone() });
     }
     let p = g.as_mut().filter(|p| p.key.0 == info.base_key && p.key.1 == sh)?;
@@ -688,9 +728,7 @@ pub fn peek_detail(ctx: &Context, worker: &engine::jobs::Worker<crate::photo_dis
     }
 }
 
-// ─────────────────────────────────────────────── the panel
-
-const ROW_H: f32 = 34.0;
+// ─────────────────────────────────────────────── the state of the merge
 
 /// What is known about the reachability of the sources of the merged photo shown: (file, sources, names of the missing
 /// ones, when looked up, a lookup is on its way).
@@ -730,16 +768,18 @@ fn missing_names(file: i64, sources: &[PathBuf]) -> Vec<String> {
 }
 
 /// Status line of the tool: what is computed, how far.
-fn status_line(info: &Info) -> (String, Option<i64>) {
+pub(crate) fn status_line(info: &Info) -> (String, Option<i64>) {
     // cancelled: said at once, no progress of a job that is only winding down, no second "Abbrechen"
     if crate::hdr_ui::cancelling(info.file) {
         return (crate::tr("Wird abgebrochen …").to_string(), None);
     }
     match info.job {
-        Some((phase, fraction, _)) if phase == rawdev::merged::Phase::Full && !info.pending => (crate::trf!("Vorschau aktuell · volle Auflösung {p} %", p = (fraction * 100.0).floor() as u32), Some(info.file)),
+        Some((_, _, overall)) if crate::merge_jobs::held(info.file) => (crate::trf!("Angehalten · {p} %", p = (overall * 100.0).floor() as u32), Some(info.file)),
+        // (always the overall fraction, the one the bar shows: held or not, the number goes on where it was)
+        Some((phase, _, overall)) if phase == rawdev::merged::Phase::Full && !info.pending => (crate::trf!("Vorschau aktuell · volle Auflösung {p} %", p = (overall * 100.0).floor() as u32), Some(info.file)),
         Some((_, _, overall)) => (crate::trf!("Wird zusammengefügt … {p} %", p = (overall * 100.0).floor() as u32), Some(info.file)),
         // its job waits behind another merge (a batch, another photo): said so, and "Abbrechen" takes it out at once
-        None if crate::hdr_ui::waits(info.file) => (crate::tr("Wartet – eine andere Berechnung läuft noch").to_string(), Some(info.file)),
+        None if crate::hdr_ui::waits(info.file) => (crate::tr("Wartet auf andere Berechnung").to_string(), Some(info.file)),
         // a job is about to start (its change is stored, its thread not computing yet): never "Aktuell" meanwhile
         None if info.busy && crate::hdr_ui::job_alive(info.file) => (crate::trf!("Wird zusammengefügt … {p} %", p = 0), Some(info.file)),
         None if info.busy && !info.pending => (crate::trf!("Wird zusammengefügt … {p} %", p = 0), None),
@@ -755,60 +795,6 @@ fn status_line(info: &Info) -> (String, Option<i64>) {
     }
 }
 
-/// One row of the list of frames: tick, picture, number or name, EV, star. Returns (row, tick, star).
-#[allow(clippy::too_many_arguments)]
-fn frame_row(ui: &mut egui::Ui, w: f32, label: &str, ev: Option<f64>, thumb: Option<egui::TextureId>, used: bool, is_ref: bool, id: usize) -> (egui::Response, egui::Response, egui::Response) {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, ROW_H), egui::Sense::click_and_drag());
-    let p = ui.painter().clone();
-    if resp.is_pointer_button_down_on() && used {
-        p.rect_filled(rect, 0.0, crate::lr::gray(0x34));
-    } else if resp.hovered() {
-        p.rect_filled(rect, 0.0, crate::lr::gray(0x22));
-    }
-    let tick = egui::Rect::from_min_size(rect.min, egui::vec2(26.0, ROW_H));
-    let tr = ui.interact(tick, ui.id().with(("hdr-tick", id)), egui::Sense::click());
-    let b = egui::Rect::from_center_size(tick.center(), egui::vec2(13.0, 13.0));
-    p.rect_stroke(b, 0.0, egui::Stroke::new(1.0, if tr.hovered() { crate::lr::TEXT_STRONG() } else { lr::TEXT_DIM() }), egui::StrokeKind::Inside);
-    if used {
-        lr::paint_icon(&p, b.shrink(1.0), lr::Icon::Check, lr::TEXT());
-    }
-    let th = egui::Rect::from_min_size(egui::pos2(tick.right() + 2.0, rect.center().y - 12.0), egui::vec2(36.0, 24.0));
-    p.rect_filled(th, 0.0, crate::lr::gray(0x0c));
-    if let Some(t) = thumb {
-        p.image(t, th, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), if used { Color32::WHITE } else { Color32::from_gray(120) });
-    }
-    let star = egui::Rect::from_min_size(egui::pos2(rect.right() - 28.0, rect.top()), egui::vec2(26.0, ROW_H));
-    let sr = ui.interact(star, ui.id().with(("hdr-star", id)), if used { egui::Sense::click() } else { egui::Sense::hover() });
-    if used {
-        let sc = if is_ref { lr::GOLD() } else if sr.hovered() { crate::lr::TEXT_STRONG() } else { crate::lr::gray(0x5a) };
-        lr::paint_icon(&p, egui::Rect::from_center_size(star.center(), egui::vec2(14.0, 14.0)), lr::Icon::Star, sc);
-    }
-    let font = egui::TextStyle::Body.resolve(ui.style());
-    let tc = if used { lr::TEXT() } else { crate::lr::gray(0x78) };
-    let room = (star.left() - 60.0 - th.right() - 8.0).max(20.0);
-    let shown = lr::middle_ellipsis_font(&p, label, &font, room);
-    p.text(egui::pos2(th.right() + 8.0, rect.center().y), egui::Align2::LEFT_CENTER, shown, font, tc);
-    if let Some(e) = ev {
-        p.text(egui::pos2(star.left() - 6.0, rect.center().y), egui::Align2::RIGHT_CENTER, format!("{} EV", crate::hdr_ui::ev_label(e)), egui::TextStyle::Small.resolve(ui.style()), if used { lr::TEXT_DIM() } else { crate::lr::gray(0x66) });
-    }
-    (resp, tr, sr)
-}
-
-/// A switch with its label on one line; what it does is said in the tooltip (no explaining lines in the tray).
-fn switch(ui: &mut egui::Ui, on: &mut bool, label: &str, tip: &str) -> bool {
-    let mut changed = false;
-    let r = ui.horizontal(|ui| {
-        changed = crate::dialog::toggle(ui, on);
-        if ui.add(egui::Label::new(egui::RichText::new(label).color(lr::TEXT())).selectable(false).sense(egui::Sense::click())).clicked() {
-            *on = !*on;
-            changed = true;
-        }
-    });
-    let probe = ui.interact(r.response.rect, ui.id().with(("hdr-switch", label)), egui::Sense::hover());
-    lr::hover_tip(ui, &probe, tip);
-    changed
-}
-
 /// EV of frame `i` relative to the reference as the list shows it: from the shooting data, like the photos offered (a
 /// frame reads the same ticked and unticked); the measured value only without shooting data.
 fn source_ev(info: &Info, i: usize) -> Option<f64> {
@@ -816,115 +802,81 @@ fn source_ev(info: &Info, i: usize) -> Option<f64> {
     exif(i).zip(exif(info.reference)).map(|(a, b)| a - b).or_else(|| info.ev.get(i).copied())
 }
 
-/// The panel. Returns a photo to take in as a frame (ticked candidate or dropped from the filmstrip). `q`: quarter
-/// turns of the photo.
-pub fn panel(ui: &mut egui::Ui, info: &Info, q: u8) -> Option<i64> {
-    let ctx = ui.ctx().clone();
-    let mut s = sync(&ctx, info);
-    let mut take_in = None;
+// ─────────────────────────────────────────────── changing the recipe
+
+/// What was clicked for the recipe (the panels of the merge area, `bracket_panels.rs`); [`act`] carries it out.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Clicks {
+    /// the frame at this place in the list is not used any more
+    pub leave: Option<usize>,
+    pub reference: Option<usize>,
+    /// a photo becomes a frame (library file)
+    pub take: Option<i64>,
+    pub ghost: Option<hdr::ghost::Level>,
+    pub output: Option<hdr::fusion::Output>,
+    pub align: Option<bool>,
+    /// slider "Stärke" in percent, also while it is dragged
+    pub strength: Option<f64>,
+    /// the area is hidden, or shown again
+    pub eye: Option<usize>,
+    pub delete: Option<usize>,
+    /// the area is taken from these frames
+    pub area_frames: Option<(usize, Vec<usize>)>,
+    /// the area is limited to this
+    pub area_within: Option<(usize, Option<hdr::regions::Within>)>,
+    /// all areas go
+    pub no_areas: bool,
+    /// "Neu berechnen"
+    pub recompute: bool,
+    /// "Auswahl zurücknehmen"
+    pub restore: bool,
+    /// "Zurücksetzen": everything as for a new merge, the frames stay
+    pub reset: bool,
+}
+
+/// Each frame while the tool is open: carry out the clicks (and those of the test hook). `offered`: the photos beside
+/// the frames. Returns a photo to take in as a frame.
+pub(crate) fn act(ctx: &Context, info: &Info, clicks: Clicks, offered: &[i64]) -> Option<i64> {
+    let mut s = sync(ctx, info);
+    let mut c = clicks;
     let n = info.sources.len();
     let reference = s.settings.reference.unwrap_or(info.reference).min(n.saturating_sub(1));
-    let w = lr::visible_width(ui);
-    ui.add_space(4.0);
-    // status: progress and cancelling, the same as in the title bar
-    let (line, running) = status_line(info);
-    let mut recompute = false;
-    ui.horizontal(|ui| {
-        ui.label(egui::RichText::new(line).small().color(lr::TEXT_DIM()));
-        if let Some(f) = running {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let b = ui.add(egui::Button::new(egui::RichText::new(crate::tr("Abbrechen")).small()).frame(false));
-                // what cancelling does to the photo: a new merge that shows nothing yet goes again, everything else stays
-                let goes = crate::hdr_ui::creating(f) && info.pending && crate::hdr_ui::wanted(f).is_none_or(|w| w.key == info.key);
-                lr::hover_tip(ui, &b, crate::tr(if goes { "Bricht die Berechnung ab; das neue HDR wird wieder entfernt" } else { "Bricht die Berechnung ab; das Foto bleibt, wie es gezeigt wird" }));
-                if b.clicked() {
-                    crate::hdr_ui::cancel(f);
-                }
-            });
-        }
-    });
-    if running.is_none() && (info.stale || info.failed.is_some()) && info.missing.is_empty() {
-        // the recipe is ahead of the picture: one click computes it (on its own row: beside the status it covered
-        // "volle Auflösung …")
-        if lr::secondary_button(ui, None, "Neu berechnen").clicked() {
-            recompute = true;
-        }
-    }
-    // opened without the reference file: the picture is rendered with less than the file gives – never silently
-    if info.offline {
-        ui.add(egui::Label::new(egui::RichText::new(crate::tr("Referenzaufnahme nicht erreichbar: Objektivkorrektur vereinfacht")).small().color(lr::TEXT_DIM())).wrap());
-    }
-    // a source is gone: the picture stays usable (from the cache), the controls below are locked – said here
-    if !info.missing.is_empty() {
-        if !(info.pending || info.stale) {
-            ui.add(egui::Label::new(egui::RichText::new(locked_text(info)).small().color(lr::TEXT_DIM())).wrap());
-        }
-        ui.disable();
-    }
-    if let Some(wn) = info.warnings.first() {
-        // (the numbers of the rows: with a frame left out its neighbours keep theirs)
-        let names: Vec<String> = (0..n).map(|i| number_of(info, i)).collect();
-        ui.add(egui::Label::new(egui::RichText::new(crate::hdr_ui::warning_text(wn, &names)).small().color(lr::TEXT_DIM())).wrap());
-    }
-
-    // ── AUFNAHMEN
-    // header with a "?" card: what tick, star, holding and dragging do (no tooltip over the rows: it hid the next one)
-    lr::category_with(ui, crate::tr("Aufnahmen"), 20.0, |ui| {
-        let (r, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
-        crate::help::question_mark(ui, r.center(), ui.id().with("hdr-frames-help"), true, "Aufnahmen", "", &crate::help::HDR_FRAMES, "");
-    });
-    let thumbs = frame_thumbs(&ctx, info, q);
-    // the way out of a change of the frames that was cancelled or failed: back to the frames of the picture shown
-    let mut restore = false;
-    if !info.in_step && info.busy {
-        // why ticks and stars do nothing now
-        ui.label(egui::RichText::new(crate::tr("Rechnet …")).small().color(lr::TEXT_DIM()));
-    } else if !info.in_step {
-        // nothing computes: the list is the one of the picture shown, the recipe holds another one
-        ui.add(egui::Label::new(egui::RichText::new(crate::tr("Die geänderte Auswahl der Aufnahmen ist nicht berechnet. Die Liste zeigt die Aufnahmen des Bildes.")).small().color(lr::TEXT_DIM())).wrap());
-        let b = lr::secondary_button(ui, None, "Auswahl zurücknehmen");
-        lr::hover_tip(ui, &b, crate::tr("Das Rezept nimmt wieder die Aufnahmen des gezeigten Bildes; danach lässt sich die Liste wieder ändern"));
-        restore = b.clicked();
-    }
-    let mut leave_out: Option<usize> = None;
-    let mut new_reference: Option<usize> = None;
-    let mut held: Option<usize> = None;
-    let src_ev: Vec<Option<f64>> = (0..n).map(|i| info.source_exif_ev.get(i).copied().flatten().or_else(|| info.ev.get(i).copied())).collect();
-    let cand_ev: Vec<Option<f64>> = info.candidates.iter().map(|c| c.exif_ev).collect();
-    let mut test_fine = false;
-    // what the test hook does in the sections below (each like the click on its control)
-    let mut test = TestClicks::default();
+    let running = || status_line(info).1;
+    let can_recompute = || running().is_none() && (info.stale || info.failed.is_some()) && info.missing.is_empty();
+    // what only the test hook does (as the brush and the crops over the photo do it)
+    let (mut paint, mut area_frame) = (None, None);
     for (what, arg) in test_actions() {
         match (what.as_str(), arg) {
-            ("fine", _) => test_fine = true,
-            // like the tick: only while the list and the recipe belong together
+            ("fine", _) => {
+                engine::log("hdr test: Bewegung → Fein");
+                c.ghost = Some(hdr::ghost::Level::Fine);
+            }
             ("leave", Some(i)) if info.in_step && i < n => {
                 engine::log(&format!("hdr test: frame row {i} left out"));
-                leave_out = Some(i);
+                c.leave = Some(i);
             }
             ("leave", Some(i)) => engine::log(&format!("hdr test: frame row {i} not left out (frames locked: {})", !info.in_step)),
-            // the star of a frame, the tick of a photo offered, a photo dropped on the list: same lock as the clicks
-            ("reference", Some(i)) if info.in_step && i < n && i != reference => new_reference = Some(i),
-            ("take", Some(j)) if info.in_step => take_in = info.candidates.get(j).map(|c| c.file),
-            ("drop", Some(file)) if info.in_step => take_in = Some(file as i64),
+            ("reference", Some(i)) if i < n && i != reference => c.reference = Some(i),
+            ("take", Some(j)) => c.take = offered.get(j).copied(),
+            ("drop", Some(file)) if info.in_step => c.take = Some(file as i64),
             ("drop", Some(_)) => crate::hdr_live::say(crate::tr("Rechnet …")),
-            ("reference" | "take", _) => {}
+            ("reference", _) => {}
             // "Abbrechen" and "Neu berechnen" exist only while a job runs / the photo is out of date
             ("cancel", _) => {
-                if let Some(f) = running {
+                if let Some(f) = running() {
                     crate::hdr_ui::cancel(f);
                 }
             }
-            ("recompute", _) => recompute = running.is_none() && (info.stale || info.failed.is_some()) && info.missing.is_empty(),
-            ("restore", _) => restore = !info.in_step && !info.busy,
-            ("ghost", Some(k)) => test.ghost = [hdr::ghost::Level::Off, hdr::ghost::Level::Standard, hdr::ghost::Level::Fine].get(k).copied(),
-            ("output", Some(k)) => test.output = [hdr::fusion::Output::Linear, hdr::fusion::Output::Fusion].get(k).copied(),
-            ("align", _) => test.align = true,
-            ("strength", Some(v)) => test.strength = Some(v as f64),
-            ("paint", Some(seed)) => test.paint = Some(seed),
-            ("area_frame", Some(v)) => test.area_frame = Some((v / 16, v % 16)),
-            ("eye", Some(i)) => test.eye = Some(i),
-            ("delete", Some(i)) => test.delete = Some(i),
+            ("recompute", _) => c.recompute = can_recompute(),
+            ("restore", _) => c.restore = true,
+            ("ghost", Some(k)) => c.ghost = [hdr::ghost::Level::Off, hdr::ghost::Level::Standard, hdr::ghost::Level::Fine].get(k).copied(),
+            ("output", Some(k)) => c.output = [hdr::fusion::Output::Linear, hdr::fusion::Output::Fusion].get(k).copied(),
+            ("align", _) => c.align = Some(!s.settings.align),
+            ("strength", Some(v)) => c.strength = Some(v as f64),
+            ("paint", Some(seed)) => paint = Some(seed),
+            ("area_frame", Some(v)) => area_frame = Some((v / 16, v % 16)),
+            ("eye", Some(i)) => c.eye = Some(i),
+            ("delete", Some(i)) => c.delete = Some(i),
             (other, _) => TEST_FOR_APP.lock().unwrap_or_else(|e| e.into_inner()).push(other.to_string()),
         }
         ctx.request_repaint();
@@ -932,105 +884,38 @@ pub fn panel(ui: &mut egui::Ui, info: &Info, q: u8) -> Option<i64> {
     if engine::env::var_os("GRAINEO_HDR_TEST").is_some() {
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
     }
-    for row in list_order(&src_ev, &cand_ev) {
-        match row {
-            Row::Source(i) => {
-                let (resp, tick, star) = frame_row(ui, w, &number_of(info, i), source_ev(info, i), thumbs.get(i).map(|t| t.id()), true, i == reference, i);
-                lr::hover_tip(ui, &tick, crate::tr("Aufnahme nicht benutzen"));
-                lr::hover_tip(ui, &star, crate::tr(if i == reference { "Referenz" } else { "Als Referenz nehmen" }));
-                if !info.in_step {
-                    // the list is that of the photo shown, the recipe already another one: nothing is changed by index
-                } else if tick.clicked() {
-                    leave_out = Some(i);
-                } else if star.clicked() && i != reference {
-                    new_reference = Some(i);
-                } else if resp.is_pointer_button_down_on() && !tick.contains_pointer() && !star.contains_pointer() && !thumbs.is_empty() {
-                    held = Some(i);
-                }
-            }
-            Row::Candidate(j) => {
-                let c = &info.candidates[j];
-                let place = list_order(&src_ev, &cand_ev).iter().position(|r| *r == Row::Candidate(j)).unwrap_or(n + j);
-                let (resp, tick, _) = frame_row(ui, w, &number(place), c.ev, c.thumb.as_ref().map(|t| t.id()), false, false, 1000 + j);
-                lr::hover_tip(ui, &tick, crate::tr("Aufnahme dazunehmen"));
-                if info.in_step && (tick.clicked() || resp.double_clicked()) {
-                    take_in = Some(c.file);
-                }
-            }
-        }
+    if c != Clicks::default() {
+        ctx.request_repaint();
     }
-    // drop place: a photo from the filmstrip becomes a frame
-    {
-        let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 32.0), egui::Sense::hover());
-        let dragging = egui::DragAndDrop::has_payload_of_type::<crate::library_ui::PhotoDrag>(&ctx);
-        let over = dragging && resp.contains_pointer();
-        let stroke = egui::Stroke::new(1.0, if over { crate::lr::TEXT_STRONG() } else { crate::lr::gray(0x3a) });
-        let p = ui.painter();
-        let r = rect.shrink2(egui::vec2(0.0, 4.0));
-        for (a, b) in [(r.left_top(), r.right_top()), (r.right_top(), r.right_bottom()), (r.right_bottom(), r.left_bottom()), (r.left_bottom(), r.left_top())] {
-            p.extend(egui::Shape::dashed_line(&[a, b], stroke, 4.0, 3.0));
-        }
-        // the dashed frame is the drop target; the way to fill it is in the tooltip
-        lr::hover_tip(ui, &resp, crate::tr("Foto aus dem Filmstreifen hierher ziehen"));
-        if let Some(d) = resp.dnd_release_payload::<crate::library_ui::PhotoDrag>() {
-            if info.in_step {
-                take_in = Some(d.file);
-            } else {
-                crate::hdr_live::say(crate::tr("Rechnet …"));
-            }
-        }
-    }
-    // holding a frame: that exposure is shown until the button is let go
-    let down = ui.input(|i| i.pointer.primary_down());
-    let before_peek = s.peek;
-    s.peek = if down { held.or(s.peek) } else { None };
-    if let (None, Some(i)) = (before_peek, s.peek) {
-        *PEEK_SINCE.lock().unwrap_or_else(|e| e.into_inner()) = Some((i, sysdirs::clock::Instant::now()));
-    }
-
-    // ── BEWEGUNG, AUSGABE, Ausrichten
-    use hdr::ghost::Level;
     let before = s.settings.clone();
-    let levels = [(Level::Off, "Aus"), (Level::Standard, "Standard"), (Level::Fine, "Fein")];
-    let tips = ["Alle Aufnahmen überall verrechnen (für ruhige Motive)", "Bewegte Stellen aus der Referenz, weich überblendet", "Jede Aufnahme einzeln dort ausschließen, wo sie abweicht"];
-    ui.add_space(6.0);
-    lr::choice_tips(ui, "Bewegung", &mut s.settings.ghost, &levels, &tips, "");
-    if test_fine {
-        engine::log("hdr test: Bewegung → Fein");
-        s.settings.ghost = Level::Fine;
+    if c.reset {
+        let new = hdr::Settings::new_merge();
+        s.settings = hdr::Settings { align: new.align, ghost: new.ghost, output: new.output, fusion_strength: new.fusion_strength, regions: Vec::new(), ..s.settings.clone() };
+        (s.hidden, s.selected) = (Vec::new(), None);
+        if before.auto_tone.map(|a| a.strength) != Some(hdr::AUTO_TONE_DEFAULT) { c.strength = c.strength.or(Some(hdr::AUTO_TONE_DEFAULT as f64 * 100.0)); }
     }
-    if let Some(g) = test.ghost {
+    if let Some(g) = c.ghost {
         s.settings.ghost = g;
     }
-    let off = s.settings.ghost == Level::Off;
-    ui.add_enabled_ui(!off, |ui| {
-        switch(ui, &mut s.show_motion, crate::tr("Erkannte Bewegung zeigen"), crate::tr("Färbt die Stellen ein, an denen eine Aufnahme abweicht"));
-    });
-    let outputs = [(hdr::fusion::Output::Linear, "Linear"), (hdr::fusion::Output::Fusion, "Fusion")];
-    let output_tips = ["Szenenlinear, die Lichter bleiben über Weiß erhalten (für die eigene Entwicklung)", "Natürlicher Look: die Belichtungen werden überblendet, der Umfang auf 0 bis 1 verdichtet"];
-    lr::choice_tips(ui, "Ausgabe", &mut s.settings.output, &outputs, &output_tips, "");
-    if let Some(o) = test.output {
+    if let Some(o) = c.output {
         s.settings.output = o;
     }
-    let output_before = before.output;
-    let mut strength_moved = strength_slider(ui, &mut s, info);
-    if let Some(v) = test.strength {
+    if let Some(v) = c.strength {
         set_strength(&mut s, info, v);
-        strength_moved = true;
+        s.strength_moved |= s.settings.output == hdr::fusion::Output::Fusion;
     }
-    if strength_moved && s.settings.output == hdr::fusion::Output::Fusion {
-        s.strength_moved = true;
+    if let Some(a) = c.align {
+        s.settings.align = a;
     }
-    ui.add_space(4.0);
-    switch(ui, &mut s.settings.align, crate::tr("Ausrichten"), crate::tr("Gleicht Verschiebung, Drehung und Maßstab zwischen den Aufnahmen aus"));
-    if test.align {
-        s.settings.align = !s.settings.align;
+    if c.no_areas {
+        s.settings.regions.clear();
+        (s.hidden, s.selected) = (Vec::new(), None);
     }
-    if let Some(r) = new_reference.filter(|_| info.in_step).and_then(|i| recipe_index(&info.list_files, &info.source_files, i)) {
+    if let Some(r) = c.reference.filter(|_| info.in_step).and_then(|i| recipe_index(&info.list_files, &info.source_files, i)) {
         s.settings.reference = Some(r);
         crate::hdr_auto::want(info.file, false, Some(info.key.clone()));
     }
-    if s.settings.output != output_before {
+    if s.settings.output != before.output {
         // to fusion: the values the automatic tone set are taken back (the fusion compresses the range itself); back to
         // linear: it is due again for the new pixels. Both only while the sliders are untouched (`hdr_auto`).
         crate::hdr_auto::want_output(info.file, Some(info.key.clone()));
@@ -1038,14 +923,15 @@ pub fn panel(ui: &mut egui::Ui, info: &Info, q: u8) -> Option<i64> {
     // the strengths: the automatic tone changes no pixels (`hdr_auto` sets the sliders and stores it); the fusion
     // strength merges again once the slider is let go
     let pixels = |x: &hdr::Settings| hdr::Settings { auto_tone: None, fusion_strength: 1.0, ..x.clone() };
-    let up = !ui.input(|i| i.pointer.primary_down());
-    if pixels(&s.settings) != pixels(&before) || (s.strength_moved && up) || recompute {
+    let up = !ctx.input(|i| i.pointer.primary_down());
+    if pixels(&s.settings) != pixels(&before) || (s.strength_moved && up) || c.reset && s.settings.fusion_strength != before.fusion_strength || c.recompute {
         s.strength_moved = false;
         changed(&mut s, true, None);
     }
     // a frame left out: a new list of sources (at least two), by the files of the recipe the list was drawn from
     // (the row names a file of the list; its place in the recipe is looked up by that file)
-    if let Some(i) = leave_out.filter(|_| info.in_step).and_then(|i| recipe_index(&info.list_files, &info.source_files, i)) {
+    if let Some(i) = c.leave.filter(|_| info.in_step).and_then(|i| recipe_index(&info.list_files, &info.source_files, i)) {
+        let src_ev: Vec<Option<f64>> = (0..n).map(|i| info.source_exif_ev.get(i).copied().flatten().or_else(|| info.ev.get(i).copied())).collect();
         match without_frame(&s.settings, &info.source_files, i, reference, &src_ev) {
             Some((v, st)) => {
                 s.settings = st;
@@ -1058,93 +944,153 @@ pub fn panel(ui: &mut egui::Ui, info: &Info, q: u8) -> Option<i64> {
             None => crate::hdr_live::say(crate::tr("Mindestens zwei Aufnahmen.")),
         }
     }
-
-    // ── GEISTER ENTFERNEN
-    lr::category(ui, crate::tr("Geister entfernen"));
-    let br = ui.add(egui::Button::new(crate::tr("Bereich malen")).selected(s.tool).min_size(egui::vec2(w, 26.0)));
-    lr::hover_tip(ui, &br, crate::tr("Über einen Geist malen, dann die Aufnahme für den Bereich wählen"));
-    if br.clicked() {
-        s.tool = !s.tool;
-        s.pending.clear();
-    }
-    if s.tool {
-        ui.add_space(4.0);
-        lr::choice(ui, "Werkzeug", &mut s.erase, &[(false, crate::tr("Malen")), (true, crate::tr("Verkleinern"))], "");
-        // a slider of the trays (name, value, track; double-click: 24 pt), logarithmic like every brush size; the
-        // tooltip names the brush shortcuts
-        let r = ui.scope(|ui| lr::slider_plain_log_f32(ui, "Größe", &mut s.brush, 4.0..=150.0, 24.0, 1.0));
-        let probe = ui.interact(r.response.rect, ui.scope_id().with("brush_size_tip"), egui::Sense::hover());
-        let (smaller, larger) = (crate::shortcuts::display("brush_smaller"), crate::shortcuts::display("brush_larger"));
-        lr::hover_tip(ui, &probe, &crate::trf!("Pinselgröße, bleibt beim Zoomen auf dem Bildschirm gleich ({a} kleiner, {b} größer, {c})", a = smaller, b = larger, c = crate::shortcuts::display("brush_wheel_size")));
-        let nb = lr::secondary_button(ui, None, "Neuer Bereich");
-        if nb.clicked() {
-            s.selected = None;
-            s.erase = false;
-        }
-    }
-    // the areas as a list: eye = compare, ✕ = delete, click = select
-    let mut delete: Option<usize> = test.delete.filter(|i| *i < s.settings.regions.len());
-    let mut eye: Option<usize> = test.eye.filter(|i| *i < s.settings.regions.len());
     // test hook: a stroke let go over the photo (a new area from the reference, as the brush makes it), and the click
     // on the crop of another frame for an area
-    if let Some(seed) = test.paint {
+    if let Some(seed) = paint {
         let at = [0.2 + 0.6 * ((seed % 7) as f32 / 6.0), 0.2 + 0.6 * ((seed / 7 % 5) as f32 / 4.0)];
         let stroke = hdr::regions::AreaStroke { erase: false, radius: 0.06, points: vec![at, [at[0] + 0.05, at[1]]] };
         let frame = s.settings.reference.unwrap_or(info.reference);
-        s.settings.regions.push(hdr::regions::Area { frame, strokes: vec![stroke] });
+        s.settings.regions.push(hdr::regions::Area::of(frame, vec![stroke]));
         s.hidden.push(false);
         s.selected = Some(s.settings.regions.len() - 1);
         changed(&mut s, true, None);
     }
-    if let Some((i, k)) = test.area_frame.filter(|(i, k)| info.in_step && *i < s.settings.regions.len() && *k < n && s.settings.regions[*i].frame != *k) {
-        s.settings.regions[i].frame = k;
+    if let Some((i, k)) = area_frame {
+        c.area_frames = Some((i, vec![k]));
+    }
+    // (the frames are those of the picture shown: while a change of them is computed the index would name another one)
+    if let Some((i, frames)) = c.area_frames.filter(|(i, f)| info.in_step && *i < s.settings.regions.len() && !f.is_empty() && f.iter().all(|k| *k < n)) {
+        if s.settings.regions[i].frames() != frames {
+            s.settings.regions[i].set_frames(&frames);
+            changed(&mut s, true, None);
+        }
+    }
+    if let Some((i, within)) = c.area_within.filter(|(i, w)| s.settings.regions.get(*i).is_some_and(|a| a.within != *w)) {
+        s.settings.regions[i].within = within;
         changed(&mut s, true, None);
     }
-    ui.add_space(4.0);
-    for (i, a) in s.settings.regions.iter().enumerate() {
-        let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 26.0), egui::Sense::click());
-        let p = ui.painter().clone();
-        if s.selected == Some(i) {
-            p.rect_filled(rect, 0.0, crate::lr::gray(0x34));
-        } else if resp.hovered() {
-            p.rect_filled(rect, 0.0, crate::lr::gray(0x22));
-        }
-        let er = ui.interact(egui::Rect::from_min_size(rect.min, egui::vec2(24.0, 26.0)), ui.id().with(("hdr-area-eye", i)), egui::Sense::click());
-        let hidden = s.hidden.get(i).copied().unwrap_or(false);
-        lr::paint_icon(&p, egui::Rect::from_center_size(er.rect.center(), egui::vec2(14.0, 14.0)), if hidden { lr::Icon::EyeSlash } else { lr::Icon::Eye }, if er.hovered() { crate::lr::TEXT_STRONG() } else { lr::TEXT_DIM() });
-        lr::hover_tip(ui, &er, crate::tr(if hidden { "Bereich wieder einsetzen" } else { "Bereich ausblenden (vorher sehen)" }));
-        let xr = ui.interact(egui::Rect::from_min_size(egui::pos2(rect.right() - 24.0, rect.top()), egui::vec2(24.0, 26.0)), ui.id().with(("hdr-area-x", i)), egui::Sense::click());
-        lr::paint_icon(&p, egui::Rect::from_center_size(xr.rect.center(), egui::vec2(12.0, 12.0)), lr::Icon::X, if xr.hovered() { crate::lr::TEXT_STRONG() } else { lr::TEXT_DIM() });
-        lr::hover_tip(ui, &xr, crate::tr("Bereich löschen"));
-        let text = crate::trf!("Bereich {k} · aus {f}", k = i + 1, f = recipe_number(info, a.frame));
-        p.text(egui::pos2(rect.left() + 30.0, rect.center().y), egui::Align2::LEFT_CENTER, text, egui::TextStyle::Body.resolve(ui.style()), if hidden { crate::lr::gray(0x6a) } else { lr::TEXT() });
-        if er.clicked() {
-            eye = Some(i);
-        } else if xr.clicked() {
-            delete = Some(i);
-        } else if resp.clicked() {
-            s.selected = if s.selected == Some(i) { None } else { Some(i) };
-            s.tool = true;
-        }
-    }
-    if let Some(i) = eye {
+    if let Some(i) = c.eye.filter(|i| *i < s.settings.regions.len()) {
         if let Some(h) = s.hidden.get_mut(i) {
             *h = !*h;
         }
         changed(&mut s, false, None);
     }
-    if let Some(i) = delete {
+    if let Some(i) = c.delete.filter(|i| *i < s.settings.regions.len()) {
         s.settings.regions.remove(i);
         s.hidden.remove(i);
         s.selected = None;
         changed(&mut s, true, None);
     }
-    if restore && !info.in_step && !info.busy {
+    if c.restore && !info.in_step && !info.busy {
         // (the app knows the files of the picture's frames: carried out in `merge_update_step`)
         *RESTORE.lock().unwrap_or_else(|e| e.into_inner()) = Some(info.file);
     }
-    save(&ctx, s);
-    take_in.filter(|f| !info.source_files.contains(f))
+    save(ctx, s);
+    c.take.filter(|f| info.in_step && !info.source_files.contains(f))
+}
+
+/// The recipe as the tool holds it: the files of its frames (a new list on its way counts) and its settings.
+pub(crate) fn held(ctx: &Context, info: &Info) -> (Vec<i64>, hdr::Settings) {
+    (wanted_files(info), sync(ctx, info).settings)
+}
+
+/// ⌘Z of the area: the recipe is `settings` over `files` again. What the automatic tone set belongs to the develop
+/// settings: they went back already (`developed`: the recipe follows them, `hdr_auto.rs`), or are tuned for the strength
+/// that stands here.
+pub(crate) fn put(ctx: &Context, info: &Info, files: Vec<i64>, settings: hdr::Settings, developed: bool) {
+    let mut s = sync(ctx, info);
+    let now = s.settings.auto_tone;
+    let auto = settings.auto_tone.map(|a| hdr::AutoTone { applied: now.and_then(|n| n.applied), ..a });
+    s.settings = hdr::Settings { auto_tone: auto, ..settings };
+    s.hidden = vec![false; s.settings.regions.len()];
+    s.selected = None;
+    if !developed && auto.map(|a| a.strength) != now.map(|a| a.strength) {
+        crate::hdr_auto::remember(info.file, auto);
+        crate::hdr_auto::want(info.file, true, None);
+    }
+    let sources = (files != info.source_files || sources_on_their_way(info.file, &info.source_files).is_some()).then_some(files);
+    if let Some(v) = &sources {
+        sources_sent(info.file, v);
+    }
+    changed(&mut s, true, sources);
+    save(ctx, s);
+}
+
+/// The brush of "Malen", as the panel shows it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Brush {
+    pub on: bool,
+    /// merges the place again from several frames
+    pub again: bool,
+    pub erase: bool,
+    /// radius in screen points
+    pub size: f32,
+    /// the area it works on
+    pub selected: Option<usize>,
+}
+
+pub(crate) fn brush(ctx: &Context) -> Brush {
+    let s = state(ctx);
+    Brush { on: s.tool, again: s.again, erase: s.erase, size: s.brush, selected: s.selected.filter(|i| *i < s.settings.regions.len()) }
+}
+
+pub(crate) fn set_brush(ctx: &Context, b: Brush) {
+    let mut s = state(ctx);
+    if s.tool != b.on {
+        s.pending.clear();
+    }
+    (s.tool, s.again, s.erase, s.brush, s.selected) = (b.on, b.again, b.erase, b.size, b.selected);
+    save(ctx, s);
+}
+
+/// Put it down; `false`: it was not up.
+pub(crate) fn put_brush_down(ctx: &Context) -> bool {
+    let b = brush(ctx);
+    if b.on {
+        set_brush(ctx, Brush { on: false, selected: None, ..b });
+    }
+    b.on
+}
+
+/// The area chosen while painting.
+pub(crate) fn selected(ctx: &Context) -> Option<usize> {
+    let b = brush(ctx);
+    b.selected.filter(|_| b.on)
+}
+
+pub(crate) fn area_hidden(ctx: &Context, i: usize) -> bool {
+    state(ctx).hidden.get(i).copied().unwrap_or(false)
+}
+
+/// "Erkannte Bewegung zeigen".
+pub(crate) fn motion_shown(ctx: &Context) -> bool {
+    state(ctx).show_motion
+}
+
+pub(crate) fn show_motion(ctx: &Context, on: bool) {
+    let s = state(ctx);
+    save(ctx, State { show_motion: on, ..s });
+}
+
+/// Show source `i` instead of the merge (`None`: the merge).
+/// `over`: the frame laid over it, with its share.
+pub(crate) fn set_peek(ctx: &Context, i: Option<usize>, over: Option<(usize, f32)>) {
+    let mut s = state(ctx);
+    if s.peek == i && s.peek_over == over {
+        return;
+    }
+    s.peek_over = over;
+    if let Some(i) = i.filter(|_| s.peek != i) {
+        *PEEK_SINCE.lock().unwrap_or_else(|e| e.into_inner()) = Some((i, sysdirs::clock::Instant::now()));
+    }
+    s.peek = i;
+    save(ctx, s);
+}
+
+/// Is the picture of the frame asked for there?
+pub(crate) fn peek_ready(ctx: &Context, info: &Info) -> bool {
+    let i = state(ctx).peek;
+    i.is_some_and(|i| peek_there(info, i).is_some())
 }
 
 /// "Auswahl zurücknehmen" was clicked for this merged photo (carried out by the app in the same frame).
@@ -1154,19 +1100,16 @@ static RESTORE: Mutex<Option<i64>> = Mutex::new(None);
 mod tests {
     use super::*;
 
-    /// The pictures of the frames lie as on the sensor and are shown upright like the photo.
+    /// The pictures of the frames lie as on the sensor and are shown upright in the list.
     #[test]
     fn frame_pictures_stand_upright() {
         let _lock = crate::ui_test::app_lock();
         let ctx = Context::default();
         let i = Info { base_key: "upright".into(), ..info() };
         let n = i.sources.len();
-        let pics = |size: [usize; 2]| Some(([40, 30], vec![engine::pixels::Pixels::from_rgb(size, &vec![9; size[0] * size[1] * 3]); n]));
-        frames_arrived(i.base_key.clone(), n, None, pics([8, 6]));
-        frames_arrived(i.base_key.clone(), n, Some([1, 2, 10, 4]), pics([10, 4]));
-        for (q, small, crop) in [(0, [8, 6], [10, 4]), (1, [6, 8], [4, 10]), (3, [6, 8], [4, 10])] {
-            assert_eq!(frame_thumbs(&ctx, &i, q)[0].size(), small);
-            assert_eq!(area_crops(&ctx, &i, [1, 2, 10, 4], q)[0].size(), crop);
+        frames_arrived(i.base_key.clone(), n, None, Some(([40, 30], vec![engine::pixels::Pixels::from_rgb([8, 6], &[9; 8 * 6 * 3]); n])));
+        for (q, size) in [(0, [8, 6]), (1, [6, 8]), (3, [6, 8])] {
+            assert_eq!(frame_thumbs(&ctx, &i, q)[0].size(), size);
         }
     }
 
@@ -1174,18 +1117,38 @@ mod tests {
     #[test]
     fn a_frame_that_was_not_there_is_asked_for_again() {
         let _lock = crate::ui_test::app_lock();
-        *PEEK.lock().unwrap() = Some(Peek { key: ("again".into(), 1, 7), tex: None, image: None, busy: true });
-        peek_arrived("again".into(), 1, 7, None);
-        assert!(PEEK.lock().unwrap().is_none());
-        let of = |came| PeekDetail { key: ("again".into(), 7, [0; 4]), images: vec![None], tex: vec![None], busy: true, came, ticket: 5 };
-        *PEEK_DETAIL.lock().unwrap() = Some(of(false));
+        let ctx = Context::default();
+        let worker = engine::jobs::Worker::new(|| (), |_| None);
+        let id = engine::DocId::new();
+        let ask = || peek_texture_for(&ctx, &worker, id, "again", 3, 1, &crate::Settings::default());
+        PEEK.lock().unwrap().clear();
+        let before = engine::jobs::SENT.get();
+        assert!(ask().is_none());
+        peek_arrived("again".into(), 1, settings_hash(&crate::Settings::default()), None);
+        ask();
+        assert_eq!(engine::jobs::SENT.get() - before, 1, "not in every frame");
+        sysdirs::thread::sleep(ASK_AGAIN);
+        ask();
+        assert_eq!(engine::jobs::SENT.get() - before, 2, "asked again");
+        PEEK.lock().unwrap().clear();
+        let of = || PeekDetail { key: ("again".into(), 7, [0; 4]), images: vec![None], tex: vec![None], busy: true, came: false, empty: None, ticket: 5 };
+        *PEEK_DETAIL.lock().unwrap() = Some(of());
         peek_detail_arrived(5, None);
-        assert!(PEEK_DETAIL.lock().unwrap().is_none());
+        assert!(PEEK_DETAIL.lock().unwrap().as_ref().unwrap().empty.is_some());
         // (frames that cannot be rendered are not tried for ever)
-        *PEEK_DETAIL.lock().unwrap() = Some(of(false));
+        *PEEK_DETAIL.lock().unwrap() = Some(of());
         peek_detail_arrived(5, Some((0, None)));
         peek_detail_arrived(5, None);
-        assert!(PEEK_DETAIL.lock().unwrap().take().is_some_and(|p| !p.busy));
+        assert!(PEEK_DETAIL.lock().unwrap().take().unwrap().empty.is_none());
+    }
+
+    #[test]
+    fn places_of_several_frames_follow_their_files() {
+        let mut a = area(0);
+        a.set_frames(&[0, 1, 2]);
+        let s = hdr::Settings { regions: vec![a], reference: Some(1), ..Default::default() };
+        assert_eq!(remap(&s, &[1, 2, 3], &[3, 2]).regions[0].frames(), [1, 0]);
+        assert_eq!(remap(&s, &[1, 2, 3], &[8, 2, 9]).regions[0].frames(), [1]);
     }
 
     fn info() -> Info {
@@ -1206,13 +1169,12 @@ mod tests {
             full_ready: true,
             job: None,
             source_exif_ev: Vec::new(),
-            numbers: Vec::new(),
-            candidates: Vec::new(),
             in_step: true,
             stale: false,
             busy: false,
             failed: None,
             stored_key: None,
+            focus: None,
             created: 0,
             missing: Vec::new(),
             offline: false,
@@ -1220,7 +1182,7 @@ mod tests {
     }
 
     fn area(frame: usize) -> hdr::regions::Area {
-        hdr::regions::Area { frame, strokes: vec![hdr::regions::AreaStroke { erase: false, radius: 0.05, points: vec![[0.5, 0.5]] }] }
+        hdr::regions::Area::of(frame, vec![hdr::regions::AreaStroke { erase: false, radius: 0.05, points: vec![[0.5, 0.5]] }])
     }
 
     /// A frame shows the EV of its shooting data relative to the reference (as the photos offered do), the measured
@@ -1333,12 +1295,6 @@ mod tests {
         assert_eq!(recipe_index(&list, &stored, 4), Some(3));
         assert_eq!(recipe_index(&list, &stored, 1), None);
         assert_eq!(recipe_index(&list, &stored, 9), None);
-        // an area of the recipe's frame 2 (file 4) is named after its row: 04
-        let mut i = info();
-        i.source_files = stored.clone();
-        i.list_files = list;
-        i.numbers = (0..6).collect();
-        assert_eq!(recipe_number(&i, 2), "04");
     }
 
     /// A change that was cancelled leaves the recipe ahead of the picture: the status says so instead of "Aktuell".
@@ -1388,20 +1344,6 @@ mod tests {
 
     /// The list keeps one order by exposure: a frame left out stays in its place (dimmed), a photo taken in is sorted
     /// in by its EV, photos without exposure data come last.
-    #[test]
-    fn list_keeps_the_order_of_exposure() {
-        use Row::*;
-        // frames at −2, 0, +2 EV; offered: +1 and −1
-        let order = list_order(&[Some(-2.0), Some(0.0), Some(2.0)], &[Some(1.0), Some(-1.0)]);
-        assert_eq!(order, vec![Source(0), Candidate(1), Source(1), Candidate(0), Source(2)]);
-        // frame 1 (0 EV) left out: it is a candidate now, at the same place
-        let order = list_order(&[Some(-2.0), Some(2.0)], &[Some(1.0), Some(-1.0), Some(0.0)]);
-        assert_eq!(order, vec![Source(0), Candidate(1), Candidate(2), Candidate(0), Source(1)]);
-        // without exposure data: at the end
-        assert_eq!(list_order(&[None, Some(1.0)], &[Some(0.0)]), vec![Candidate(0), Source(1), Source(0)]);
-    }
-
-    /// The outline of a round area is closed and lies on its edge.
     #[test]
     fn outline_follows_the_area() {
         let seg = outline(&area(0), 1.0);
@@ -1482,6 +1424,13 @@ fn motion_texture(ctx: &Context, base_key: &str) -> Option<egui::TextureId> {
     g.as_ref().and_then(|(_, t)| t.as_ref().map(|t| t.id()))
 }
 
+/// Share of the picture in which something moved (`None`: not delivered yet; inside: nobody looked).
+pub(crate) fn motion_share(base_key: &str) -> Option<Option<f32>> {
+    let g = MOTION_PLANE.lock().unwrap_or_else(|e| e.into_inner());
+    let plane = &g.as_ref().filter(|(k, _)| k == base_key)?.1;
+    Some(plane.as_ref().map(|(m, ..)| m.iter().filter(|v| **v > 0.5).count() as f32 / m.len().max(1) as f32))
+}
+
 /// Label over the photo when the open merge detected motion.
 fn motion_label(base_key: &str) -> Option<String> {
     MOTION.lock().unwrap_or_else(|e| e.into_inner()).as_ref().filter(|(k, t)| k == base_key && t.is_some()).map(|_| crate::tr("Erkannte Bewegung").to_string())
@@ -1492,6 +1441,9 @@ fn motion_label(base_key: &str) -> Option<String> {
 #[allow(clippy::too_many_arguments)]
 pub fn overlay(ui: &egui::Ui, resp: &egui::Response, painter: &egui::Painter, rect: egui::Rect, frame: &crate::Frame, full: [f32; 2], info: &Info, avail: egui::Rect) {
     let ctx = ui.ctx().clone();
+    if info.focus.is_some() {
+        return;
+    }
     let mut s = sync(&ctx, info);
     if !s.open {
         save(&ctx, s);
@@ -1555,61 +1507,8 @@ pub fn overlay(ui: &egui::Ui, resp: &egui::Response, painter: &egui::Painter, re
         }
     }
     let radius_norm = s.brush / long_edge_screen;
-    // the chooser of the selected area: its crop from every frame, a click takes the area from that frame
-    let mut chooser_rect: Option<egui::Rect> = None;
-    // (not over a dialog: the card lies above the photo and would cover the text of a question)
-    let dialog_open = ctx.memory(|m| m.top_modal_layer().is_some());
-    if let Some(i) = s.selected.filter(|i| *i < s.settings.regions.len() && !dialog_open) {
-        let a = s.settings.regions[i].clone();
-        if let (Some(b), Some([pw, ph])) = (a.bounds(aspect), frames_preview(info)) {
-            let px = |v: f32, n: usize| ((v * n as f32) as usize).min(n.saturating_sub(1));
-            let (x0, y0) = (px(b[0], pw), px(b[1], ph));
-            let (x1, y1) = (px(b[2], pw).max(x0 + 1), px(b[3], ph).max(y0 + 1));
-            let bounds = [x0, y0, (x1 - x0).max(1), (y1 - y0).max(1)];
-            let crops = area_crops(&ctx, info, bounds, frame.q);
-            let screen_bb = egui::Rect::from_two_pos(to_screen([b[0], b[1]]), to_screen([b[2], b[3]]));
-            let ar = if frame.q % 2 == 1 { bounds[3] as f32 / bounds[2] as f32 } else { bounds[2] as f32 / bounds[3] as f32 };
-            let tile = if ar >= 1.0 { egui::vec2(110.0, 110.0 / ar) } else { egui::vec2(80.0 * ar, 80.0) };
-            let n = crops.len();
-            let title = ctx.fonts_mut(|f| f.layout_no_wrap(crate::tr("Aus Aufnahme").to_string(), egui::FontId::proportional(10.5), crate::lr::TEXT_STRONG())).size().x;
-            // wide enough for the title and the longest label below a tile
-            let label_w = ctx.fonts_mut(|f| f.layout_no_wrap("00 · +0,0 ★".to_string(), egui::FontId::proportional(10.5), crate::lr::TEXT_STRONG())).size().x;
-            let box_size = egui::vec2(tile.x.max(title).max(label_w) + 20.0, 26.0 + n as f32 * (tile.y + 22.0));
-            let mut at = egui::pos2(screen_bb.right() + 14.0, screen_bb.top());
-            if at.x + box_size.x > avail.right() - 8.0 {
-                at.x = screen_bb.left() - 14.0 - box_size.x;
-            }
-            at.x = at.x.clamp(avail.left() + 8.0, (avail.right() - box_size.x - 8.0).max(avail.left() + 8.0));
-            at.y = at.y.clamp(avail.top() + 8.0, (avail.bottom() - box_size.y - 8.0).max(avail.top() + 8.0));
-            let r = egui::Rect::from_min_size(at, box_size);
-            chooser_rect = Some(r);
-            let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("hdr-chooser"))).with_clip_rect(avail);
-            p.rect_filled(r, 0.0, Color32::from_rgba_unmultiplied(0x18, 0x18, 0x18, 238));
-            p.rect_stroke(r, 0.0, egui::Stroke::new(1.0, crate::lr::gray(0x44)), egui::StrokeKind::Inside);
-            p.text(r.left_top() + egui::vec2(8.0, 7.0), egui::Align2::LEFT_TOP, crate::tr("Aus Aufnahme"), egui::FontId::proportional(10.5), lr::TEXT_DIM());
-            let reference = s.settings.reference.unwrap_or(info.reference);
-            let (pos, clicked) = ctx.input(|i| (i.pointer.hover_pos(), i.pointer.primary_clicked()));
-            for (k, t) in crops.iter().enumerate() {
-                let tr = egui::Rect::from_min_size(r.left_top() + egui::vec2(8.0, 24.0 + k as f32 * (tile.y + 22.0)), tile);
-                p.image(t.id(), tr, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
-                let chosen = a.frame == k;
-                let hovered = pos.is_some_and(|q| tr.contains(q));
-                if chosen || hovered {
-                    p.rect_stroke(tr, 0.0, egui::Stroke::new(if chosen { 2.0 } else { 1.0 }, if chosen { crate::lr::TEXT_STRONG() } else { crate::lr::gray(0x99) }), egui::StrokeKind::Outside);
-                }
-                let ev = info.ev.get(k).map(|e| crate::hdr_ui::ev_label(*e)).unwrap_or_default();
-                let label = format!("{} · {}{}", number_of(info, k), ev, if k == reference { " ★" } else { "" });
-                p.text(egui::pos2(tr.left(), tr.bottom() + 3.0), egui::Align2::LEFT_TOP, label, egui::FontId::proportional(10.5), if chosen { crate::lr::TEXT_STRONG() } else { lr::TEXT_DIM() });
-                // (the crops are the frames of the picture shown: while a change of the frames is computed they are not
-                // the frames of the recipe any more – the index would name another frame, or none)
-                if hovered && clicked && !chosen && info.in_step {
-                    s.settings.regions[i].frame = k;
-                    changed(&mut s, true, None);
-                }
-            }
-        }
-    }
-    let over_chooser = |p: Pos2| chooser_rect.is_some_and(|r| r.contains(p));
+    // (the crops of the chosen area stand over the photo, `bracket_place.rs`)
+    let over_chooser = |p: Pos2| s.next.cover.is_some_and(|r| r.contains(p));
     let hovering = resp.hover_pos().filter(|p| rect.contains(*p) && avail.contains(*p) && !over_chooser(*p));
     if let Some(pos) = hovering {
         painter.circle_stroke(pos, s.brush, egui::Stroke::new(1.5, crate::lr::overlay(210)));
@@ -1646,9 +1545,10 @@ pub fn overlay(ui: &egui::Ui, resp: &egui::Response, painter: &egui::Painter, re
                 changed(&mut s, true, None);
             }
             None if !s.erase => {
-                // a new area, from the reference until another frame is chosen
-                let frame = s.settings.reference.unwrap_or(info.reference);
-                s.settings.regions.push(hdr::regions::Area { frame, strokes: vec![stroke] });
+                let mut area = hdr::regions::Area::of(s.settings.reference.unwrap_or(info.reference), vec![stroke]);
+                area.set_frames(&s.next.frames);
+                area.within = s.next.within.clone();
+                s.settings.regions.push(area);
                 s.hidden.push(false);
                 s.selected = Some(s.settings.regions.len() - 1);
                 changed(&mut s, true, None);
@@ -1672,24 +1572,23 @@ impl crate::App {
     /// The open photo as a merged photo (recipe, sources, measured EV), `None` for every other photo.
     pub(crate) fn merge_info(&self) -> Option<Info> {
         let mut info = self.merge_info_plain()?;
-        // (looked up in the library twice a second at most: this is asked several times per frame)
-        type Cached = (i64, Vec<i64>, Vec<PathBuf>, bool, sysdirs::clock::Instant, Vec<i64>, Vec<Option<f64>>, Vec<usize>);
-        static CACHE: Mutex<Option<Cached>> = Mutex::new(None);
-        if let Some((.., list, ev, nums)) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().filter(|c| c.0 == info.file && c.1 == info.source_files && c.2 == info.sources && c.3 == info.in_step && clock::since(c.4) < std::time::Duration::from_millis(500)) {
-            info.list_files = list.clone();
-            info.source_exif_ev = ev.clone();
-            info.numbers = nums.clone();
+        if info.focus.is_some() {
+            // the frames stand in the order of focusing, nothing is looked up for them
+            info.list_files = list_files_of(info.in_step, &info.source_files, &info.sources, |p| self.lib.file_at(p));
             return Some(info);
         }
-        let image = self.current.as_ref().and_then(|c| self.entries.get(c.index)).map(|e| e.image)?;
+        // (looked up in the library twice a second at most: this is asked several times per frame)
+        type Cached = (i64, Vec<i64>, Vec<PathBuf>, bool, sysdirs::clock::Instant, Vec<i64>, Vec<Option<f64>>);
+        static CACHE: Mutex<Option<Cached>> = Mutex::new(None);
+        if let Some((.., list, ev)) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().filter(|c| c.0 == info.file && c.1 == info.source_files && c.2 == info.sources && c.3 == info.in_step && clock::since(c.4) < std::time::Duration::from_millis(500)) {
+            info.list_files = list.clone();
+            info.source_exif_ev = ev.clone();
+            return Some(info);
+        }
         info.list_files = list_files_of(info.in_step, &info.source_files, &info.sources, |p| self.lib.file_at(p));
         let src_rows = self.lib.hdr_rows_of_files(&info.list_files);
         info.source_exif_ev = info.list_files.iter().map(|f| src_rows.iter().find(|r| r.file == *f).and_then(|r| r.exif_ev())).collect();
-        let cand: Vec<Option<f64>> = self.lib.hdr_more_candidates(image, &info.list_files).iter().map(|r| r.exif_ev()).collect();
-        let src_ev: Vec<Option<f64>> = (0..info.sources.len()).map(|i| info.source_exif_ev.get(i).copied().flatten().or_else(|| info.ev.get(i).copied())).collect();
-        let order = list_order(&src_ev, &cand);
-        info.numbers = (0..info.sources.len()).map(|i| order.iter().position(|r| *r == Row::Source(i)).unwrap_or(i)).collect();
-        *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((info.file, info.source_files.clone(), info.sources.clone(), info.in_step, clock::now(), info.list_files.clone(), info.source_exif_ev.clone(), info.numbers.clone()));
+        *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((info.file, info.source_files.clone(), info.sources.clone(), info.in_step, clock::now(), info.list_files.clone(), info.source_exif_ev.clone()));
         Some(info)
     }
 
@@ -1724,8 +1623,6 @@ impl crate::App {
             full_ready: status.full_cached,
             job: status.job,
             source_exif_ev: Vec::new(),
-            numbers: Vec::new(),
-            candidates: Vec::new(),
             in_step: lists_in_step(&shown_sources, &stored.paths, &stored.ids, sent.as_deref()),
             // (a comparison shows other settings than stored on purpose: it is wanted, and so is every running change)
             stale: stored.key.as_ref().is_some_and(|k| *k != m.source.key) && crate::hdr_ui::wanted(m.source.file).is_none() && !busy,
@@ -1736,6 +1633,7 @@ impl crate::App {
                 crate::hdr_ui::failed_reason(m.source.file, k).or_else(|| (crate::hdr_ui::stopped(m.source.file, k) && (m.pending || !status.stored_full_cached)).then(|| crate::tr("die Berechnung wurde abgebrochen").to_string()))
             }),
             stored_key: stored.key.clone(),
+            focus: m.source.focus.clone().map(|s| (s, m.meta.focus.clone().unwrap_or_default())),
             created: stored.created,
             offline: m.offline,
             // (the frames of the picture shown and those of the stored recipe: after a change of the frames that is
@@ -1752,42 +1650,13 @@ impl crate::App {
         })
     }
 
-    /// [`Self::merge_info`] with the photos of the series or stack that are not frames (for the list).
-    fn merge_info_full(&mut self) -> Option<Info> {
-        let mut info = self.merge_info()?;
-        let image = self.current.as_ref().and_then(|c| self.entries.get(c.index)).map(|e| e.image)?;
-        let rows = self.lib.hdr_more_candidates(image, &info.list_files);
-        let ref_ev = info.source_exif_ev.get(info.reference).copied().flatten();
-        info.candidates = rows
-            .into_iter()
-            .map(|r| {
-                let exif_ev = r.exif_ev();
-                let ev = exif_ev.zip(ref_ev).map(|(a, b)| a - b);
-                Candidate { file: r.file, ev, exif_ev, thumb: self.lib.thumbnail(r.file) }
-            })
-            .collect();
-        Some(info)
-    }
-
-    /// Panel of the tool "Zusammenfügen".
-    pub(crate) fn merge_panel(&mut self, ui: &mut egui::Ui) {
-        let Some(info) = self.merge_info_full() else {
-            ui.label(egui::RichText::new(crate::tr("Dieses Foto ist kein zusammengefügtes Foto.")).color(lr::TEXT_DIM()));
-            return;
-        };
-        let q = self.current.as_ref().map_or(0, |c| develop::geometry::quarters(&self.entries[c.index].settings, c.loaded.cal.orientation));
-        if let Some(file) = panel(ui, &info, q) {
-            self.merge_take_in(&info, file);
-        }
-    }
-
-    /// A photo ticked or dropped on the list: checked like the selection of a new merge, then taken in.
-    fn merge_take_in(&mut self, info: &Info, file: i64) {
+    /// Photos ticked or added: checked like the selection of a new merge, then taken in, in one step.
+    pub(crate) fn merge_take_in(&mut self, info: &Info, new: &[i64]) {
         if !info.in_step {
             return;
         }
         let mut files = info.source_files.clone();
-        files.push(file);
+        files.extend(new.iter().filter(|f| !info.source_files.contains(f)));
         let rows = self.lib.hdr_rows_of_files(&files);
         // the frames stay in the order of their exposure (numbers and list do not jump)
         let mut files_ev: Vec<(i64, f64)> = files.iter().map(|f| (*f, rows.iter().find(|r| r.file == *f).and_then(|r| r.exif_ev()).unwrap_or(0.0))).collect();
@@ -1815,7 +1684,7 @@ impl crate::App {
     /// A step of the history brought back another output or strength of the automatic tone (`hdr_auto`): into the
     /// tool's recipe, stored and merged like a change made in the panel.
     pub(crate) fn merge_restore_recipe(&mut self, ctx: &egui::Context, output: hdr::fusion::Output, auto: Option<hdr::AutoTone>) {
-        let Some(info) = self.merge_info() else { return };
+        let Some(info) = self.merge_info().filter(|i| i.focus.is_none()) else { return };
         let mut s = sync(ctx, &info);
         s.settings.output = output;
         s.settings.auto_tone = auto;
@@ -1837,6 +1706,9 @@ impl crate::App {
                 self.lib.remove_merge(info.file, &mut actions);
             }
         }
+        if info.focus.is_some() {
+            return;
+        }
         // "Auswahl zurücknehmen": the recipe takes the frames and settings of the picture shown again
         if RESTORE.lock().unwrap_or_else(|e| e.into_inner()).take() == Some(info.file) && !info.in_step && !info.busy {
             let ids: Vec<i64> = info.sources.iter().filter_map(|p| self.lib.file_at(p)).collect();
@@ -1853,8 +1725,7 @@ impl crate::App {
             }
         }
         if let Some(c) = take_change(ctx, &info) {
-            *CHANGED_AT.lock().unwrap_or_else(|e| e.into_inner()) = Some(clock::now());
-            recipe_changed();
+            change_sent();
             match c.sources {
                 Some(files) => self.lib.update_merge_sources(info.file, files, c.save.unwrap_or(c.view), info.name.clone()),
                 None => self.lib.update_merge(info.file, c.view, c.save, info.name.clone()),
@@ -1896,22 +1767,6 @@ fn test_actions() -> Vec<(String, Option<usize>)> {
     let (due, later): (Vec<_>, Vec<_>) = std::mem::take(plan).into_iter().partition(|a| a.0 <= now);
     *plan = later;
     due.into_iter().map(|(_, n, a)| (n, a)).collect()
-}
-
-/// What the test hook clicks in the sections of the panel below the list of frames.
-#[derive(Default)]
-struct TestClicks {
-    ghost: Option<hdr::ghost::Level>,
-    output: Option<hdr::fusion::Output>,
-    align: bool,
-    /// slider "Stärke" in percent
-    strength: Option<f64>,
-    /// a new area (the number places its stroke)
-    paint: Option<usize>,
-    /// (area, frame): the crop of that frame clicked for the area
-    area_frame: Option<(usize, usize)>,
-    eye: Option<usize>,
-    delete: Option<usize>,
 }
 
 /// Clicks queued by a test in this process (`hdr_stress_test.rs`), carried out by the next panel drawn.
@@ -1958,13 +1813,19 @@ static TEST_FOR_APP: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// When the last change of a recipe went out (it is stored and its job started a moment later).
 static CHANGED_AT: Mutex<Option<sysdirs::clock::Instant>> = Mutex::new(None);
 
+/// A change of the recipe goes out now (see [`CHANGED_AT`]).
+pub(crate) fn change_sent() {
+    *CHANGED_AT.lock().unwrap_or_else(|e| e.into_inner()) = Some(clock::now());
+    recipe_changed();
+}
+
 /// A change went out just now: its job is about to start (the photo is not "out of date" for that moment).
 fn change_just_made() -> bool {
     CHANGED_AT.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|t| clock::since(t) < std::time::Duration::from_secs(3))
 }
 
-/// What a request asks: photo, keys, motion wanted, revision (photo -1: only the running jobs, no tool shown).
-type StatusAsk = (i64, String, String, bool, u64);
+/// What a request asks: photo, keys, motion and depth map wanted, revision (photo -1: only the running jobs, no tool shown).
+type StatusAsk = (i64, String, String, (bool, bool), u64);
 
 /// The last state delivered, the request of the tool drawn last (with its time), the request on its way (with its
 /// time) and what was asked last together with the engine's merge stand it was asked under.
@@ -1980,7 +1841,7 @@ static REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::ne
 fn merge_status(file: i64, key: &str, base_key: &str) -> MergeStatus {
     let need_motion = MOTION_PLANE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_none_or(|(k, _)| k != base_key);
     let revision = REVISION.load(std::sync::atomic::Ordering::SeqCst);
-    *STATUS_ASK.lock().unwrap_or_else(|e| e.into_inner()) = Some(((file, key.to_string(), base_key.to_string(), need_motion, revision), clock::now()));
+    *STATUS_ASK.lock().unwrap_or_else(|e| e.into_inner()) = Some(((file, key.to_string(), base_key.to_string(), (need_motion, !crate::focus_panel::has_depth(key)), revision), clock::now()));
     let g = STATUS.lock().unwrap_or_else(|e| e.into_inner());
     match g.as_ref().filter(|s| s.file == file) {
         Some(s) => {
@@ -2019,7 +1880,7 @@ pub(crate) fn send_status_request(worker: &engine::jobs::Worker<crate::photo_dis
         .as_ref()
         .filter(|(_, t)| clock::since(*t) < std::time::Duration::from_secs(1))
         .map(|(a, _)| a.clone())
-        .unwrap_or_else(|| (-1, String::new(), String::new(), false, revision));
+        .unwrap_or_else(|| (-1, String::new(), String::new(), (false, false), revision));
     let now = (worker.merge_stand(), ask);
     // the stored recipe also follows the library (a source renamed, the library catching up with a file), which has no
     // stand of its own: while the tool is shown the same request is refreshed once a second
@@ -2027,18 +1888,44 @@ pub(crate) fn send_status_request(worker: &engine::jobs::Worker<crate::photo_dis
     if asked.as_ref().is_some_and(|a| a.0 == now.0 && a.1 == now.1) && !refresh {
         return;
     }
-    let (file, key, base_key, motion, revision) = now.1.clone();
+    let (file, key, base_key, (motion, depth), revision) = now.1.clone();
     *asked = Some((now.0, now.1, clock::now()));
     *sent = Some(clock::now());
-    worker.send(engine::jobs::Job::MergeStatus { file, key, base_key, motion, revision });
+    SENT_AT_END.store(ENDS.load(std::sync::atomic::Ordering::SeqCst), std::sync::atomic::Ordering::SeqCst);
+    worker.send(engine::jobs::Job::MergeStatus { file, key, base_key, motion, depth, revision });
+}
+
+/// Merge jobs that ended, and how many had when the request on its way was sent.
+static ENDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static SENT_AT_END: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The merge job of `file` ended: the state last delivered does not name it any longer. (Until the next answer the tool
+/// went on saying "Wird zusammengefügt … 0 %" and offered "Abbrechen" over a finished result.)
+pub(crate) fn job_ended(file: i64) {
+    ENDS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    if crate::hdr_ui::job_alive(file) {
+        return;
+    }
+    if let Some(s) = STATUS.lock().unwrap_or_else(|e| e.into_inner()).as_mut().filter(|s| s.file == file) {
+        s.job = None;
+    }
+    crate::merge_jobs::ended(file);
 }
 
 /// Answer of `Job::MergeStatus`.
-pub(crate) fn status_arrived(s: Box<MergeStatus>) {
+pub(crate) fn status_arrived(mut s: Box<MergeStatus>) {
+    // a job ended while the answer was on its way: it may name that job still, and the next answer comes at once
+    if ENDS.load(std::sync::atomic::Ordering::SeqCst) != SENT_AT_END.load(std::sync::atomic::Ordering::SeqCst) {
+        s.jobs.retain(|j| crate::hdr_ui::job_alive(j.file));
+        s.job = s.job.filter(|_| crate::hdr_ui::job_alive(s.file));
+    }
     *STATUS_SENT.lock().unwrap_or_else(|e| e.into_inner()) = None;
     crate::merge_jobs::arrived(s.jobs.clone());
     if s.file < 0 {
         return;
+    }
+    if let Some(d) = s.depth.clone() {
+        crate::focus_panel::depth_arrived(&s.key, d);
     }
     if let Some(m) = s.motion.clone() {
         *MOTION_PLANE.lock().unwrap_or_else(|e| e.into_inner()) = Some((s.base_key.clone(), m));
@@ -2068,6 +1955,11 @@ static SENT: Mutex<Option<(i64, Vec<i64>, sysdirs::clock::Instant)>> = Mutex::ne
 fn sources_sent(file: i64, files: &[i64]) {
     *SENT.lock().unwrap_or_else(|e| e.into_inner()) = Some((file, files.to_vec(), clock::now()));
     recipe_changed();
+}
+
+/// The frames the merged photo is to be made of: those on their way, else those of the recipe.
+pub(crate) fn wanted_files(info: &Info) -> Vec<i64> {
+    sources_on_their_way(info.file, &info.source_files).unwrap_or_else(|| info.source_files.clone())
 }
 
 /// The list still on its way for `file` (`None`: the recipe holds it, or the change did not arrive within a few

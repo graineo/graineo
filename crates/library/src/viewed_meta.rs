@@ -117,7 +117,9 @@ pub fn paste(clip: &Clip, sidecars: &[PathBuf]) -> R<Vec<Before>> {
         let before = snapshot(p);
         let mut changed = false;
         let mut w = values(p)?;
-        if !clip.keyword_paths.is_empty() {
+        // "replace" with no keywords takes all away (a template)
+        let none_left = clip.keywords.as_ref().is_some_and(|(ids, m)| ids.is_empty() && *m == KeywordMode::Replace);
+        if !clip.keyword_paths.is_empty() || none_left {
             let old = w.keywords.clone();
             if mode == KeywordMode::Replace {
                 w.keywords.clear();
@@ -149,6 +151,8 @@ pub fn paste(clip: &Clip, sidecars: &[PathBuf]) -> R<Vec<Before>> {
             .iter()
             .filter(|(id, v)| old_text.as_deref().and_then(|t| xmp::named_text(t, text_fields::xmp_name(*id))).as_deref() != Some(v.as_str()))
             .map(|(id, v): &(FieldId, String)| (text_fields::xmp_name(*id), Some(v.as_str())))
+            // fields to empty: the mark that hides what the photo's own file says
+            .chain(clip.cleared.iter().map(|id| text_fields::xmp_name(*id)).filter(|n| old_text.as_deref().and_then(|t| xmp::stored_text(t, n)).as_deref() != Some("")).map(|n| (n, Some(""))))
             .collect();
         if !texts.is_empty() {
             xmp::set_texts(p, &texts)?;

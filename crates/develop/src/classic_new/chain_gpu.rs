@@ -9,6 +9,7 @@
 //!
 //! On the card the codes are `i32` values in a [`GpuImage`] of format `F32` (the format only sets the size per value).
 
+use pools::compute_path;
 use pools::{GpuDevice, GpuError, GpuImage, GpuStage, HostImage};
 
 use super::dcraw::{self, LightGray};
@@ -43,15 +44,20 @@ pub fn run(img: &mut [i32], w: usize, h: usize, steps: Steps) -> bool {
         return false;
     }
     if enabled() && w >= 3 && h >= 3 {
-        match on_card(img, w, h, steps) {
-            Ok(v) => {
-                img.copy_from_slice(&v);
-                return true;
+        let done = compute_path::on_card(pools::Stage::ClassicChain, || match on_card(img, w, h, steps) {
+            Ok(v) => Some(v),
+            Err(GpuError::Unavailable | GpuError::TooLarge) => None,
+            Err(e) => {
+                eprintln!("Classic chain: GPU failed, the processor computes: {e:?}");
+                None
             }
-            Err(GpuError::Unavailable | GpuError::TooLarge) => {}
-            Err(e) => eprintln!("Classic chain: GPU failed, the processor computes: {e:?}"),
+        });
+        if let Some(v) = done {
+            img.copy_from_slice(&v);
+            return true;
         }
     }
+    let _step = compute_path::on_processor(pools::Stage::ClassicChain, None);
     cpu(img, w, h, steps);
     false
 }

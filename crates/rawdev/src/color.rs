@@ -1,6 +1,7 @@
 //! Wide-gamut export boundary. Standard sRGB calls the unchanged production renderer.
 use graineo_color::{self as color, Space};
 use develop::{Rgb16,Settings,look::Geo};
+use pools::compute_path::{on_processor,Cause};
 use rayon::prelude::*;
 use crate::RawDoc;
 
@@ -12,6 +13,8 @@ pub fn render(doc:&RawDoc,s:&Settings,space:Space)->Result<Rgb16,String>{
  // do not mislabel its pixels or change spectral/film equations for an export setting.
  if s.film.is_active(){let mut img=doc.render_full(s)?;img.data=color::transcode_srgb16(&img.data,space)?;return Ok(img)}
  let st=doc.full_stage(s)?;let (w,h)=(st.w,st.h);
+ // (the wide-gamut view of the same settings has a card path, `render_full_encoded`; the files do not use it)
+ let step=on_processor(pools::Stage::RawFusion,Some(Cause::Planned("file in a wide colour space")));
  let params=crate::render::Params::new(doc,s);let mask=st.mask(doc.lum());
  // dehaze / noise brake as in the sRGB path
  let prepared=crate::render::prepare(doc,&st.px,w,h,mask,s,doc.haze_for(s,w,h,[0,0,w,h]).as_ref(),doc.fill_for(s,w,h,[0,0,w,h]).as_ref(),doc.toneq_for(s,w,h,[0,0,w,h]).as_ref(),doc.fog_for(s,w,h,[0,0,w,h]).as_ref(),crate::render::brake_active(s).then(||st.brake_base().to_vec()));
@@ -21,6 +24,7 @@ pub fn render(doc:&RawDoc,s:&Settings,space:Space)->Result<Rgb16,String>{
  let geo=Geo{full_w:doc.full_size[0],full_h:doc.full_size[1],off_x:0,off_y:0,scale:doc.full_size[0] as f32/w as f32,camera:doc.orientation,detail:doc.detail_for(s,Some((w,h)))};
  false_colors(doc,&mut data,w,h,s,geo);
  legacy_texture(&mut data,w,h,s,geo.scale);
+ drop(step);
  develop::look::wide::apply(&mut data,w,h,s,geo)?;
  let linear:Vec<f32>=data.par_iter().map(|&v|color::srgb_decode(v)).collect();
  Ok(Rgb16{width:w,height:h,data:color::encode_rgb16(&linear,space)?})
@@ -103,6 +107,7 @@ pub fn render_preview_encoded(doc:&RawDoc,s:&Settings)->Result<Option<Wide>,Stri
 /// brake, tone equalizer as in the sRGB path, `Params::pixel_extended`, texture of process 1, wide look stage.
 fn stage_wide_cpu(doc:&RawDoc,st:&crate::doc::Stage,s:&Settings,geo:Geo)->Result<Vec<f32>,String>{
  let (w,h)=(st.w,st.h);
+ let step=on_processor(pools::Stage::RawFusion,None);
  let params=crate::render::Params::new(doc,s);let mask=st.mask(doc.lum());
  let prepared=crate::render::prepare(doc,&st.px,w,h,mask,s,doc.haze_for(s,w,h,[0,0,w,h]).as_ref(),doc.fill_for(s,w,h,[0,0,w,h]).as_ref(),doc.toneq_for(s,w,h,[0,0,w,h]).as_ref(),doc.fog_for(s,w,h,[0,0,w,h]).as_ref(),crate::render::brake_active(s).then(||st.brake_base().to_vec()));
  let px:&[[f32;3]]=prepared.as_deref().unwrap_or(&st.px);
@@ -110,6 +115,7 @@ fn stage_wide_cpu(doc:&RawDoc,st:&crate::doc::Stage,s:&Settings,geo:Geo)->Result
  data.par_chunks_mut(3).enumerate().for_each(|(i,p)|p.copy_from_slice(&params.pixel_extended(px[i],mask[i])));
  false_colors(doc,&mut data,w,h,s,geo);
  legacy_texture(&mut data,w,h,s,geo.scale);
+ drop(step);
  develop::look::wide::apply(&mut data,w,h,s,geo)?;
  Ok(data)
 }
@@ -157,6 +163,7 @@ fn encoded_from(doc:&RawDoc,st:&crate::doc::Stage,origin:[usize;2],s:&Settings,r
  let (ox,oy)=(origin[0],origin[1]);
  // margin for the legacy texture, plus the reach of every look stage with a neighbourhood (`develop::region::margin`)
  let ([x,y,w,h],[ex,ey,ew,eh])=RawDoc::region_extent(s,full,region);
+ let step=on_processor(pools::Stage::RawFusion,(!whole).then_some(Cause::Planned("part of the detail stage")));
  let params=crate::render::Params::new(doc,s);
  // crop with margin (a part: its whole-image companions from the preview, `RawDoc::region_input`), then dehaze /
  // noise brake as in the sRGB path (cropped dehaze analysis)
@@ -172,6 +179,7 @@ fn encoded_from(doc:&RawDoc,st:&crate::doc::Stage,origin:[usize;2],s:&Settings,r
  let geo=Geo{full_w:full[0],full_h:full[1],off_x:ex,off_y:ey,scale:1.0,camera:doc.orientation,detail:doc.detail_for(s,None)};
  false_colors(doc,&mut data,ew,eh,s,geo);
  legacy_texture(&mut data,ew,eh,s,geo.scale);
+ drop(step);
  develop::look::wide::apply(&mut data,ew,eh,s,geo)?;
  Ok(cut(&data,ew,[ex,ey,ew,eh],[x,y,w,h]))
 }

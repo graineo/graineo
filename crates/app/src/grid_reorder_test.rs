@@ -7,7 +7,8 @@
 //! the end of the chapter before; the line stands for screenshots), `drop` lets it go, `key` does what the key does
 //! (`cmd+Left`, `cmd+Right`, `cmd+Up`, `cmd+Down`, with `shift` the start/end of Left/Right; `cmd+X` takes the selection
 //! up, `cmd+V` puts it down in front of the active photo), `undo` presses ⌘Z, `menu=N` draws the photo menu of tile N
-//! open with the submenu "Ordnen" beside it. Chapters and "Beiseite": `chapter=N` begins a chapter in front of tile N,
+//! open with the submenu "Ordnen" beside it (`menu=N:chapters`: with its submenu "In Kapitel" beside that), `into=K`
+//! sends the selection (or the active photo) to chapter K as that submenu does. Chapters and "Beiseite": `chapter=N` begins a chapter in front of tile N,
 //! `title=K:Text` names chapter K (1-based), `dissolve=K` dissolves it, `aside=N,M` sets tiles aside, `back=N,M` puts
 //! them back, `headmenu=K` draws the menu of chapter K's heading, `asorder` opens "Als Sammlung ordnen …", `band` shows
 //! the story band (`band=1@s`), `reverse` turns the arrow of the sort order round (places are then those of the view
@@ -20,6 +21,10 @@
 //! `reorder-grid @x,y,w,h` (the grid on screen), `reorder-tile <n> @x,y` (centre of each tile in view) and
 //! `reorder-head <k> @x,y` (each heading in view) and `reorder-band @x,y,w,h` (the story band) whenever the layout changes, for real drags with `GRAINEO_INPUT`
 //! (`press`, `move`, `release`).
+//!
+//! Inside an open series `drag`, `drop` and `key` order the series, in every view (`library_series_order.rs`); each
+//! open series is written as `series-order: <stack>[ ordered] from tile <n>: 1/3 a.jpg* 2/3 …` (`*`: the cover) when
+//! one changed.
 
 use super::*;
 use grid_reorder::Move;
@@ -35,7 +40,10 @@ enum Ev {
     Lift,
     Put,
     Undo,
-    Menu(usize),
+    /// the tile, and whether the submenu "In Kapitel" is drawn too
+    Menu(usize, bool),
+    /// "In Kapitel" K for the selection (the active photo)
+    Into(usize),
     /// a chapter in front of this tile
     Chapter(usize),
     /// name chapter K
@@ -66,6 +74,7 @@ pub(super) struct Hook {
     events: Vec<(f64, Ev)>,
     held: Option<(usize, bool)>,
     menu: Option<usize>,
+    menu_chapters: bool,
     head_menu: Option<usize>,
     /// where each heading stands (group index, screen position), as last traced
     heads: Vec<(usize, i32, i32)>,
@@ -73,6 +82,8 @@ pub(super) struct Hook {
     trace_names: bool,
     layout: Option<(u64, usize, i32, [i32; 4], i32)>,
     names_gen: u64,
+    series_gen: u64,
+    series_lines: Vec<String>,
 }
 
 fn parse(spec: &str) -> Vec<(f64, Ev)> {
@@ -124,7 +135,14 @@ fn parse(spec: &str) -> Vec<(f64, Ev)> {
                     }
                 }
                 "undo" => Ev::Undo,
-                "menu" => Ev::Menu(value.parse::<usize>().ok()?.checked_sub(1)?),
+                "menu" => {
+                    let (n, chapters) = match value.strip_suffix(":chapters") {
+                        Some(n) => (n, true),
+                        None => (value, false),
+                    };
+                    Ev::Menu(n.parse::<usize>().ok()?.checked_sub(1)?, chapters)
+                }
+                "into" => Ev::Into(value.parse().ok()?),
                 _ => return None,
             };
             Some((at, ev))
@@ -205,10 +223,13 @@ impl LibraryView {
             Ev::Drop => {
                 let Some((slot, end)) = self.reorder.hook.held.take() else { return };
                 egui::DragAndDrop::clear_payload(ctx);
-                if self.reorder_writable() {
-                    let shown = self.shown_images();
-                    let sel = self.selected_ids();
-                    let block: HashSet<i64> = shown.iter().copied().filter(|b| sel.contains(b)).collect();
+                let shown = self.shown_images();
+                let sel = self.selected_ids();
+                let block: HashSet<i64> = shown.iter().copied().filter(|b| sel.contains(b)).collect();
+                let series = self.series_ordering(&block).and_then(|s| super::grid_reorder::slot_before_at(geo, slot, end).and_then(|slot| self.series_place(&s, geo, slot, None)).map(|p| (s, p)));
+                if let Some((s, place)) = series {
+                    self.series_order_commit(&s, &block, place);
+                } else if self.reorder_writable() {
                     let display = self.display_groups(&shown);
                     let at_end = end && slot > 0 && slot < geo.rows.total();
                     if !self.sequence_settled() || !super::grid_sequence::place_is_noop(&display, &block, slot, at_end) {
@@ -272,12 +293,18 @@ impl LibraryView {
                     self.manage_undo();
                 }
             }
-            Ev::Menu(n) => {
+            Ev::Into(k) => {
+                if let (Some(active), Some(id)) = (self.active, self.chapter_id(k)) {
+                    self.send_to_chapter(active, id);
+                }
+            }
+            Ev::Menu(n, chapters) => {
                 if let Some(image) = at(self, n) {
                     self.selection.clear();
                     self.active = Some(image);
                     self.nothing_selected = false;
                     self.reorder.hook.menu = Some(n);
+                    self.reorder.hook.menu_chapters = chapters;
                     TEST_PHOTO_MENU.store(true, Ordering::Relaxed);
                 }
             }
@@ -328,16 +355,25 @@ impl LibraryView {
     /// The photo menu is drawn by `test_photo_menu`; the submenu "Ordnen" stands beside it.
     fn reorder_test_menu(&self, ui: &egui::Ui, n: usize) {
         let Some(image) = self.visible.get(n).and_then(|&i| self.rows.get(i)).map(|z| z.image) else { return };
-        let menu = self.reorder_menu(image).unwrap_or(super::grid_reorder::OrderMenu::Open(Default::default()));
+        let menu = self.reorder_menu(image).unwrap_or(super::grid_reorder::OrderMenu::Open(Default::default(), Vec::new()));
         let at = ui.max_rect().left_top() + egui::vec2(160.0 + 306.0, 120.0 + 583.0);
         egui::Area::new(egui::Id::new("test-reorder-menu")).order(egui::Order::Foreground).fixed_pos(at).show(ui.ctx(), |ui| {
             egui::Frame::menu(ui.style()).show(ui, |ui| {
                 ui.set_width(200.0);
                 // the entries of the real submenu (never acted on here)
-                let _ = match menu {
-                    super::grid_reorder::OrderMenu::Open(state) => super::grid_reorder::order_entries(ui, state, true),
-                    super::grid_reorder::OrderMenu::SortBlocked => lr::locked(ui, Some(crate::grid_order_menu::sort_reason()), |ui| super::grid_reorder::order_entries(ui, Default::default(), false)),
+                let _ = match &menu {
+                    super::grid_reorder::OrderMenu::Open(state, chapters) => super::grid_reorder::order_entries(ui, *state, chapters),
+                    super::grid_reorder::OrderMenu::SortBlocked => lr::locked(ui, Some(crate::grid_order_menu::sort_reason()), |ui| super::grid_reorder::order_entries(ui, Default::default(), &[])),
                 };
+            });
+        });
+        let super::grid_reorder::OrderMenu::Open(_, chapters) = &menu else { return };
+        if !self.reorder.hook.menu_chapters || chapters.is_empty() {
+            return;
+        }
+        egui::Area::new(egui::Id::new("test-reorder-chapters")).order(egui::Order::Foreground).fixed_pos(at + egui::vec2(214.0, 200.0)).show(ui.ctx(), |ui| {
+            egui::Frame::menu(ui.style()).show(ui, |ui| {
+                let _ = super::grid_reorder::chapter_entries(ui, chapters);
             });
         });
     }
@@ -372,6 +408,25 @@ impl LibraryView {
                     }
                 }
                 eprintln!("{line}");
+            }
+        }
+        if self.reorder.hook.trace_names && self.reorder.hook.series_gen != self.visible_gen && !self.refilter {
+            self.reorder.hook.series_gen = self.visible_gen;
+            let mut lines = Vec::new();
+            for (n, &i) in self.visible.iter().enumerate() {
+                let z = &self.rows[i];
+                let Some(m) = self.series.marks.get(&z.image).filter(|m| !m.collapsed) else { continue };
+                let s = &self.series.stacks[m.stack];
+                if m.first {
+                    lines.push(format!("series-order: {}{} from tile {}:", s.id, if s.ordered { " ordered" } else { "" }, n + 1));
+                }
+                if let Some(l) = lines.last_mut() {
+                    l.push_str(&format!(" {}/{} {}{}", m.pos, m.shown, z.name, if s.top() == z.image { "*" } else { "" }));
+                }
+            }
+            if lines != self.reorder.hook.series_lines {
+                lines.iter().for_each(|l| eprintln!("{l}"));
+                self.reorder.hook.series_lines = lines;
             }
         }
         if !self.reorder.hook.trace_tiles {

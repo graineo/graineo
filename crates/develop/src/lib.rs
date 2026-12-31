@@ -1050,7 +1050,7 @@ fn classic_preview_high_pass(counts: &Linear, src: &[f32], to_cam: &[f32; 9], ra
 /// next rendering (the base and the fitted preview).
 #[allow(clippy::too_many_arguments)]
 pub fn gpu_output(counts: &Linear, region: Option<[usize; 4]>, cal: &Calibration, s: &Settings, mode_matrix: &Mat3, fill_map: Option<&[f32]>, fine: bool, keep: bool) -> Option<sigma_out_gpu::Output> {
-    sigma_out_gpu::settled(counts_output(counts, region, cal, s, mode_matrix, fill_map, fine, keep))
+    sigma_out_gpu::settled(|| counts_output(counts, region, cal, s, mode_matrix, fill_map, fine, keep)).ok()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1100,18 +1100,37 @@ fn counts_zone_pass(counts: &Linear, white: f32, cal: &Calibration, s: &Settings
     });
 }
 
+/// The steps of Sigma's output stage that only exist on the processor, by the settings alone. `fill`: a Fill Light map is there.
+pub(crate) fn settings_on_processor(s: &Settings, fill: bool) -> Option<&'static str> {
+    if s.noise_brake.exponents().is_some() && s.fill_light > 0.0 && fill {
+        Some("noise brake")
+    } else if tone_eq::wanted(s) && s.tone_eq_mask {
+        // only the mask view; a zone histogram for the panel's graph is counted beside the card in its own pass
+        // ([`counts_zone_pass`]), so an open graph never sends the whole output to the processor
+        Some("tone equalizer mask view")
+    } else if s.highlight_neutralize > 0.0 && x3f_core::merrill_new::active("hc") {
+        // the own highlight-control form (test switch)
+        Some("highlight control (test form)")
+    } else if s.spp_defringe.prepare().is_some() {
+        Some("fringe correction")
+    } else {
+        None
+    }
+}
+
 /// `mode_matrix`: the colour matrix the counts were made with; `None`: `counts` are the sensor layers of the own pipeline
 /// ([`render_impl`]), relative to saturation.
 #[allow(clippy::too_many_arguments)]
 fn gpu_output_as(counts: &Linear, region: Option<[usize; 4]>, cal: &Calibration, s: &Settings, mode_matrix: Option<&Mat3>, fill_map: Option<&[f32]>, haze: Option<&dehaze::HazeField>, toneq: Option<&tone_eq::Mask>, mode_out: Out, keep: bool) -> sigma_out_gpu::OnCard<sigma_out_gpu::Output> {
+    use pools::compute_path::Cause;
     if !sigma_out_gpu::enabled() {
-        return Err("switched off");
+        return Err(pools::compute_path::cause(pools::Stage::SigmaOut));
     }
     if s.view != View::Developed {
-        return Err("view");
+        return Err(Cause::Planned("view"));
     }
     if counts.mono {
-        return Err("grey base");
+        return Err(Cause::Planned("grey base"));
     }
     let s = &*reveal::with_its_film(s);
     let s = &*analog::treatment(cal, s);
@@ -1120,7 +1139,7 @@ fn gpu_output_as(counts: &Linear, region: Option<[usize; 4]>, cal: &Calibration,
     let shown = reveal::of_return(s);
     let scene = shown && s.film.is_active();
     if wide && (s.monochrome || cal.is_classic()) {
-        return Err("no wide output");
+        return Err(Cause::Planned("no wide output"));
     }
     let mode = cal.mode(s.color_mode.as_deref());
     // the Classic output step only for the 16-bit output (as `render_counts_impl`)
@@ -1128,24 +1147,22 @@ fn gpu_output_as(counts: &Linear, region: Option<[usize; 4]>, cal: &Calibration,
     let classic = of_counts && !wide && mode.classic.is_some() && mode.classic_output.is_some() && !s.monochrome && !s.is_linear();
     let sharp = counts.detail.as_deref().filter(|d| of_counts && d.l.len() == counts.width * counts.height).and_then(|d| d.amounts(s.sigma_sharpness)).is_some();
     let fill = fill_map.filter(|_| s.fill_light != 0.0);
-    let brake = s.noise_brake.exponents().is_some() && s.fill_light > 0.0 && fill.is_some();
-    let lifted = of_counts && lift::from_env().is_some() && std::env::var_os("GRAINEO_NO_DISK_CACHE").is_some();
-    // the tone equalizer without its mask view and without a zone histogram to collect (the panel's histogram is
-    // counted by the processor path); the own highlight-control form (test switch) stays on the processor
-    // the tone equalizer's mask view stays on the processor; a zone histogram for the panel's graph is counted beside the
-    // card in its own pass ([`counts_zone_pass`]), so an open graph never sends the whole output to the processor
-    let teq_card = !tone_eq::wanted(s) || !s.tone_eq_mask;
-    let hc_own = s.highlight_neutralize > 0.0 && x3f_core::merrill_new::active("hc");
-    if sharp || brake || lifted || !teq_card || hc_own || s.spp_defringe.prepare().is_some() {
-        return Err(if sharp { "sharpness" } else if brake { "noise brake" } else if lifted { "lift" } else if !teq_card { "tone equalizer mask view" } else if hc_own { "highlight control (test form)" } else { "fringe correction" });
+    if sharp {
+        return Err(Cause::Planned("sharpness"));
+    }
+    if of_counts && lift::from_env().is_some() && std::env::var_os("GRAINEO_NO_DISK_CACHE").is_some() {
+        return Err(Cause::Planned("lift"));
+    }
+    if let Some(what) = settings_on_processor(s, fill.is_some()) {
+        return Err(Cause::Planned(what));
     }
     if s.fill_light != 0.0 && fill.is_none() {
-        return Err("fill light map missing");
+        return Err(Cause::Planned("fill light map missing"));
     }
     let zone_sink = tone_eq::collector().filter(|_| tone_eq::wanted(s));
     if zone_sink.is_some() && region.is_some() {
         // a crop never collects the graph's histogram (only the preview render does): as before, on the processor
-        return Err("zone histogram of a crop");
+        return Err(Cause::Planned("zone histogram of a crop"));
     }
     let tone = output_tone(cal, s, mode);
     let max_count = cal.max_count();
@@ -1159,7 +1176,7 @@ fn gpu_output_as(counts: &Linear, region: Option<[usize; 4]>, cal: &Calibration,
         None => output_remap(cal, s, &inv, scene),
     };
     if floor_ref.is_some() {
-        return Err("film exposed from the layers");
+        return Err(Cause::Planned("film exposed from the layers"));
     }
     let gamut = own.as_ref().map_or_else(|| gamut_white(cal, s, mode_out, &tone, max_count), |o| o.gamut_white);
     let presence = s.saturation != 0.0 || s.vibrance != 0.0;
@@ -1208,7 +1225,7 @@ fn gpu_output_as(counts: &Linear, region: Option<[usize; 4]>, cal: &Calibration,
         })
         .transpose();
     let Ok(teq) = teq else {
-        return Err("tone equalizer detail");
+        return Err(Cause::Planned("tone equalizer detail"));
     };
     let teq = teq.flatten();
 
@@ -1243,7 +1260,7 @@ fn gpu_output_as(counts: &Linear, region: Option<[usize; 4]>, cal: &Calibration,
         sigma_out_gpu::ClassicPlan { output, from_counts, high_pass, magnitude }
     });
     if classic && classic_plan.is_none() {
-        return Err("output step of the older cameras missing");
+        return Err(Cause::Planned("output step of the older cameras missing"));
     }
     let flags = flags | flag(classic_plan.is_some(), sigma_out_gpu::F_CLASSIC);
     // fog of the scene, as on the processor (not with the Classic chain's output step)
@@ -1252,7 +1269,7 @@ fn gpu_output_as(counts: &Linear, region: Option<[usize; 4]>, cal: &Calibration,
     let flags = flags | flag(fog.is_some(), sigma_out_gpu::F_FOG);
     let back = highlight_return::Return::of(counts, white, cal, s, &tone, scene).map(|r| r.pack());
     if shown && back.is_none() {
-        return Err("highlights not measured");
+        return Err(Cause::Planned("highlights not measured"));
     }
     let flags = flags | flag(back.is_some(), sigma_out_gpu::F_RETURN) | flag(shown, sigma_out_gpu::F_VIEW);
     let plan = sigma_out_gpu::Plan {
@@ -1893,9 +1910,10 @@ pub fn camera_to_xyz(cal: &Calibration, mode: Option<&str>) -> Mat3 {
 
 /// White balance eyedropper: channel gain (relative to the selected preset) that makes the
 /// camera values `cam` (linear, without white balance, 0…1) neutral grey after the colour matrix.
-/// `None` if the spot is too dark or blown out.
+/// Whether the spot is bright enough and not blown out is judged by the measurement (`engine::wb_probe`), which knows
+/// the scatter of the patch and the ISO; here `None` only if no gain can make it neutral (a channel at or below black).
 pub fn pick_white_balance(cal: &Calibration, s: &Settings, cam: [f64; 3]) -> Option<[f32; 3]> {
-    if cam.iter().any(|&v| !(0.002..0.95).contains(&v)) {
+    if cam.iter().any(|&v| !v.is_finite() || v <= 0.0) {
         return None;
     }
     let preset = cal.wb(s.white_balance.as_deref());

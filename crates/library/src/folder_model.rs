@@ -59,6 +59,11 @@ fn is_in(conn: &Connection, excluded: &HashSet<String>, root: i64, rel: &str) ->
     is_in(conn, excluded, root, &p) && crate::manage::takes_new_subfolders(excluded, &p)
 }
 
+/// Does the library hold folder `rel` of `root` (whole or a selection)? See [`is_in`].
+pub(crate) fn holds(conn: &Connection, root: i64, rel: &str) -> bool {
+    is_in(conn, &crate::manage::exclusions(conn, root), root, rel)
+}
+
 /// Make folder `rel` of `root` reachable for the sync without opening anything else: every ancestor that is not in the
 /// library becomes a selection (its exclusion lifted, marker [`crate::manage::PARTIAL`], so none of its other photos
 /// come in), then the folder itself gets its entry and loses its exclusion; `selection`: it becomes a selection too.

@@ -34,6 +34,8 @@ Made for graineo (November 2026). Everything else is unchanged.
   prepare, acquire = `get_current_texture`, submit, present; idle outside) and `FRAMES_PRESENTED` (counter), for
   graineo's UI watchdog: a UI thread that does not answer is then known to hang in the graphics driver or to wait in the
   event loop. Nothing else changes.
+- `src/winit.rs` (24.12.2026): `FRAMES_PRESENTED` and `TEST_SURFACE_STATUS` only for the root viewport: with a second window
+  open, its frames must not count as frames of the main window (`surface_recovery.rs`, `ui_watchdog.rs`).
 - `src/renderer.rs`, `src/egui.wgsl` (28.12.2026): `averaged(id)` marks a texture id for one draw call; the shader then
   averages the texels under each screen pixel instead of one bilinear lookup (`sample_averaged`). `Averaging`
   (`Sharp` = Catmull-Rom, `Quick` = area) is set with `Renderer::set_averaging`; it travels in the second number of the

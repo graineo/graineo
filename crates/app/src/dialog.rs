@@ -95,6 +95,21 @@ pub fn enter_pressed<T>(ctx: &egui::Context, modal: &egui::ModalResponse<T>) -> 
     ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
 }
 
+/// Does this frame's Esc close the topmost modal dialog? Shared by every modal window, like [`enter_pressed`]: a menu,
+/// combo box or help card open inside takes Esc first and the dialog stays (one Esc, one layer). A text field does not:
+/// Esc cancels the dialog also while typing. Consumes the key, so nothing below the dialog sees it.
+pub fn esc_pressed<T>(ctx: &egui::Context, modal: &egui::ModalResponse<T>) -> bool {
+    if !modal.is_top_modal || modal.any_popup_open || crate::escape_guard::layer_took(ctx) {
+        return false;
+    }
+    ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+}
+
+/// Closed by a click beside the window or from inside (without the keys, see [`esc_pressed`]).
+fn clicked_away<T>(modal: &egui::ModalResponse<T>) -> bool {
+    modal.backdrop_response.clicked() || modal.response.should_close()
+}
+
 /// What the user did.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Answer {
@@ -172,10 +187,11 @@ fn show_inner(ctx: &egui::Context, id: &str, title: &str, width: f32, content: i
     if !r.is_top_modal {
         return (answer, extra_clicked);
     }
-    // Esc always cancels; ↩ gives the default answer (`Buttons::default_answer`, not while typing multi-line)
+    // Esc always cancels (an open menu inside closes first); ↩ gives the default answer (`Buttons::default_answer`, not
+    // while typing multi-line)
     let close = match closing {
-        Closing::Anywhere => r.should_close() || ctx.input(|i| i.key_pressed(egui::Key::Escape)),
-        Closing::EscOnly => !r.any_popup_open && ctx.input(|i| i.key_pressed(egui::Key::Escape)),
+        Closing::Anywhere => clicked_away(&r) || esc_pressed(ctx, &r),
+        Closing::EscOnly => esc_pressed(ctx, &r),
         Closing::ButtonsOnly => false,
     };
     if answer == Answer::Open && close {
@@ -217,7 +233,14 @@ pub fn fit_width(ctx: &egui::Context, width: f32) -> f32 {
 /// Like [`show`] for long dialogs: the body scrolls when the window is too low, the footer (`footer_h` high) and the
 /// buttons always stay at the bottom; the dialog is never higher than the window. ↩ triggers the main action only
 /// when no text field had the keyboard (in a text field ↩ just confirms the field).
-pub fn show_scrolling(ctx: &egui::Context, id: &str, title: &str, width: f32, footer_h: f32, mut content: impl FnMut(&mut egui::Ui, Part), buttons: Buttons) -> Answer {
+pub fn show_scrolling(ctx: &egui::Context, id: &str, title: &str, width: f32, footer_h: f32, content: impl FnMut(&mut egui::Ui, Part), buttons: Buttons) -> Answer {
+    show_scrolling_closing(ctx, id, title, width, footer_h, content, buttons, Closing::Anywhere)
+}
+
+/// Like [`show_scrolling`]; `closing` says what answers [`Answer::Cancel`]. With [`Closing::EscOnly`] an open menu or a
+/// text field takes Esc first (one Esc, one layer), and a click beside the window does nothing.
+#[allow(clippy::too_many_arguments)]
+pub fn show_scrolling_closing(ctx: &egui::Context, id: &str, title: &str, width: f32, footer_h: f32, mut content: impl FnMut(&mut egui::Ui, Part), buttons: Buttons, closing: Closing) -> Answer {
     let typing = ctx.egui_wants_keyboard_input();
     let max_h = max_dialog_height(ctx);
     let frame = crate::lr::window_frame(MARGIN);
@@ -252,7 +275,12 @@ pub fn show_scrolling(ctx: &egui::Context, id: &str, title: &str, width: f32, fo
     if !r.is_top_modal {
         return answer;
     }
-    if answer == Answer::Open && (r.should_close() || ctx.input(|i| i.key_pressed(egui::Key::Escape))) {
+    let close = match closing {
+        Closing::Anywhere => clicked_away(&r) || esc_pressed(ctx, &r),
+        Closing::EscOnly => !crate::escape_guard::widget_took(ctx) && esc_pressed(ctx, &r),
+        Closing::ButtonsOnly => false,
+    };
+    if answer == Answer::Open && close {
         answer = Answer::Cancel;
     }
     if answer == Answer::Open && !typing {
@@ -669,6 +697,47 @@ mod tests {
         let ctx = egui::Context::default();
         plain(&ctx, vec![], || Buttons::stop("Abbrechen"), false);
         assert_eq!(plain(&ctx, vec![key(egui::Key::Escape)], || Buttons::stop("Abbrechen"), false), Answer::Cancel);
+    }
+
+    /// Esc with a menu open inside a dialog closes only the menu, the next one the dialog; both kinds of dialog.
+    #[test]
+    fn esc_closes_an_open_menu_before_the_dialog() {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 720.0));
+        for scrolling in [false, true] {
+            let ctx = egui::Context::default();
+            let mut time = 0.0;
+            let mut step = |events: Vec<egui::Event>| {
+                let (mut answer, mut button) = (Answer::Open, egui::Rect::NOTHING);
+                time += 0.1;
+                let raw = egui::RawInput { screen_rect: Some(screen), events, time: Some(time), ..Default::default() };
+                crate::escape_guard::note(&ctx, &raw);
+                let _ = crate::ui_test::run(&ctx, raw, |ui| {
+                    let mut combo = |ui: &mut egui::Ui| {
+                        button = crate::lr::combo("esc-test").selected_text("A").show_ui(ui, |ui| ui.label("B")).response.rect;
+                    };
+                    answer = if scrolling {
+                        show_scrolling(ui.ctx(), "esc-test", "Test", WIDTH, 20.0, |ui, part| if part == Part::Body { combo(ui) }, Buttons::confirm("OK", true))
+                    } else {
+                        show(ui.ctx(), "esc-test", "Test", WIDTH, combo, Buttons::confirm("OK", true))
+                    };
+                });
+                (answer, button, egui::Popup::is_any_open(&ctx))
+            };
+            for _ in 0..3 {
+                step(vec![]);
+            }
+            let pos = step(vec![]).1.center();
+            let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            step(vec![egui::Event::PointerMoved(pos)]);
+            step(vec![button(true)]);
+            step(vec![button(false)]);
+            assert!(step(vec![]).2, "menu open (scrolling {scrolling})");
+            assert_eq!(step(vec![key(egui::Key::Escape)]).0, Answer::Open, "scrolling {scrolling}");
+            let released = egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: false, repeat: false, modifiers: Default::default() };
+            assert!(!step(vec![released]).2, "menu closed");
+            step(vec![]);
+            assert_eq!(step(vec![key(egui::Key::Escape)]).0, Answer::Cancel, "scrolling {scrolling}");
+        }
     }
 
     /// ↩ triggers the main action, Esc cancels; ↩ in a text field only confirms the field.

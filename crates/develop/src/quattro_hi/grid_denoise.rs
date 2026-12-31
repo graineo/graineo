@@ -632,10 +632,11 @@ pub fn denoise(grid: &[Px], w: usize, h: usize, p: &GridDenoise) -> Vec<Px> {
     assert_eq!(grid.len(), w * h, "grid size");
     let mut clock = super::Clock::start();
     // fast way: the whole stage as one job on the card (one upload, one readback)
-    if let Some(out) = super::grid_gpu::denoise(grid, w, h, p) {
+    if let Some(out) = super::gpu::on_card(|| super::grid_gpu::denoise(grid, w, h, p)) {
         clock.lap("grid: both scales on the card");
         return out;
     }
+    let _step = super::gpu::on_processor(p.exec);
     let mut fine = scale_pass(grid, w, h, p, 0, &mut clock);
     let (hw, hh) = (half_size(w), half_size(h));
     let small = resample(grid, w, h, hw, hh, halve_taps);

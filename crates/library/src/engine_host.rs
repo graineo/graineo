@@ -166,6 +166,13 @@ impl Host for LibraryHost {
         let (img, _) = crate::preview::load(path, format, max).ok()?;
         Some((img.width(), img.height(), img.into_raw()))
     }
+    fn original_gone(&self, path: &Path) -> Option<u8> {
+        // (merged photos and photos of Apple Photos are no files at their path; they say themselves what is missing)
+        if crate::apple_photos::in_photos_library(path) || crate::merge::recipe_for_path(path).is_some() {
+            return None;
+        }
+        crate::location::original_gone(path)
+    }
     fn in_photos_library(&self, path: &Path) -> bool {
         crate::apple_photos::in_photos_library(path)
     }

@@ -185,7 +185,7 @@ fn export(input: &str, out: &str, opts: &[String]) -> Result<()> {
     let format = format_of(out);
     let (space, eo) = (space_of(opts), options_of(opts));
     if opts.iter().any(|a| a == "--trace") {
-        let plan = rawdev::strip_export::plan(&doc, &s, format, space, &eo, 0).context("no plan")?;
+        let plan = rawdev::strip_export::plan(&doc, &s, format, space, 0).context("no plan")?;
         println!("open: peak {:.0} MB", peak_mb());
         let n: usize = std::env::var("BIG_STRIPS").ok().and_then(|v| v.parse().ok()).unwrap_or(3);
         for (i, rows) in plan.strips().into_iter().take(n).enumerate() {
@@ -203,7 +203,7 @@ fn export(input: &str, out: &str, opts: &[String]) -> Result<()> {
     } else {
         rawdev::export::export_color_opts(&doc, &s, format, Path::new(out), space, &eo).map_err(anyhow::Error::msg)?;
     }
-    let strips = !whole && rawdev::strip_export::plan(&doc, &s, format, space, &eo, rawdev::strip_export::FROM_PIXELS).is_some();
+    let strips = !whole && rawdev::strip_export::plan(&doc, &s, format, space, rawdev::strip_export::FROM_PIXELS).is_some();
     println!("{} {}×{}: open {:.1?}, export {:.1?} ({}), peak resident {:.0} MB", out, doc.full_size[0], doc.full_size[1], t_open, t.elapsed(), if strips { "strips" } else { "whole" }, peak_mb());
     Ok(())
 }
@@ -219,7 +219,7 @@ fn check(input: &str, dir: &str, opts: &[String]) -> Result<()> {
     // the whole-image path of the export (crop, rotation, border, output size and sharpening, colour space)
     let whole = rawdev::export::render_color(&doc, &s, space).map_err(anyhow::Error::msg)?;
     let t_whole = t.elapsed();
-    let plan = rawdev::strip_export::plan(&doc, &s, format, space, &eo, 0).context("no strip plan for these settings")?;
+    let plan = rawdev::strip_export::plan(&doc, &s, format, space, 0).context("no strip plan for these settings")?;
     let (w, h) = plan.size();
     // strips of a fixed height so that there are many boundaries to look at
     let step = (h / 7).max(16);
@@ -275,7 +275,7 @@ fn check(input: &str, dir: &str, opts: &[String]) -> Result<()> {
     // the file written through the strip path, decoded again (lossless formats)
     let file = Path::new(dir).join(format!("strips.{ext}"));
     let t = Instant::now();
-    plan.write(&doc, &s, format, &file).map_err(anyhow::Error::msg)?;
+    plan.write(format, eo.tiff_compression, &file, &|rows| plan.render_rows(&doc, &s, rows)).map_err(anyhow::Error::msg)?;
     let t_file = t.elapsed();
     let decoded = match format {
         Format::Png16 => Some(image::open(&file)?.into_rgb16().into_raw()),

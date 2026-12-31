@@ -522,12 +522,11 @@ impl App {
             self.set_turn(i, st.after);
         }
         let n = steps.len();
-        self.status = match (n, skipped) {
-            (0, _) => crate::tr("Nicht gedreht: Original nicht erreichbar oder kein entwickelbares Foto").to_string(),
-            (1, 0) => if clockwise { crate::tr("Nach rechts gedreht") } else { crate::tr("Nach links gedreht") }.to_string(),
-            (_, 0) => crate::trf!("{n} Fotos gedreht", n = n),
-            (_, k) => crate::trf!("{n} Fotos gedreht, {k} übersprungen", n = n, k = k),
-        };
+        match (n, skipped) {
+            (0, _) => self.status = crate::tr("Nicht gedreht: Original nicht erreichbar oder kein entwickelbares Foto").to_string(),
+            (_, 0) => {}
+            (_, k) => self.status = crate::trf!("{n} Fotos gedreht, {k} übersprungen", n = n, k = k),
+        }
         self.after_other_edit();
         self.turn_undo.record(steps);
         self.compute_thumbnails();
@@ -630,12 +629,10 @@ impl App {
         }
         match self.turn_undo.undo() {
             Some(Undoable::Turn(steps)) => {
-                let n = self.apply_steps(&steps, false);
-                self.status = crate::trf!("Rückgängig: Drehung ({n} Fotos)", n = n);
+                self.apply_steps(&steps, false);
             }
             Some(Undoable::Settings(changes, cmd)) => {
-                let n = self.apply_changes(&changes, false, &cmd);
-                self.status = crate::trf!("Rückgängig: Einstellungen ({n} Fotos)", n = n);
+                self.apply_changes(&changes, false, &cmd);
             }
             None => return false,
         }
@@ -653,12 +650,10 @@ impl App {
         }
         match self.turn_undo.redo() {
             Some(Undoable::Turn(steps)) => {
-                let n = self.apply_steps(&steps, true);
-                self.status = crate::trf!("Wiederholt: Drehung ({n} Fotos)", n = n);
+                self.apply_steps(&steps, true);
             }
             Some(Undoable::Settings(changes, cmd)) => {
-                let n = self.apply_changes(&changes, true, &cmd);
-                self.status = crate::trf!("Wiederholt: Einstellungen ({n} Fotos)", n = n);
+                self.apply_changes(&changes, true, &cmd);
             }
             None => return false,
         }

@@ -265,3 +265,39 @@ fn stopped_run_writes_nothing_and_the_next_run_completes() {
     drop(db);
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// "Ordner neu einlesen": every file of the folder and its subfolders is checked, the other folders stay quick; a
+/// selection takes in nothing new and an excluded folder does not come back.
+#[test]
+fn folder_read_again_finds_a_file_overwritten_in_place() {
+    let d = std::env::temp_dir().join(format!("graineo-folder-again-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    let f = d.join("Fotos");
+    let dirs = [f.join("a"), f.join("a/sub"), f.join("b"), f.join("a/out")];
+    for (i, dir) in dirs.iter().enumerate() {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join(format!("{i}.jpg")), b"\xFF\xD8x").unwrap();
+    }
+    let db = Db::open(&d.join("library.sqlite")).unwrap();
+    let (root, _) = reconcile::add_root(&db, &f, &|_| {}).unwrap();
+    library::manage::remove_folder(&db, root, "a/out/").unwrap();
+    library::manage::set_takes_new(&db, &dirs[1], false).unwrap();
+    let settle = || dirs.iter().chain([&f]).for_each(|x| age(x, 0));
+    settle();
+    run(&db, Depth::Full);
+    for (i, dir) in dirs.iter().enumerate() {
+        std::fs::write(dir.join(format!("{i}.jpg")), b"\xFF\xD8xxxxxx").unwrap();
+    }
+    std::fs::write(dirs[1].join("new.jpg"), b"\xFF\xD8x").unwrap();
+    settle();
+    let again = |rel: &str| reconcile::run_folder(&db, root, rel, &Options { depth: Depth::Quick, write_now: Some(false), progress: &|_| {}, count: &|_, _| {}, pause: &|| {}, ask_large: true, stop: None }).unwrap();
+    let r = again("a/");
+    assert_eq!((r.files_changed, r.newly_added, r.partial_skipped, r.missing), (2, 0, 1, 0));
+    assert_eq!((size_in_db(&db, "0.jpg"), size_in_db(&db, "1.jpg"), size_in_db(&db, "2.jpg")), (8, 8, 3));
+    let known: i64 = db.conn.query_row("SELECT count(*) FROM file", [], |r| r.get(0)).unwrap();
+    assert_eq!(known, 3, "the excluded folder and the new file of the selection stay out");
+    let r = again("");
+    assert_eq!((r.files_changed, size_in_db(&db, "2.jpg")), (1, 8), "the root folder: everything below it");
+    assert_eq!(again("").files_changed, 0);
+    let _ = std::fs::remove_dir_all(&d);
+}

@@ -471,8 +471,7 @@ impl Lab {
         if !self.shown_hdr() {
             return;
         }
-        self.a.tool_open = Some(crate::workspace::ToolTab::Merge);
-        self.a.show_right = true;
+        self.a.switch_area(crate::area_nav::Area::Merge);
         self.frame();
         crate::hdr_paint::test_click(what, arg);
         self.frame();
@@ -1367,11 +1366,6 @@ fn cache_keys(file: i64) -> (Vec<String>, Vec<String>) {
 /// The statics of a session as after a start of the app.
 fn new_session() {
     crate::hdr_ui::test_new_session();
-    crate::hdr_live::test_new_session();
-    crate::hdr_auto::test_new_session();
-    crate::hdr_paint::test_new_session();
-    crate::hdr_batch::test_new_session();
-    super::test_new_session();
     rawdev::merged::set_live(None);
     while rawdev::merged::cache_busy() {
         sysdirs::thread::sleep(std::time::Duration::from_millis(1));
@@ -1999,20 +1993,15 @@ impl Batch {
                 }
                 self.user_stacks = self.user_stacks();
                 self.lab.a.to_grid();
-                self.lab.a.lib.start_merge_batch(reqs);
+                self.lab.a.lib.start_merge_batch(reqs, crate::library_ui::library_hdr::After::Show);
             }
             BAct::StartAgain => {
                 if !crate::hdr_batch::active() {
                     return;
                 }
-                // the dialog does not open, and a request that got past it is refused by the library
-                crate::hdr_batch::open(Vec::new());
-                if crate::hdr_batch::is_open() {
-                    self.lab.note("the dialog of a second batch opened".into());
-                    self.lab.over = true;
-                }
+                // (the button is locked) a request that got past it is refused by the library
                 let reqs = self.requests(1);
-                self.lab.a.lib.start_merge_batch(reqs);
+                self.lab.a.lib.start_merge_batch(reqs, crate::library_ui::library_hdr::After::Show);
             }
             BAct::JobStep(k) => {
                 let waiting: Vec<gate::Job> = gate::jobs().into_iter().filter(|j| j.at.is_some()).collect();

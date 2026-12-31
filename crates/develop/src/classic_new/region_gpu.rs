@@ -8,7 +8,7 @@
 //! switches as the rest of the chain ([`super::chain_gpu::enabled`]). Both compute the same `f32` operations in the same
 //! order (the card without fused multiply-adds), so the results are the processor's.
 
-use pools::{GpuDevice, GpuError};
+use pools::{compute_path, GpuDevice, GpuError};
 
 use super::region_filter as filter;
 
@@ -87,12 +87,22 @@ impl Pending {
     pub fn finish(self) -> Vec<f32> {
         if let Some(Submitted { dev, readback: r, _booking }) = self.card {
             let _t = pools::gpu_timing::Span::start("classic smoothing read back");
-            match r.wait_f32(dev, pools::gpu_stage::PATIENCE) {
-                Ok(v) if v.len() == self.w * self.h => return v,
-                Ok(_) => eprintln!("Classic reconstruction: GPU result has the wrong size, the processor computes"),
-                Err(e) => eprintln!("Classic reconstruction: GPU failed, the processor computes: {e:?}"),
+            let done = compute_path::on_card(pools::Stage::ClassicChain, || match r.wait_f32(dev, pools::gpu_stage::PATIENCE) {
+                Ok(v) if v.len() == self.w * self.h => Some(v),
+                Ok(_) => {
+                    eprintln!("Classic reconstruction: GPU result has the wrong size, the processor computes");
+                    None
+                }
+                Err(e) => {
+                    eprintln!("Classic reconstruction: GPU failed, the processor computes: {e:?}");
+                    None
+                }
+            });
+            if let Some(v) = done {
+                return v;
             }
         }
+        let _step = compute_path::on_processor(pools::Stage::ClassicChain, None);
         self.s.cpu(self.bright, self.w, self.h)
     }
 }

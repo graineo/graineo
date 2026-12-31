@@ -575,8 +575,10 @@ pub fn execute(db: &Db, plan: &Plan, cache: Option<&Cache>, cancel: &AtomicBool,
         changes: plan.changes.clone(),
         status: "planned".into(),
         message: String::new(),
+        phase: 0,
         kind: KIND.into(),
         cleanup: (!plan.same_volume).then(|| (plan.source.clone(), plan.source_root.clone())),
+        finished: None,
     };
     if std::fs::symlink_metadata(&plan.target).is_ok() {
         return Err(format!("Am Ziel gibt es schon „{}“ ({}) – nichts wird überschrieben", plan.name, plan.target.display()));

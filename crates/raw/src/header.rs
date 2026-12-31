@@ -7,6 +7,8 @@
 
 use std::path::Path;
 
+use photo_meta::capture_detail::{resolve, CaptureDetail, Stamp};
+
 #[derive(Debug, Default, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Capture {
     pub camera: Option<String>,
@@ -18,6 +20,9 @@ pub struct Capture {
     pub iso: Option<i64>,
     pub time: Option<f64>,
     pub capture: Option<String>,
+    /// fraction of the second and time zone of `capture`
+    #[serde(default)]
+    pub capture_detail: CaptureDetail,
     /// image size (unrotated); X3F from the file, on the Mac the other formats from ImageIO (`library::exif`), else with the preview
     pub width: Option<u32>,
     pub height: Option<u32>,
@@ -41,6 +46,8 @@ pub fn read_own(path: &Path, format: &str) -> Option<Capture> {
         // lenses of the DP cameras come from the table by camera name (`add_fixed_lens`)
         let lens = photo_meta::sigma_lens::read_foveon_lens_with(path, Some(&e)).and_then(|l| l.lens);
         return Some(Capture {
+            // no camera that writes X3F names a fraction or a zone
+            capture_detail: CaptureDetail::default(),
             width: size.map(|s| s.0),
             height: size.map(|s| s.1),
             camera: e.model,
@@ -82,7 +89,7 @@ pub fn capture_of(e: photo_meta::image::Properties, path: &Path, format: &str) -
     // EXIF name, then the table of fixed-lens cameras (no file access), then what the makernote says
     let lens = e.lens.or_else(|| photo_meta::fixed_lens::fixed_lens_of(e.maker.as_deref().unwrap_or(""), e.camera.as_deref()?).map(str::to_string));
     let lens = lens.or_else(|| unnamed_lens(path, format, e.maker.as_deref(), e.camera.as_deref()));
-    Capture { camera: e.camera, maker: e.maker, lens, aperture: e.aperture, focal: e.focal, iso: e.iso, time: e.time, capture: e.capture, width: None, height: None, orientation: e.orientation.filter(|o| (1..=8).contains(o)) }
+    Capture { camera: e.camera, maker: e.maker, lens, aperture: e.aperture, focal: e.focal, iso: e.iso, time: e.time, capture: e.capture, capture_detail: e.capture_detail, width: None, height: None, orientation: e.orientation.filter(|o| (1..=8).contains(o)) }
 }
 
 /// The lens of a file whose EXIF block names none, best source first:
@@ -141,11 +148,22 @@ pub fn rawler_properties(path: &Path) -> Option<photo_meta::image::Properties> {
     let x = &m.exif;
     let pos = |v: Option<f64>| v.filter(|v| v.is_finite() && *v > 0.0);
     let text = |s: &str| Some(s.trim().to_string()).filter(|s| !s.is_empty());
+    let stamp = |time: &Option<String>, sub_sec: &Option<String>, offset: &Option<String>| Stamp {
+        time: time.as_deref().and_then(photo_meta::image::exif_date),
+        detail: CaptureDetail::from_exif(sub_sec.as_deref(), offset.as_deref()),
+    };
+    let capture = x.date_time_original.as_deref().or(x.create_date.as_deref()).and_then(photo_meta::image::exif_date);
+    let stamps = [
+        stamp(&x.date_time_original, &x.sub_sec_time_original, &x.offset_time_original),
+        stamp(&x.create_date, &x.sub_sec_time_digitized, &x.offset_time_digitized),
+        stamp(&x.modify_date, &x.sub_sec_time, &x.offset_time),
+    ];
     Some(photo_meta::image::Properties {
+        capture_detail: resolve(capture.as_deref(), &stamps),
         width: None,
         height: None,
         orientation: x.orientation.map(u32::from).filter(|o| (1..=8).contains(o)),
-        capture: x.date_time_original.as_deref().or(x.create_date.as_deref()).and_then(photo_meta::image::exif_date),
+        capture,
         // cleaned-up names of the decoder: the model without the maker, as ImageIO's TIFF Model mostly has it
         camera: text(&m.model),
         maker: text(&m.make),

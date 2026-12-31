@@ -116,7 +116,15 @@ pub(crate) fn library_image_of(db: &Db, k: &Candidate) -> Option<i64> {
     }
     // a JPEG graineo wrote metadata into has another size now: what it was before ([`EMBED_ORIGINAL`])
     let q = "SELECT b.id FROM embed_original o JOIN file d ON d.id = o.file JOIN image b ON b.file = d.id WHERE o.size = ?1 AND b.copy IS NULL AND (o.partial_hash = ?2 OR d.name = ?3 COLLATE NOCASE) ORDER BY (o.partial_hash = ?2) DESC LIMIT 1";
-    db.conn.query_row(q, params![k.size as i64, k.partial, name], |r| r.get(0)).ok()
+    if let Ok(id) = db.conn.query_row(q, params![k.size as i64, k.partial, name], |r| r.get(0)) {
+        return Some(id);
+    }
+    // it has another name in the library (renamed there or by the import): its content tells
+    if k.partial.is_none() && !crate::import_source::is_camera(&k.path) && library_has_size(db, k.size) {
+        let partial = crate::reconcile::partial_sum(&k.path)?;
+        return library_image_of(db, &Candidate { partial: Some(partial), ..k.clone() });
+    }
+    None
 }
 
 /// Files of the library by the size (and partial checksum) they had before graineo wrote metadata into them
@@ -503,7 +511,7 @@ fn place_new(part: &Path, target_dir: &Path, name: &str, a: &str) -> Result<(Pat
 }
 
 /// Is `t` a day `YYYY-MM-DD` (digits and dashes only, so safe as a folder name and to slice)?
-pub(crate) fn is_day(t: &str) -> bool {
+pub fn is_day(t: &str) -> bool {
     let b = t.as_bytes();
     b.len() == 10 && b.iter().enumerate().all(|(i, c)| if i == 4 || i == 7 { *c == b'-' } else { c.is_ascii_digit() })
 }
@@ -686,7 +694,7 @@ pub fn photos(candidates: &[Candidate]) -> Vec<Vec<&Candidate>> {
 /// Copy only: the source is only read. Moving needs the library (originals go only once their copies are entered,
 /// see [`dispose_entered`]), so it runs through [`run_import`].
 pub fn import_with(candidates: &[Candidate], target: &Path, by_date: bool, backup: Option<&Path>, cancel: &AtomicBool, progress: &dyn Fn(State)) -> Report {
-    copy_photos(candidates, target, by_date, "", &crate::camera_names::Table::default(), backup, false, None, cancel, progress)
+    copy_photos(candidates, target, by_date, "", &crate::camera_names::Table::default(), None, backup, false, None, cancel, progress)
 }
 
 /// Is every place this photo needs reachable (source folder, target, backup)?
@@ -751,6 +759,7 @@ fn copy_photos(
     by_date: bool,
     pattern: &str,
     cameras: &crate::camera_names::Table,
+    naming: Option<&crate::import_naming::Naming>,
     backup: Option<&Path>,
     moving: bool,
     src: Option<&dyn crate::import_source::Source>,
@@ -795,7 +804,7 @@ fn copy_photos(
         f(&mut s);
         state.set(s);
     };
-    let at = steps::Placement { target, by_date, pattern, backup, camera: src, cameras };
+    let at = steps::Placement { target, by_date, pattern, backup, camera: src, cameras, naming };
     'photos: for (i, group) in groups.iter().enumerate() {
         set(&|s| s.file = i);
         notify(true);
@@ -818,7 +827,7 @@ fn copy_photos(
                 None => continue,
             }
             set(&|s| s.bytes = start_bytes);
-            let a = steps::copy_group(group, &at, &mut |n| {
+            let a = steps::copy_group(group, i, &at, &mut |n| {
                 set(&|s| s.bytes = start_bytes + n);
                 notify(false);
             });
@@ -994,6 +1003,10 @@ pub struct Options {
     /// camera names for `{Camera}`/`{Sensor}` ([`crate::camera_names`]), as they were when the import started (kept in
     /// the journal: resuming puts the rest where the first part went)
     pub cameras: crate::camera_names::Table,
+    /// new file names when copying or moving ([`crate::name_pattern`]; empty = the photos keep their names)
+    pub name_pattern: String,
+    /// running number of the first photo
+    pub name_start: u32,
     pub backup: Option<PathBuf>,
     pub collection: CollectionTarget,
     /// name of a collection set (e.g. "Importe") into which a *new* collection is placed; created if needed
@@ -1013,6 +1026,9 @@ pub struct Options {
     pub copyright: String,
     /// creator for every imported photo (empty: leave as it is; `crate::text_fields`)
     pub creator: String,
+    /// metadata template for every imported photo, as it was when the import started; creator, copyright, stars and
+    /// label given above go before its own ([`Self::metadata_clip`], [`rating_after`])
+    pub metadata: Option<crate::metadata_template::Template>,
     /// "Hinzufügen" only: the folders added take in no new photos later ("Später neue Fotos in diesen Ordnern
     /// aufnehmen" off, [`crate::manage::set_takes_new`]): only the photos chosen now are in the library, a later sync
     /// takes in nothing new there and marks nothing missing. Off by default (the folders follow the disk).
@@ -1027,6 +1043,32 @@ pub struct Options {
 }
 
 impl Options {
+    /// The new file names, if this import gives any ("Hinzufügen" never does).
+    pub fn naming(&self) -> Option<crate::import_naming::Naming> {
+        (self.mode != Mode::InPlace).then(|| crate::import_naming::Naming::new(&self.name_pattern, self.name_start)).flatten()
+    }
+
+    /// The texts and keywords every imported photo gets: the template, and the creator and copyright of this import in
+    /// place of the template's. Stars and label go through [`rating_after`].
+    pub fn metadata_clip(&self) -> crate::metadata_copy::Clip {
+        use crate::meta_fields::FieldId;
+        let mut values = self.metadata.as_ref().map(|t| t.values.clone()).unwrap_or_default();
+        (values.stars, values.label) = (None, None);
+        for (id, text) in [(FieldId::Creator, &self.creator), (FieldId::Copyright, &self.copyright)] {
+            if !text.trim().is_empty() {
+                values.texts.insert(id, text.trim().to_string());
+            }
+        }
+        values.clip()
+    }
+
+    /// Stars and label every imported photo gets (`None`: left as they are): this import's, else the template's.
+    pub fn rating(&self) -> (Option<u8>, Option<u8>) {
+        let of = |own: u8, t: Option<u8>| if own > 0 { Some(own) } else { t };
+        let t = self.metadata.as_ref().map(|t| &t.values);
+        (of(self.stars, t.and_then(|v| v.stars)), of(self.label, t.and_then(|v| v.label)))
+    }
+
     /// The settings worth remembering in the journal (to import the rest after a crash, or to add in place again).
     pub fn to_json(&self) -> serde_json::Value {
         let collection = match &self.collection {
@@ -1035,10 +1077,12 @@ impl Options {
             CollectionTarget::New(n) => serde_json::json!({"new": n}),
         };
         serde_json::json!({
-            "mode": self.mode.key(), "source": self.source, "target": self.target, "by_date": self.by_date, "folder_pattern": self.folder_pattern, "cameras": self.cameras.to_json(), "backup": self.backup,
+            "mode": self.mode.key(), "source": self.source, "target": self.target, "by_date": self.by_date, "folder_pattern": self.folder_pattern, "cameras": self.cameras.to_json(),
+            "namePattern": self.name_pattern, "nameStart": self.name_start, "backup": self.backup,
             "collection": collection, "parent": self.parent_name, "keywords": self.keywords, "stars": self.stars, "label": self.label,
             "copyright": self.copyright, "creator": self.creator, "fence": self.fence, "overwrite": self.overwrite_existing, "metaSource": self.meta_source.key(),
             "folders": self.folders, "files": self.files,
+            "metadataTemplate": self.metadata.as_ref().map(|t| serde_json::json!({"id": t.id, "template": t.to_json()})),
         })
     }
 
@@ -1059,6 +1103,8 @@ impl Options {
             by_date: v["by_date"].as_bool().unwrap_or(true),
             folder_pattern: v["folder_pattern"].as_str().unwrap_or("").to_string(),
             cameras: crate::camera_names::Table::from_json(&v["cameras"]),
+            name_pattern: v["namePattern"].as_str().unwrap_or("").to_string(),
+            name_start: v["nameStart"].as_u64().map_or(1, |n| n.min(u64::from(u32::MAX)) as u32),
             backup: path("backup"),
             collection,
             parent_name: v["parent"].as_str().map(str::to_string),
@@ -1069,6 +1115,7 @@ impl Options {
             label: v["label"].as_u64().unwrap_or(0).min(9) as u8,
             copyright: v["copyright"].as_str().unwrap_or("").to_string(),
             creator: v["creator"].as_str().unwrap_or("").to_string(),
+            metadata: v["metadataTemplate"]["id"].as_str().and_then(|id| crate::metadata_template::Template::from_json(id, &v["metadataTemplate"]["template"]).ok()),
             fence: v["fence"].as_bool().unwrap_or(false),
             overwrite_existing: v["overwrite"].as_bool().unwrap_or(false),
             meta_source: v["metaSource"].as_str().and_then(crate::meta_source::MetaSource::from_key).unwrap_or_default(),
@@ -1459,7 +1506,7 @@ fn import_core(
             e.catalog_error = Some("kein Zielordner gewählt".into());
             return e;
         };
-        e.copy_file = copy_photos(candidates, target, opt.by_date, &opt.folder_pattern, &opt.cameras, opt.backup.as_deref(), opt.mode == Mode::MoveFiles, src, cancel, &progress);
+        e.copy_file = copy_photos(candidates, target, opt.by_date, &opt.folder_pattern, &opt.cameras, opt.naming().as_ref(), opt.backup.as_deref(), opt.mode == Mode::MoveFiles, src, cancel, &progress);
     } else if only_there {
         e.copy_file.duplicate = candidates.len();
     }
@@ -1638,8 +1685,9 @@ pub fn add_dropped(db: &dyn Fn() -> Result<Db, String>, paths: &[PathBuf], colle
 /// the library before keeps a rating or label it has, unless `overwrite_existing`.
 pub(crate) fn rating_after(opt: &Options, existed: bool, (s, flag, l): (u8, i8, u8)) -> (u8, i8, u8) {
     let keep = existed && !opt.overwrite_existing;
-    let stars = if opt.stars > 0 && !(keep && s > 0) { opt.stars } else { s };
-    let label = if opt.label > 0 && !(keep && l > 0) { opt.label } else { l };
+    let (stars, label) = opt.rating();
+    let stars = stars.filter(|_| !(keep && s > 0)).unwrap_or(s);
+    let label = label.filter(|_| !(keep && l > 0)).unwrap_or(l);
     (stars, flag, label)
 }
 

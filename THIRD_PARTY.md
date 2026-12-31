@@ -45,11 +45,19 @@ graineo is released under the GPL-3.0-only (see `LICENSE`). It builds on the ope
 | [rustls](https://github.com/rustls/rustls), [ring](https://github.com/briansmith/ring) | TLS of the browser access (and of downloads) | Apache-2.0, MIT or ISC; ring: ISC and others (see the crate) |
 | [rcgen](https://github.com/rustls/rcgen) | Local certificate authority and server certificate of the browser access | MIT or Apache-2.0 |
 | [qrcodegen](https://github.com/nayuki/QR-Code-generator) | QR code of the pairing link | MIT |
+| [windows](https://github.com/microsoft/windows-rs) 0.62 by Microsoft | Windows only: reading cameras by USB through Windows Portable Devices | MIT or Apache-2.0 |
+| [libloading](https://github.com/nagisa/rust_libloading) 0.8 by Simonas Kazlauskas | Linux only: loading libgphoto2 at run time (see below) | ISC |
 | [rayon](https://github.com/rayon-rs/rayon), [serde](https://serde.rs/), [roxmltree](https://github.com/RazrFalcon/roxmltree), [sha2](https://github.com/RustCrypto/hashes), [fluent-bundle](https://github.com/projectfluent/fluent-rs) and others | General purpose | MIT or Apache-2.0 |
 
 Click selection runs the downloaded ONNX models with [tract](https://github.com/sonos/tract) (Sonos, MIT OR Apache-2.0), a pure-Rust inference engine. Subject and people masks on macOS use the system's Vision framework.
 
 The complete list of Rust crates and their exact versions is in `Cargo.lock`; each crate's license applies. Using the macOS version also uses system frameworks (Core Graphics, Core Image, Vision, Metal), which are part of macOS.
+
+## Libraries of the system used when present
+
+| Library | Use | License |
+|---|---|---|
+| [libgphoto2](http://www.gphoto.org) by the gPhoto developers | Linux only: reading photos from cameras connected by USB. **Not shipped, not linked and not downloaded:** graineo loads the library installed by the distribution (`libgphoto2.so.6`) when the import looks for cameras, and works without it otherwise. The declarations in `crates/library/src/camera_gphoto.rs` follow its public headers; no code taken over | LGPL-2.1-or-later |
 
 ## Optional components downloaded by the app
 
@@ -76,6 +84,7 @@ The complete list of Rust crates and their exact versions is in `Cargo.lock`; ea
 | **Foveon processing steps of the older Sigma cameras** (SD9 to DP2x, `crates/develop/src/classic_new/dcraw.rs`: dark level and row black level, column filter, post polynomial, spatial gain, defect list, first-layer sharpening, coring curve, chroma smoothing, colour coring, recursive chroma smoothing) | Rebuilt after the functions `foveon_interpolate`, `foveon_avg`, `foveon_make_curve` and `foveon_apply_curve` of [dcraw](https://www.dechifro.org/dcraw/) 9.28 (revision 1.478) by Dave Coffin. dcraw's Foveon functions may be redistributed under the GPL version 2 or later. | GPL-2.0-or-later (used under GPL-3.0) |
 | **RCD demosaicing** ("Ratio Corrected Demosaicing") for Bayer sensors (`crates/raw/src/rcd.rs`) | Rust port of the code in [RawTherapee](https://www.rawtherapee.com/) by Luis Sanz Rodriguez and Ingo Weyrich; original algorithm [LuisSR/RCD-Demosaicing](https://github.com/LuisSR/RCD-Demosaicing) | GPL-3.0-or-later |
 | **Tone curve matched to the camera JPEG** ("Match camera JPEG", `crates/raw/src/learn_look.rs`, `matched_curve`) | Idea of RawTherapee's "Auto-Matched Curve" (`rtengine/histmatching.cc`, © 2018 Alberto Griggio): match the brightness histogram of the neutral development to the camera's own rendering of the same shot. Own implementation; no code taken over. | GPL-3.0-or-later (idea only) |
+| **Focus stacks** (`crates/focus`) | A dilated mask keeps the surroundings of strong contrast out of the depth map: idea of [focus-stack](https://github.com/PetteriAimonen/focus-stack) by Petteri Aimonen. Own implementation; no code taken over. | MIT (idea only) |
 
 The changes made in each port are listed at the top of the respective source file. Several other image operations follow formulas published by darktable (among them the reading of the lens correction embedded by Fujifilm, Sony and Olympus/OM System cameras) and RawTherapee; the source is noted in the code comments.
 

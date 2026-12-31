@@ -134,7 +134,7 @@ impl App {
         let differs = chosen.as_ref().and_then(|c| list.iter().find(|(_, t)| &t.name == c)).map(|(_, t)| self.export_differs(t).any()).unwrap_or(false);
         let shown = chosen.clone().unwrap_or_else(|| crate::tr("Eigene Einstellungen").to_string());
         let w = ui.available_width();
-        let button = lr::head_menu_button_ex(ui, lr::LineIcon::Tag, &shown, w, "Vorlage: Format, Größe, Dateiname, Ziel, Metadaten, Foveon und Danach", differs);
+        let button = lr::head_menu_button_ex(ui, lr::LineIcon::Tag, &shown, w, "Vorlage: Format, Größe, Dateiname, Ziel, Metadaten, Foveon und Öffnen", differs);
         if self.export_window.list.menu_open.take().is_some() {
             egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&button));
         }

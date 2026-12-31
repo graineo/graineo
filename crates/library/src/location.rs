@@ -58,6 +58,18 @@ pub fn reach(stat: Result<bool, std::io::ErrorKind>, volume: impl FnOnce() -> bo
     }
 }
 
+/// Why the original at `path` is not there (state of the file as in the library: 1 missing, 2 its drive or folder is not
+/// connected); `None`: it is there, or the system refuses access and nothing is known.
+pub fn original_gone(path: &Path) -> Option<u8> {
+    match std::fs::metadata(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::PermissionDenied => {
+            let folder = path.parent().is_some_and(|d| root_reachable(&d.to_string_lossy()));
+            Some(if folder { 1 } else { 2 })
+        }
+        _ => None,
+    }
+}
+
 /// Is the location of this file reachable? Unknown files count as reachable (nothing to queue).
 pub fn file_reachable(db: &Db, file: i64) -> bool {
     root_of_file(db, file).is_none_or(|(_, p)| root_reachable(&p))

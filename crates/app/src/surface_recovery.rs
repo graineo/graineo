@@ -87,12 +87,30 @@ static STREAK_LOGGED: AtomicBool = AtomicBool::new(false);
 /// When the current streak began (ms).
 static STREAK_START: AtomicU64 = AtomicU64::new(0);
 
+/// The second window (`second_window.rs`) ran the last pass, so what the surface reports now is about it.
+static SECOND_WINDOW: AtomicBool = AtomicBool::new(false);
+/// Next look at a second window that could not draw (covered, on another space).
+const SECOND_RETRY_MS: u64 = 1000;
+
+/// Which window runs its pass: the second one, or (at [`frame_begin`]) the main window.
+pub fn second_window(yes: bool) {
+    SECOND_WINDOW.store(yes, Ordering::Relaxed);
+}
+
 fn presented() -> u64 {
     eframe::egui_wgpu::FRAMES_PRESENTED.load(Ordering::Relaxed)
 }
 
 /// A frame was skipped: count the streak and ask for the next frame after [`retry_delay`].
 fn skipped(logged: bool, now: u64) -> Duration {
+    // a skipped frame of the second window says nothing about the main one, whose frames are counted here
+    if SECOND_WINDOW.load(Ordering::Relaxed) {
+        let delay = Duration::from_millis(SECOND_RETRY_MS);
+        if let Some(ctx) = crate::ui_watchdog::ui_ctx() {
+            ctx.request_repaint_after_for(delay, crate::second_window::viewport_id());
+        }
+        return delay;
+    }
     let p = presented();
     if PRESENTED_AT_SKIP.swap(p, Ordering::Relaxed) != p || STREAK.load(Ordering::Relaxed) == 0 {
         STREAK.store(0, Ordering::Relaxed);
@@ -113,6 +131,7 @@ fn skipped(logged: bool, now: u64) -> Duration {
 /// Start of a frame (UI thread): a frame presented after skipped ones ends the streak (logged when it had a logged
 /// status: the window draws again).
 pub fn frame_begin() {
+    second_window(false);
     let n = STREAK.load(Ordering::Relaxed);
     if n == 0 || presented() == PRESENTED_AT_SKIP.load(Ordering::Relaxed) {
         return;

@@ -13,7 +13,7 @@
 //! 3. **Mask:** the cells with motion are opened (3 × 3), dilated, smoothed. Inside the mask only the reference (and
 //!    the consistent chain where it is saturated) is merged; the two merges are blended with a Laplacian pyramid in
 //!    log2 ([`blend`]), so the transition has no seam. Level *Fine* skips the mask: it excludes every frame that
-//!    disagrees at a cell, with its own dilation, and does not blend.
+//!    disagrees at a cell, with its own dilation, and does not blend; it compares the means of 3 × 3 cells.
 //! 4. **Paint:** strokes of the user ([`Stroke`]) force one source frame at the painted cells.
 
 use crate::exposure::proxy_map;
@@ -179,6 +179,36 @@ pub fn rasterize(strokes: &[Stroke], qw: usize, qh: usize, qf: usize, crop: raw:
     out
 }
 
+/// Median of the differences of a frame with the reference (NaN: not compared) and the threshold around it.
+fn spread(d: &[f32]) -> (f32, f32) {
+    let d: Vec<f32> = d.iter().copied().filter(|v| !v.is_nan()).collect();
+    if d.len() < 100 {
+        return (0.0, 1.0);
+    }
+    let med = median(&mut d.clone());
+    let mad = median(&mut d.iter().map(|v| (v - med).abs()).collect::<Vec<_>>());
+    (med, (4.0 * 1.4826 * mad).max(0.05))
+}
+
+/// Share of each cell of a frame in the reference (log2) from the means of the 3 × 3 cells around it that both show, so
+/// the noise of dark places does not look like motion. NaN where the cell itself is not compared.
+fn ratio_of_means(y: &[f32], yr: &[f32], both: &(dyn Fn(usize) -> bool + Sync), w: usize, h: usize) -> Vec<f32> {
+    let mut out = vec![f32::NAN; w * h];
+    out.par_chunks_mut(w).enumerate().for_each(|(row, o)| {
+        for (x, o) in o.iter_mut().enumerate().filter(|(x, _)| both(row * w + x)) {
+            let (mut s, mut sr) = (0f32, 0f32);
+            for yy in row.saturating_sub(1)..=(row + 1).min(h - 1) {
+                for q in (x.saturating_sub(1)..=(x + 1).min(w - 1)).map(|xx| yy * w + xx).filter(|q| both(*q)) {
+                    s += y[q];
+                    sr += yr[q];
+                }
+            }
+            *o = (s / sr).log2();
+        }
+    });
+    out
+}
+
 /// Detect motion for a plan (frames with proxies, warps and exposure factors) with the settings of the plan.
 pub fn detect(plan: &Plan) -> Maps {
     let level = plan.settings.ghost;
@@ -226,23 +256,19 @@ pub fn detect(plan: &Plan) -> Maps {
         .collect();
     let (ys, ss): (Vec<&Vec<f32>>, Vec<&Vec<f32>>) = (cells.iter().map(|c| &c.0).collect(), cells.iter().map(|c| &c.1).collect());
     let valid = |i: usize, q: usize| ys[i][q].is_finite() && ss[i][q] < 0.9 && ys[i][q] * ks[i] as f32 >= floor;
-    // threshold per frame from its own differences with the reference
-    let mut tau = vec![1.0f32; n];
-    let mut meds = vec![0f32; n];
-    for i in 0..n {
-        if i == ri {
-            continue;
+    // difference of each cell with the reference in EV, where both can be compared (NaN elsewhere)
+    let mut diffs: Vec<Vec<f32>> = (0..n)
+        .map(|i| if i == ri { Vec::new() } else { (0..qw * qh).map(|q| if valid(i, q) && valid(ri, q) { (ys[i][q] / ys[ri][q]).log2() } else { f32::NAN }).collect() })
+        .collect();
+    // median and threshold per frame from its own differences with the reference
+    let (mut meds, tau): (Vec<f32>, Vec<f32>) = diffs.iter().map(|d| spread(d)).unzip();
+    // Fine: means of cells against the threshold of single ones. Every cell that disagrees costs its frame there, and the
+    // noise of dark places alone went beyond that threshold.
+    if level == Level::Fine && plan.algo >= crate::FINE_COMPARES_MEANS_FROM {
+        for i in (0..n).filter(|i| *i != ri) {
+            diffs[i] = ratio_of_means(ys[i], ys[ri], &|q| valid(i, q) && valid(ri, q), qw, qh);
+            meds[i] = spread(&diffs[i]).0;
         }
-        let d: Vec<f32> = (0..qw * qh).filter(|&q| valid(i, q) && valid(ri, q)).map(|q| (ys[i][q] / ys[ri][q]).log2()).collect();
-        if d.len() < 100 {
-            continue;
-        }
-        let mut dv = d.clone();
-        let med = median(&mut dv);
-        let mut ad: Vec<f32> = d.iter().map(|v| (v - med).abs()).collect();
-        let mad = median(&mut ad);
-        meds[i] = med;
-        tau[i] = (4.0 * 1.4826 * mad).max(0.05);
     }
     let mut motion = vec![0f32; qw * qh];
     let mut cons = vec![vec![1u8; qw * qh]; n];
@@ -260,7 +286,7 @@ pub fn detect(plan: &Plan) -> Maps {
                 if i == ri || !valid(i, q) {
                     continue;
                 }
-                let dv = ((ys[i][q] / ys[ri][q]).log2() - meds[i]).abs();
+                let dv = (diffs[i][q] - meds[i]).abs();
                 if dv > tau[i] {
                     cons[i][q] = 0;
                     chain[i][q] = 0;

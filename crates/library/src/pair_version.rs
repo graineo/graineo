@@ -106,6 +106,30 @@ pub fn mark_pairs(rows: &mut [Row]) {
     }
 }
 
+/// Per collection: the pairs with both halves in it (`halves`: camera JPEG → its RAW, image ids).
+pub fn pairs_in_collections(conn: &Connection, halves: &HashMap<i64, i64>) -> rusqlite::Result<HashMap<i64, usize>> {
+    let mut found = HashMap::new();
+    if halves.is_empty() {
+        return Ok(found);
+    }
+    let mut st = conn.prepare_cached("SELECT collection, image FROM collection_image")?;
+    let raws: std::collections::HashSet<i64> = halves.values().copied().collect();
+    let mut all: std::collections::HashSet<(i64, i64)> = Default::default();
+    let mut rows = st.query([])?;
+    while let Some(r) = rows.next()? {
+        let (collection, image) = (r.get(0)?, r.get(1)?);
+        if halves.contains_key(&image) || raws.contains(&image) {
+            all.insert((collection, image));
+        }
+    }
+    for &(collection, image) in &all {
+        if halves.get(&image).is_some_and(|raw| all.contains(&(collection, *raw))) {
+            *found.entry(collection).or_default() += 1;
+        }
+    }
+    Ok(found)
+}
+
 /// The file that holds the marks of `file`'s original: for the camera JPEG of a pair its RAW, else `file` itself.
 /// Same rule as [`mark_pairs`] (that one works on the grid rows, this one on the database).
 pub fn mark_owner_file(conn: &Connection, file: i64) -> i64 {

@@ -44,7 +44,7 @@ pub fn run(img: &mut Rgb16, s: &Settings, geo: Geo) -> bool {
         let (ew, eh) = ((x + tw + m).min(w) - ex, (y + th + m).min(h) - ey);
         let mut tile = Rgb16 { width: ew, height: eh, data: img.data.par_chunks(w * 3).skip(ey).take(eh).flat_map_iter(|row| row[ex * 3..(ex + ew) * 3].iter().copied()).collect() };
         let tg = Geo { off_x: geo.off_x + ex, off_y: geo.off_y + ey, ..geo };
-        let Some(chain) = crate::look_chain::Chain::plan_resident(s, tg, ew, eh) else { return false };
+        let Ok(chain) = crate::look_chain::Chain::plan_resident(s, tg, ew, eh) else { return false };
         if !chain.run(&mut tile) {
             return false;
         }

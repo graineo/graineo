@@ -23,6 +23,8 @@ pub enum Context {
     Compare,
     /// the module Print (print_room.rs): its own keys; of the others only the module keys act there
     PrintRoom,
+    /// looking into a merged photo (merge_area.rs): it takes these keys before the list and the single image
+    MergeArea,
     /// the slideshow (slideshow.rs): it takes the whole window and all keys
     Slideshow,
     /// the import window (import_grid.rs): a modal window, only its own keys act
@@ -38,6 +40,7 @@ impl Context {
             Context::Sensor => i18n::text(Text::SensorView),
             Context::Compare => crate::tr("Vergleich"),
             Context::PrintRoom => crate::tr("Drucken"),
+            Context::MergeArea => crate::tr("Zusammenfügen"),
             Context::Slideshow => crate::tr("Diashow"),
             Context::ImportWindow => crate::tr("Import"),
         }
@@ -54,6 +57,8 @@ impl Context {
             (ImportWindow, _) | (_, ImportWindow) => false,
             (Slideshow, Slideshow) => true,
             (Slideshow, _) | (_, Slideshow) => false,
+            (MergeArea, MergeArea) => true,
+            (MergeArea, _) | (_, MergeArea) => false,
             (Everywhere, _) | (_, Everywhere) => true,
             (a, b) if a == b => true,
             (SingleImage, Sensor) | (Sensor, SingleImage) => true,
@@ -178,6 +183,8 @@ pub const ALL: &[Shortcut] = &[
     t("auto_tone", U, C, Key::U, "Automatisch: Tonwerte aus dem Bild"),
     t("virtual_copy", U, CS, Key::D, "virtuelle Kopie anlegen"),
     t("new_collection", U, C, Key::N, "Neue Sammlung …"),
+    t("second_window", U, CS, Key::N, "Zweites Fenster ein/aus"),
+    t("second_window_hold", U, CS, Key::Enter, "Aktives Foto im zweiten Fenster festhalten / lösen"),
     t("quit", U, C, Key::Q, "graineo beenden (sichert die Einstellungen des Fotos)"),
     t("trash_rejected", U, CA, Key::Backspace, "abgelehnte Fotos in den Papierkorb"),
     t("trash_selected", U, C, Key::Backspace, "ausgewählte Fotos in den Papierkorb (mit Rückfrage), auch in einer Sammlung"),
@@ -203,12 +210,12 @@ pub const ALL: &[Shortcut] = &[
     g("grid_page", R, "Bild↑ / Bild↓", "eine Seite zurück / vor (⇧: Auswahl erweitern)"),
     t("move_collection_up", R, CA, Key::ArrowUp, "gezeigte Sammlung in ihrer Ebene nach oben"),
     t("move_collection_down", R, CA, Key::ArrowDown, "gezeigte Sammlung in ihrer Ebene nach unten"),
-    t("order_earlier", R, C, Key::ArrowLeft, "Eigene Reihenfolge einer Sammlung: gewählte Fotos eine Stelle nach vorn"),
-    t("order_later", R, C, Key::ArrowRight, "Eigene Reihenfolge einer Sammlung: gewählte Fotos eine Stelle nach hinten"),
-    t("order_first", R, CS, Key::ArrowLeft, "Eigene Reihenfolge einer Sammlung: gewählte Fotos an den Anfang"),
-    t("order_last", R, CS, Key::ArrowRight, "Eigene Reihenfolge einer Sammlung: gewählte Fotos ans Ende"),
-    t("order_row_up", R, C, Key::ArrowUp, "Eigene Reihenfolge einer Sammlung: gewählte Fotos eine Zeile nach oben"),
-    t("order_row_down", R, C, Key::ArrowDown, "Eigene Reihenfolge einer Sammlung: gewählte Fotos eine Zeile nach unten"),
+    t("order_earlier", R, C, Key::ArrowLeft, "Eigene Reihenfolge einer Sammlung oder Serie: gewählte Fotos eine Stelle nach vorn"),
+    t("order_later", R, C, Key::ArrowRight, "Eigene Reihenfolge einer Sammlung oder Serie: gewählte Fotos eine Stelle nach hinten"),
+    t("order_first", R, CS, Key::ArrowLeft, "Eigene Reihenfolge einer Sammlung oder Serie: gewählte Fotos an den Anfang"),
+    t("order_last", R, CS, Key::ArrowRight, "Eigene Reihenfolge einer Sammlung oder Serie: gewählte Fotos ans Ende"),
+    t("order_row_up", R, C, Key::ArrowUp, "Eigene Reihenfolge einer Sammlung oder Serie: gewählte Fotos eine Zeile nach oben"),
+    t("order_row_down", R, C, Key::ArrowDown, "Eigene Reihenfolge einer Sammlung oder Serie: gewählte Fotos eine Zeile nach unten"),
     t("order_lift", R, C, Key::X, "Eigene Reihenfolge einer Sammlung: gewählte Fotos aufnehmen"),
     t("order_drop", R, C, Key::V, "Eigene Reihenfolge einer Sammlung: aufgenommene Fotos vor dem aktiven Foto ablegen"),
     g("grid_click", R, "⌘-/⇧-Klick", "Auswahl erweitern / Bereich"),
@@ -220,11 +227,13 @@ pub const ALL: &[Shortcut] = &[
     g("people_large", R, "Leertaste", "Personen: Foto groß zeigen und zurück zum Raster (auch Doppelklick auf ein Gesicht; Esc schließt)"),
     t("people_frames", R, N, Key::H, "Personen: Gesichtsrahmen im großen Foto ein/aus"),
     g("people_back", R, "Esc", "Personen: zurück aus einem geöffneten Stapel bzw. aus dem großen Foto"),
+    t("rename", R, N, Key::F2, "ausgewählte Fotos umbenennen"),
     t("stack_toggle", R, N, Key::S, "Serie/Stapel des aktiven Fotos auf-/zuklappen"),
     ts("stack_step", R, A, &[Key::ArrowLeft, Key::ArrowRight], "durch die Fotos der Serien gehen: eine zugeklappte Serie öffnet sich und schließt sich wieder, wenn man sie verlässt"),
     t("stack_toggle_all", U, S, Key::S, "alle Serien und Stapel auf-/zuklappen"),
     t("stack_group", R, C, Key::G, "Auswahl zu einem Stapel bündeln (Titelfoto = aktives Foto)"),
     t("stack_dissolve", R, CS, Key::G, "Serie/Stapel auflösen (die Fotos werden nie wieder zusammengelegt)"),
+    t("stack_cover", R, A, Key::T, "aktives Foto als Titelfoto seiner Serie / seines Stapels"),
     // RAW+JPEG pairs (library_pair_view.rs); ⌥R of the sensor view acts only in the single image
     t("pair_switch", R, A, Key::R, "RAW+JPEG: andere Fassung zeigen (Auswahl: alle Paare)"),
     t("stack_review", R, N, Key::N, "Vergleichen: die ausgewählten Fotos bzw. die ganze Serie des aktiven Fotos"),
@@ -377,6 +386,17 @@ pub const ALL: &[Shortcut] = &[
     t("sensor_demosaic", SE, A, Key::V, "Demosaik-Verfahren weiterschalten"),
     ts("sensor_demosaic_n", SE, A, &[Key::Num1, Key::Num2, Key::Num3, Key::Num4], "Demosaik: RCD / Markesteijn 3 / Markesteijn 1 / bilinear"),
     // Print room (filmstrip of the print)
+    t("ma_prev", Context::MergeArea, N, Key::ArrowLeft, "vorige Aufnahme"),
+    t("ma_next", Context::MergeArea, N, Key::ArrowRight, "nächste Aufnahme"),
+    t("ma_up", Context::MergeArea, N, Key::ArrowUp, "vorige Aufnahme"),
+    t("ma_down", Context::MergeArea, N, Key::ArrowDown, "nächste Aufnahme"),
+    t("ma_first", Context::MergeArea, N, Key::Home, "erste Aufnahme"),
+    t("ma_last", Context::MergeArea, N, Key::End, "letzte Aufnahme"),
+    t("ma_leave_out", Context::MergeArea, N, Key::X, "Aufnahme weglassen bzw. wieder aufnehmen"),
+    t("ma_restack", Context::MergeArea, N, Key::S, "Stelle neu stapeln"),
+    t("ma_paint", Context::MergeArea, N, Key::B, "Aus einer Aufnahme malen"),
+    t("ma_used", Context::MergeArea, N, Key::H, "Verwendete Bereiche hervorheben ein/aus"),
+    ts("ma_remove", Context::MergeArea, N, &[Key::Backspace, Key::Delete], "gewählte Korrektur löschen"),
     t("print_prev", PR, N, Key::ArrowLeft, "vorheriges Foto im Filmstreifen (die Vorschau zeigt seine Seite)"),
     t("print_next", PR, N, Key::ArrowRight, "nächstes Foto im Filmstreifen (die Vorschau zeigt seine Seite)"),
     ts("print_extend", PR, S, &[Key::ArrowLeft, Key::ArrowRight], "Auswahl im Filmstreifen erweitern / verkleinern"),
@@ -568,14 +588,26 @@ fn combo_pressed(ctx: &egui::Context, m: Mods, key: Key) -> bool {
     if ctx.egui_wants_keyboard_input() {
         return false;
     }
-    ctx.input(|i| {
-        i.events.iter().any(|e| match e {
-            egui::Event::Key { key: k, physical_key, pressed: true, repeat: false, modifiers } => {
-                layout::stands_for(key, *k, *physical_key, modifiers.alt, &layout::current()) && modifiers.command == m.cmd && modifiers.shift == m.shift && modifiers.alt == m.alt
-            }
-            _ => false,
-        })
-    })
+    ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, repeat: false, .. }) && is_combo(e, m, key)))
+}
+
+/// Is this key event (pressed, repeated or let go) one of the shortcut's keys?
+pub fn is_key_of(e: &egui::Event, id: &str) -> bool {
+    match find(id).map(|s| s.trigger) {
+        Some(Trigger::KeyPress(m, key)) => is_combo(e, m, key),
+        Some(Trigger::Shortcuts(m, keys)) => keys.iter().any(|&key| is_combo(e, m, key)),
+        _ => false,
+    }
+}
+
+/// Is `e` an event of this key with exactly these modifier keys?
+fn is_combo(e: &egui::Event, m: Mods, key: Key) -> bool {
+    match e {
+        egui::Event::Key { key: k, physical_key, modifiers, .. } => {
+            layout::stands_for(key, *k, *physical_key, modifiers.alt, &layout::current()) && modifiers.command == m.cmd && modifiers.shift == m.shift && modifiers.alt == m.alt
+        }
+        _ => false,
+    }
 }
 
 /// Esc alone (no modifier): the key that ends the innermost layer.
@@ -661,7 +693,9 @@ pub fn window(ctx: &egui::Context, open: &mut bool) {
         return;
     }
     let height = ctx.content_rect().height() * 0.7;
-    let a = crate::dialog::show(ctx, "tasten", &crate::trf!("{a} Tastenkürzel", a = ALL.len()), 520.0, |ui| {
+    // a function that is not there has no key either
+    let there = |k: &&Shortcut| !k.id.starts_with("second_window") || crate::second_window::available();
+    let a = crate::dialog::show(ctx, "tasten", &crate::trf!("{a} Tastenkürzel", a = ALL.iter().filter(there).count()), 520.0, |ui| {
         crate::dialog::text(ui, crate::tr("Einzelne Buchstaben wirken nur ohne aktives Eingabefeld."));
         egui::ScrollArea::vertical().max_height(height).show(ui, |ui| {
             for kx in [Context::Everywhere, Context::Raster, Context::Compare, Context::SingleImage, Context::Sensor, Context::PrintRoom, Context::Slideshow, Context::ImportWindow] {
@@ -670,7 +704,7 @@ pub fn window(ctx: &egui::Context, open: &mut bool) {
                 // a narrow key column (the keys need at most about 80 pt) and the effect wrapping in the rest, so
                 // no description is cut off
                 let w = ui.available_width();
-                for k in ALL.iter().filter(|k| k.context == kx) {
+                for k in ALL.iter().filter(there).filter(|k| k.context == kx) {
                     ui.allocate_ui_with_layout(egui::vec2(w, 0.0), egui::Layout::left_to_right(egui::Align::Min), |ui| {
                         ui.spacing_mut().item_spacing.x = 12.0;
                         ui.allocate_ui_with_layout(egui::vec2(KEY_COL, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {

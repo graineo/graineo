@@ -805,6 +805,21 @@ fn canon_focus(d: &[u8], format: &str) -> Option<f32> {
     Some(0.5 * (o as f32 + u.max(1) as f32) / 100.0)
 }
 
+/// The distance the lens was focused at (meters) as the camera wrote it: Canon's makernote, else EXIF SubjectDistance.
+/// Reads the head of the file only.
+pub fn focus_distance(path: &std::path::Path) -> Option<f32> {
+    use std::io::Read;
+    let format = path.extension()?.to_str()?.to_ascii_uppercase();
+    let mut d = Vec::new();
+    std::fs::File::open(path).ok()?.take(4_000_000).read_to_end(&mut d).ok()?;
+    if format.starts_with("CR") {
+        return canon_focus(&d, &format);
+    }
+    let t = Tiff::new_at(&d, 0)?;
+    let v = t.numbers(t.collect(&[0x9206]).first().map(|(_, e)| e)?);
+    v.first().map(|v| *v as f32).filter(|v| v.is_finite() && *v > 0.0)
+}
+
 fn spline(k: &[f32], y: &[f32], x: f32) -> f32 {
     if x <= k[0] {
         return y[0];
@@ -1102,6 +1117,22 @@ impl Correction {
         let mut k = Correction { width: w, height: h, geometry, vignette, zoom: 1.0, manual };
         k.zoom = k.auto_zoom();
         Some(k)
+    }
+
+    /// The correction for the part `r` of its image (a merge cut to the area all its frames show): optical centre and
+    /// scale stay where they are on the sensor, the automatic scaling fits the part. The manual sliders refer to the
+    /// picture they are set on, so to the part.
+    pub fn part(&self, r: crate::Region) -> Correction {
+        let mut k = Correction { width: r.w, height: r.h, zoom: 1.0, ..self.clone() };
+        let (x, y) = (r.x as f64, r.y as f64);
+        for p in [&mut k.geometry, &mut k.vignette].into_iter().flatten() {
+            p.placement.center = [p.placement.center[0] - x as f32, p.placement.center[1] - y as f32];
+            for o in [p.lcp.as_mut().map(|l| &mut l.offset), p.map.as_mut().map(|m| &mut m.offset)].into_iter().flatten() {
+                *o = [o[0] + x, o[1] + y];
+            }
+        }
+        k.zoom = k.auto_zoom();
+        k
     }
 
     /// Only the manual sliders (no profile).
@@ -1515,6 +1546,33 @@ mod tests {
         assert!(lensfun_pinned_profile("SONY", "ILCE-7M4", "no such lens", None, None).is_none());
     }
 
+    /// A part of the image is corrected as the same place of the whole one.
+    #[test]
+    fn part_keeps_the_optical_centre() {
+        let (w, h) = (120, 80);
+        let part = |f: fn(f32) -> f32| Part { source: "test".into(), kind: Source::Custom, placement: Placement::image_center(w, h), f: Radial::from_func(|r| [f(r); 3]), lcp: None, map: None };
+        let whole = Correction::finish(w, h, Some(part(|r| 1.0 + 0.05 * r * r)), Some(part(|r| 1.0 - 0.4 * r * r)), [0.0; 3]).unwrap();
+        let r = crate::Region { x: 30, y: 6, w: 70, h: 50 };
+        let cut = whole.part(r);
+        assert_eq!((cut.width, cut.height), (r.w, r.h));
+        assert!(cut.zoom > whole.zoom, "a part inside needs less scaling: {} {}", cut.zoom, whole.zoom);
+        let (a, b) = (Correction { zoom: 1.0, ..whole.clone() }, Correction { zoom: 1.0, ..cut });
+        for (x, y) in [(0, 0), (69, 0), (35, 25), (12, 49)] {
+            let p = a.source(a.geometry.as_ref().unwrap(), (x + r.x) as f32, (y + r.y) as f32)[1];
+            let q = b.source(b.geometry.as_ref().unwrap(), x as f32, y as f32)[1];
+            assert!((p[0] - q[0] - r.x as f32).abs() < 1e-3 && (p[1] - q[1] - r.y as f32).abs() < 1e-3, "{p:?} {q:?}");
+        }
+        // light falloff alone: the same pixels
+        let (a, b) = (Correction { geometry: None, ..a }, Correction { geometry: None, ..b });
+        let mut all = vec![[0.5f32; 3]; w * h];
+        a.apply(&mut all, w, h);
+        let mut cut = vec![[0.5f32; 3]; r.w * r.h];
+        b.apply(&mut cut, r.w, r.h);
+        for (i, p) in cut.iter().enumerate() {
+            assert!((p[1] - all[(i / r.w + r.y) * w + i % r.w + r.x][1]).abs() < 1e-5);
+        }
+    }
+
     /// Embedded data of real files (free samples, raw.pixls.us); `GRAINEO_TEST_LENS_FILES` = files separated by ':'.
     #[test]
     fn embedded_of_sample_files() {
@@ -1617,5 +1675,43 @@ mod sigma_lens_tests {
         assert!(line_conflict("30mm F1.4 DC HSM | Art 013", "Sigma 30mm f/1.4 EX DC HSM"));
         assert!(!line_conflict("18-35mm F1.8 DC HSM | Art 013", "Sigma 18-35mm f/1.8 DC HSM [A]"));
         assert!(!line_conflict("SIGMA 30mm F1.4 EX DC HSM", "Sigma 30mm f/1.4 EX DC HSM"));
+    }
+}
+
+#[cfg(test)]
+mod focus_distance_tests {
+    /// A little-endian TIFF with an EXIF block that holds SubjectDistance only.
+    fn tiff(num: u32, den: u32) -> Vec<u8> {
+        let mut d = b"II*\0\x08\0\0\0".to_vec();
+        let mut ifd = |tag: u16, kind: u16, value: u32| {
+            d.extend(1u16.to_le_bytes());
+            d.extend(tag.to_le_bytes());
+            d.extend(kind.to_le_bytes());
+            d.extend(1u32.to_le_bytes());
+            d.extend(value.to_le_bytes());
+            d.extend(0u32.to_le_bytes());
+        };
+        ifd(0x8769, 4, 26);
+        ifd(0x9206, 5, 44);
+        d.extend(num.to_le_bytes());
+        d.extend(den.to_le_bytes());
+        d
+    }
+
+    #[test]
+    fn the_distance_comes_from_the_shooting_data() {
+        let dir = std::env::temp_dir().join(format!("graineo-focus-distance-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let read = |name: &str, bytes: &[u8]| {
+            let p = dir.join(name);
+            std::fs::write(&p, bytes).unwrap();
+            super::focus_distance(&p)
+        };
+        assert_eq!(read("a.dng", &tiff(35, 100)), Some(0.35));
+        assert_eq!(read("b.dng", &tiff(0, 100)), None, "0 = unknown");
+        assert_eq!(read("c.dng", &tiff(35, 0)), None);
+        assert_eq!(read("d.cr3", b"no such box"), None);
+        assert_eq!(super::focus_distance(&dir.join("missing.dng")), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

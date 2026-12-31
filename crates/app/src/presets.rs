@@ -5,7 +5,9 @@
 //! The values come from our own research (characteristics
 //! of the films or the Sigma color modes, translated into our parameter space – estimated, not
 //! measured). Filter and toning presets only affect their own part (layer mixing or
-//! color grading) and can therefore be combined with a film preset.
+//! color grading) and can therefore be combined with a film preset. What belongs to the single photo (crop, rotation,
+//! perspective, retouching, white balance, noise reduction of Sigma photos …) no look preset touches
+//! ([`with_photo_bound_from`]).
 
 use std::path::PathBuf;
 
@@ -15,7 +17,7 @@ use serde::{Deserialize, Serialize};
 /// Which settings a preset overrides.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Scope {
-    /// The whole look (everything except noise reduction, white balance preset and view)
+    /// The whole look: everything except what belongs to the single photo ([`with_photo_bound_from`])
     #[default]
     Look,
     /// Only black & white + layer mixing
@@ -45,38 +47,7 @@ impl Preset {
         let mut s = cur.clone();
         match self.scope {
             Scope::Look => {
-                s = Settings {
-                    denoise: cur.denoise,
-                    detail_fine: cur.detail_fine,
-                    detail_structure: cur.detail_structure,
-                    nr_luma: cur.nr_luma,
-                    nr_chroma: cur.nr_chroma,
-                    nr_banding: cur.nr_banding,
-                    quattro_detail: cur.quattro_detail,
-                    // binning belongs to the noise of the photo, not to a look
-                    binning: cur.binning,
-                    white_balance: cur.white_balance.clone(),
-                    wb_mult: cur.wb_mult,
-                    view: cur.view,
-                    view_gain_ev: cur.view_gain_ev,
-                    view_rescue: cur.view_rescue,
-                    // Fringe removal is a lens correction, not a look
-                    defringe_purple_amount: cur.defringe_purple_amount,
-                    defringe_purple_hue: cur.defringe_purple_hue,
-                    defringe_green_amount: cur.defringe_green_amount,
-                    defringe_green_hue: cur.defringe_green_hue,
-                    // objects removed and bitmap masks belong to the photo they were made on (as pasting): the photo
-                    // keeps its own removals, masks come along only where their rule computes them anew
-                    removals: cur.removals.clone(),
-                    // the colour checker correction calibrates camera and light of one photo, not a look
-                    chart: cur.chart.clone(),
-                    // the depth map of the fog belongs to the photo (the target keeps its own, or computes it anew)
-                    atmosphere: develop::atmosphere::Atmosphere { depth_map: cur.atmosphere.depth_map.clone(), ..p.atmosphere.clone() },
-                    local: p.local.as_ref().and_then(|d| d.for_other_photo().0),
-                    // the field of view of the wide-angle correction belongs to the photo (as pasting)
-                    wide_angle: develop::wide_angle::WideAngle { focal35: cur.wide_angle.focal35, ..p.wide_angle.clone() },
-                    ..p.clone()
-                };
+                s = with_photo_bound_from(p, cur);
             }
             Scope::Mix => {
                 develop::process::set_monochrome(&mut s, true);
@@ -109,13 +80,49 @@ impl Preset {
     }
 }
 
-/// The settings of a new own preset made from a photo: without what belongs only to that photo (objects removed,
-/// bitmap masks that cannot be computed again on another photo), as pasting does.
-pub fn own_preset_settings(s: Settings) -> Settings {
-    // the colour checker correction belongs to the camera and light of this photo
-    // (the depth map of the fog as well: it is computed anew for the photo a preset is applied to)
-    let atmosphere = develop::atmosphere::Atmosphere { depth_map: String::new(), ..s.atmosphere.clone() };
-    Settings { removals: Vec::new(), chart: None, atmosphere, local: s.local.as_ref().and_then(|d| d.for_other_photo().0), ..s }
+/// The look `preset` with everything that belongs to the single photo taken from `photo`. The only place that says what
+/// a look preset leaves alone: [`Preset::apply`] keeps it on the target (also with older presets that still hold it),
+/// [`own_preset_settings`] leaves it out of a new one.
+fn with_photo_bound_from(preset: &Settings, photo: &Settings) -> Settings {
+    // crop, rotation, perspective and retouching: the same list as for several photos at once
+    let p = crate::paste::with_geometry_and_retouching_of(preset, photo);
+    Settings {
+        denoise: photo.denoise,
+        detail_fine: photo.detail_fine,
+        detail_structure: photo.detail_structure,
+        nr_luma: photo.nr_luma,
+        nr_chroma: photo.nr_chroma,
+        nr_banding: photo.nr_banding,
+        quattro_detail: photo.quattro_detail,
+        // binning belongs to the noise of the photo, not to a look
+        binning: photo.binning,
+        // the white balance belongs to the light of the photo: mode and picked gains of Sigma photos, mode and Kelvin/tint
+        // of all others. Only Sigma's fine sliders (`wb_temp`, `wb_tint`) are relative to it and part of a look.
+        white_balance: photo.white_balance.clone(),
+        wb_mult: photo.wb_mult,
+        raw: develop::settings::RawAdjust { wb_mode: photo.raw.wb_mode.clone(), temperature: photo.raw.temperature, tint: photo.raw.tint, ..p.raw },
+        bypass: develop::settings::Bypass { white_balance: photo.bypass.white_balance, ..p.bypass },
+        view: photo.view,
+        view_gain_ev: photo.view_gain_ev,
+        view_rescue: photo.view_rescue,
+        // Fringe removal is a lens correction, not a look
+        defringe_purple_amount: photo.defringe_purple_amount,
+        defringe_purple_hue: photo.defringe_purple_hue,
+        defringe_green_amount: photo.defringe_green_amount,
+        defringe_green_hue: photo.defringe_green_hue,
+        // the colour checker correction calibrates camera and light of one photo, not a look
+        chart: photo.chart.clone(),
+        // the depth map of the fog belongs to the photo (the target keeps its own, or computes it anew)
+        atmosphere: develop::atmosphere::Atmosphere { depth_map: photo.atmosphere.depth_map.clone(), ..p.atmosphere },
+        // bitmap masks come along only where their rule computes them anew (as pasting)
+        local: p.local.as_ref().and_then(|d| d.for_other_photo().0),
+        ..p
+    }
+}
+
+/// The settings of a new own preset made from a photo: without what belongs only to that photo.
+pub fn own_preset_settings(s: &Settings) -> Settings {
+    with_photo_bound_from(s, &Settings::default())
 }
 
 /// New user recipe from the current film settings (scope film).
@@ -231,7 +238,7 @@ mod recipe_tests {
         assert_eq!((none.exposure, none.chart.is_none()), (0.5, true));
         let own = p.apply(&Settings { chart: Some(chart(0.8)), ..Settings::default() });
         assert_eq!(own.chart.map(|c| c.matrix[0][0]), Some(0.8));
-        assert!(own_preset_settings(p.settings.clone()).chart.is_none());
+        assert!(own_preset_settings(&p.settings).chart.is_none());
     }
 
     #[test]
@@ -264,7 +271,7 @@ mod recipe_tests {
             let d = s.local.as_ref().expect("subject mask comes along as its rule");
             assert_eq!(d.layers.len(), 1);
         };
-        let made = own_preset_settings(photo.clone());
+        let made = own_preset_settings(&photo);
         assert!(made.removals.is_empty());
         assert_eq!(made.exposure, 0.4);
         check(&made);
@@ -278,13 +285,51 @@ mod recipe_tests {
         check(&Settings { removals: Vec::new(), ..applied });
     }
 
+    /// Crop, rotation, perspective, retouching and white balance stay with the photo: a new own preset holds none of
+    /// them, and an older preset that still does changes nothing of them on the photo it is applied to.
+    #[test]
+    fn geometry_retouching_and_white_balance_stay_with_the_photo() {
+        use develop::spots::{RedEye, Spot};
+        let spot = |x: f32| Spot { clone: true, center: [x, 0.5], source: [0.6, 0.6], radius: 0.02, opacity: 1.0 };
+        let eye = |x: f32| RedEye { center: [x, 0.4], size: [0.01, 0.01], angle: 0.0, density: 1.0, darken: 0.5 };
+        let photo = |v: f32, focal35: f32| {
+            let mut s = Settings { crop: [0.5, 0.5, v, v], crop_angle: v, perspective_v: v, perspective_h: -v, rotate: (v * 10.0) as u8 % 4, ..Settings::default() };
+            s.wide_angle = develop::wide_angle::WideAngle { on: true, amount: v, focal35, ..Default::default() };
+            s.spots = vec![spot(v)];
+            s.red_eyes = vec![eye(v)];
+            s.raw.wb_mode = "custom".into();
+            (s.raw.temperature, s.raw.tint) = (3000.0 + 1000.0 * v, v);
+            s
+        };
+        let bound = |s: &Settings| {
+            (
+                (s.crop, s.crop_angle, s.perspective_v, s.perspective_h, s.perspective_guides.clone(), s.wide_angle.clone(), s.rotate),
+                (s.spots.clone(), s.red_eyes.clone(), s.removals.clone()),
+                (s.raw.wb_mode.clone(), s.raw.temperature, s.raw.tint),
+            )
+        };
+        let source = Settings { exposure: 0.4, ..photo(0.7, 14.0) };
+        let made = own_preset_settings(&source);
+        assert_eq!(made.exposure, 0.4);
+        assert_eq!(bound(&made), bound(&Settings::default()));
+        let old = Preset { name: "alt".into(), settings: source, scope: Scope::Look, hint: String::new() };
+        let new = Preset { settings: made, ..old.clone() };
+        for target in [Settings::default(), photo(0.9, 24.0)] {
+            for p in [&old, &new] {
+                let applied = p.apply(&target);
+                assert_eq!(applied.exposure, 0.4);
+                assert_eq!(bound(&applied), bound(&target));
+            }
+        }
+    }
+
     /// The depth map of the fog belongs to the photo it was computed for: a new preset holds none, applying one keeps
     /// the target's own map (also for older presets and the hover preview, which use `apply`).
     #[test]
     fn the_depth_map_of_the_fog_stays_with_its_photo() {
         let fog = |map: &str| develop::atmosphere::Atmosphere { amount: 0.5, depth_map: map.into(), ..Default::default() };
         let photo = Settings { atmosphere: fog("sha256:aaaa"), ..Settings::default() };
-        let made = own_preset_settings(photo.clone());
+        let made = own_preset_settings(&photo);
         assert_eq!((made.atmosphere.amount, made.atmosphere.depth_map.as_str()), (0.5, ""));
         let old = Preset { name: "alt".into(), settings: photo, scope: Scope::Look, hint: String::new() };
         let applied = old.apply(&Settings { atmosphere: fog("sha256:bbbb"), ..Settings::default() });

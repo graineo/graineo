@@ -92,6 +92,13 @@ pub fn set(path: &Path, n: Notice) {
     v.push(n);
 }
 
+/// Another photo may have this path now.
+pub fn forget(path: &Path) {
+    if let Some(m) = STORE.lock().unwrap().as_mut() {
+        m.remove(path);
+    }
+}
+
 /// The condition `kind` no longer applies to the photo.
 pub fn clear(path: &Path, kind: Kind) {
     let mut g = STORE.lock().unwrap();
@@ -132,10 +139,10 @@ pub fn merged_open_error(path: &Path) -> Option<String> {
             // short enough for the line in the image: the first two names and how many more
             let all: Vec<&str> = names.split(", ").collect();
             let shown = if all.len() > 2 { format!("{}, {} … +{}", all[0], all[1], all.len() - 2) } else { names.to_string() };
-            crate::trf!("Quelle der HDR-Reihe nicht erreichbar: {a}", a = shown)
+            crate::trf!("Quelle der Reihe nicht erreichbar: {a}", a = shown)
         }
-        None if error.starts_with(rawdev::merged::UNREADABLE) => crate::tr("HDR-Rezept nicht lesbar – es wird nicht überschrieben").to_string(),
-        None if error.ends_with(": Quelle fehlt") => crate::tr("Referenzbild der HDR-Reihe nicht erreichbar").to_string(),
+        None if error.starts_with(rawdev::merged::UNREADABLE) => crate::tr("Rezept nicht lesbar – es wird nicht überschrieben").to_string(),
+        None if error.ends_with(": Quelle fehlt") => crate::tr("Referenzbild der Reihe nicht erreichbar").to_string(),
         None => crate::menu::i18n::tr_msg(error).to_string(),
     })
 }
@@ -175,6 +182,11 @@ pub fn unreadable(detail: &str) -> Notice {
 }
 
 pub fn open_failed(error: &str) -> Notice {
+    if let Some(state) = engine::jobs::gone(error) {
+        // the drive went away while the app ran: said as for a photo the library knows to be unreachable (it goes
+        // when the photo opens, like every failed opening)
+        return Notice { spec: Spec::OpenFailed(error.to_string()), kind: Kind::OpenFailed, ..original(state) };
+    }
     if error.contains(raw::NIKON_HE) {
         // a known gap of the decoder, not a broken file: say what it is and what still works
         return Notice {
@@ -242,12 +254,13 @@ pub fn unknown_camera_advice() -> String {
     crate::tr("Bis zum nächsten Update: mit dem kostenlosen Adobe DNG Converter in DNG umwandeln – DNG öffnet graineo sofort.").to_string()
 }
 
-/// Short reason instead of "<format> – lässt sich hier nicht entwickeln" when the photo uses a known unsupported
+/// Short reason instead of "<format> – lässt sich hier nicht entwickeln" when the file is not there, or the photo uses a known unsupported
 /// variant of its format (Nikon High Efficiency NEF) or a camera the decoder does not know yet; `None` otherwise.
 pub fn unsupported_text(path: &Path) -> Option<String> {
     let g = STORE.lock().unwrap();
     let v = g.as_ref()?.get(path)?;
     v.iter().find_map(|n| match &n.spec {
+        Spec::OpenFailed(t) if engine::jobs::gone(t).is_some() => engine::jobs::gone(t).map(crate::state_message),
         Spec::OpenFailed(t) if t.contains(raw::NIKON_HE) => Some(crate::tr("NEF-Kompression „Hohe Effizienz“ – noch nicht unterstützt").to_string()),
         Spec::Unreadable(t) if t.contains(raw::DAMAGED) => Some(crate::tr("Datei beschädigt oder unvollständig").to_string()),
         Spec::OpenFailed(t) if t.contains(raw::UNSUPPORTED_FORMAT) => Some(crate::tr("Format wird noch nicht unterstützt – Vorschau aus der Datei").to_string()),
@@ -362,7 +375,7 @@ mod tests {
         {
             let _de = TestLanguage::set(Language::De);
             set(p, damaged(&d));
-            set(q, sigma_exact(crate::menu::i18n::de("Die Berechnung hat zu lange gedauert. graineo zeigt die eigene Entwicklung; beim nächsten Öffnen wird es erneut versucht.")));
+            set(q, sigma_exact(crate::menu::i18n::de("Die Berechnung hat zu lange gedauert. graineo zeigt die schnelle Vorschau; beim nächsten Öffnen wird es erneut versucht.")));
             let n = get(p);
             assert_eq!(n[0].short, "Beschädigt · 90 % gerettet");
             assert_eq!(n[0].title, "Datei beschädigt");
@@ -400,5 +413,27 @@ mod tests {
         let n = damaged(&develop::damaged::Damage { intact: 0.22, estimated: 0.78, missing: 0.0, read: [0.22, 1.0, 1.0], grey: Vec::new() });
         assert!(n.short.contains("22 %"), "{}", n.short);
         assert!(n.detail.contains("78 %"), "{}", n.detail);
+    }
+
+    /// A photo whose drive went away after the list was read: the text says that, not that its format cannot be developed.
+    #[test]
+    fn a_file_that_is_not_there_is_not_called_undevelopable() {
+        let p = Path::new("/nicht/da/weg.dng");
+        for (state, text) in [(1, "Datei fehlt – gelöscht oder verschoben"), (2, "Original nicht erreichbar")] {
+            set(p, open_failed(&format!("original gone {state}: No such file or directory (os error 2)")));
+            assert_eq!(unsupported_text(p).as_deref(), Some(text));
+            assert_eq!(get(p)[0].short, text);
+        }
+        set(p, open_failed("raw: something else"));
+        assert_eq!(unsupported_text(p), None);
+        clear(p, Kind::OpenFailed);
+        // the worker's side: the file is gone, or its folder
+        let d = sysdirs::temp_dir().join(format!("graineo-gone-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        assert_eq!(library::location::original_gone(&d.join("a.dng")), Some(1));
+        assert_eq!(library::location::original_gone(&d.join("weg/a.dng")), Some(2));
+        std::fs::write(d.join("a.dng"), b"x").unwrap();
+        assert_eq!(library::location::original_gone(&d.join("a.dng")), None);
+        std::fs::remove_dir_all(&d).unwrap();
     }
 }

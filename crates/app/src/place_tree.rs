@@ -173,7 +173,26 @@ pub(super) fn remembered_name(n: &str) -> &str {
     n.split_once(NAME_MARK).map_or(n, |(_, name)| name)
 }
 
+/// The key in a remembered value.
+pub(super) fn remembered_key(n: &str) -> &str {
+    n.split_once(NAME_MARK).map_or(n, |(key, _)| key)
+}
+
 impl Facets {
+    /// A remembered place no photo has, as an entry of its column (`Facets::choose_absent`).
+    pub(super) fn add_absent_place(&mut self, k: usize, text: &str) {
+        let (key, name) = (remembered_key(text).to_string(), remembered_name(text).to_string());
+        self.names[k].push(name);
+        match flat(k) {
+            Some(i) => self.places.keys[i].push(key),
+            None => {
+                self.places.chains.push(vec![self.places.paths.len() as u32]);
+                self.places.paths.push(key.split(" > ").map(|p| (p != geo::MISSING).then(|| p.to_string())).collect());
+                self.places.ids.push(key);
+            }
+        }
+    }
+
     /// Name of an entry of the tree.
     pub(super) fn place_name(&self, v: u32) -> String {
         if self.places.no_country(v) { crate::tr("Land nicht angegeben").to_string() } else { self.names[PLACE_COL].get(v as usize).cloned().unwrap_or_default() }

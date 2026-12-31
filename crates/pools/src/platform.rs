@@ -409,6 +409,26 @@ pub fn performance_cores() -> Option<usize> {
     physical_cores()
 }
 
+/// Frees `v` so that its memory is there for the whole system at once. The allocator of macOS keeps large blocks it was
+/// given back for the next allocations, and they count as taken: after work on large pictures as much again as what is
+/// in use (measured in a focus stack: 2.9 GB taken, 1.5 GB in use). Elsewhere this is `drop`.
+pub fn give_back<T: Copy>(mut v: Vec<T>) {
+    #[cfg(target_os = "macos")]
+    {
+        // SAFETY: a value of the system
+        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) }.max(4096) as usize;
+        let from = (v.as_mut_ptr() as usize).next_multiple_of(page);
+        let to = (v.as_mut_ptr() as usize + v.capacity() * size_of::<T>()) / page * page;
+        v.clear();
+        if to > from {
+            // SAFETY: whole pages of the block of `v`, which nothing reads any more; a page that is written again later
+            // (by the next owner of the block) keeps what is written
+            unsafe { libc::madvise(from as *mut libc::c_void, to - from, libc::MADV_FREE_REUSABLE) };
+        }
+    }
+    drop(v);
+}
+
 /// Memory the system can hand out now without swapping (cheap; for decisions while working). `None` where unknown.
 /// Test hook `GRAINEO_FAKE_FREE_MEM=<GB>` (only with `GRAINEO_DATA_DIR`).
 pub fn memory_available_now() -> Option<u64> {

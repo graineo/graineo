@@ -621,6 +621,11 @@ impl Browser {
         Some(unsafe { d.isLocked() })
     }
 
+    /// A system library that is missing for cameras: never on the Mac (see `camera_browser::Browser::missing`).
+    pub fn missing(&self) -> Option<String> {
+        None
+    }
+
     /// The cameras with their states (only reads; [`Browser::tick`] does the work).
     pub fn rows(&self) -> Vec<Row> {
         self.shared.with(|v| {

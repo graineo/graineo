@@ -26,7 +26,7 @@ mod place_tree;
 
 #[path = "library_facets_build.rs"]
 mod facets_build;
-pub use facets_build::{inputs_fingerprint, Builder as FacetsBuilder};
+pub use facets_build::{inputs_fingerprint, Builder as FacetsBuilder, Texts};
 
 #[cfg(test)]
 #[path = "library_facets_bench.rs"]
@@ -41,9 +41,9 @@ pub fn aesthetic_band(rank: u8) -> usize {
     AESTHETIC_BANDS.iter().position(|b| rank >= b.1).unwrap_or(AESTHETIC_BANDS.len() - 1)
 }
 
-pub const CATEGORIES: [&str; N] = ["Kamera", "Objektiv", "Jahr", "Stichwort", "Ästhetik", "Format", "Etikett", "Sterne", "Person", "Monat", "Tag im Monat", "Wochentag", "Tageszeit", "Ort", "Land", "Region", "Stadt"];
+pub const CATEGORIES: [&str; N] = ["Kamera", "Objektiv", "Jahr", "Stichwort", "Ästhetik", "Format", "Etikett", "Sterne", "Person", "Monat", "Tag im Monat", "Wochentag", "Tageszeit", "Ort", "Land", "Region", "Stadt", "Titel", "Urheber", "Credit"];
 /// Number of columns
-const N: usize = 17;
+const N: usize = 20;
 const WEEKDAY_COL: usize = 11;
 const TIME_COL: usize = 12;
 pub(super) const KEYWORD_COL: usize = 3;
@@ -52,6 +52,10 @@ const PERSON_COL: usize = 8;
 const PLACE_COL: usize = 13;
 /// Country, region and city as flat columns (levels of `library::geo`)
 const PLACE_LEVEL_COLS: [usize; 3] = [14, 15, 16];
+/// Columns of the descriptive texts of a photo (`library::text_fields`), read only while one of them is used
+const TEXT_COLS: [usize; 3] = [17, 18, 19];
+/// The fields of [`TEXT_COLS`]
+pub const TEXT_FIELDS: [library::meta_fields::FieldId; 3] = [library::meta_fields::FieldId::Title, library::meta_fields::FieldId::Creator, library::meta_fields::FieldId::Credit];
 /// Columns known before 1.12.3: an older version stops at a remembered value of a later one (`library_view_memory.rs`)
 pub const COLUMNS_BEFORE_1_12_3: usize = 14;
 pub const RANGES: [&str; 4] = ["Blende", "Brennweite", "ISO", "Zeit"];
@@ -60,6 +64,18 @@ const NO_VALUE: u32 = u32::MAX;
 pub const HEIGHT: f32 = 180.0;
 /// Minimum width of a column: it determines how many (3 to 6) fit side by side
 const MIN_COLUMN_W: f32 = 170.0;
+
+/// Widest column of a saved filter with few columns (its counts stand at the right edge)
+const MAX_OWN_COLUMN_W: f32 = 420.0;
+/// Most columns of a saved filter
+const MAX_OWN_COLUMNS: usize = 6;
+
+/// A change of the number of columns of a saved filter.
+#[derive(Clone, Copy)]
+enum Count {
+    Add,
+    Remove(usize),
+}
 
 /// What a column shows: an attribute with a value list or a range slider (aperture, focal length, ISO, shutter speed).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -91,9 +107,12 @@ const ALL_SLOTS: [Slot; N + 4] = [
     Slot::Cat(14),
     Slot::Cat(15),
     Slot::Cat(16),
+    Slot::Cat(17),
+    Slot::Cat(18),
+    Slot::Cat(19),
 ];
 /// IDs for `settings.json` (`metadata_columns`), same order as [`ALL_SLOTS`]
-const SLOT_IDS: [&str; N + 4] = ["camera", "lens", "year", "keyword", "person", "quality", "format", "label", "stars", "aperture", "focal_length", "iso", "shutter", "month", "day", "weekday", "time", "place", "country", "region", "city"];
+const SLOT_IDS: [&str; N + 4] = ["camera", "lens", "year", "keyword", "person", "quality", "format", "label", "stars", "aperture", "focal_length", "iso", "shutter", "month", "day", "weekday", "time", "place", "country", "region", "city", "title", "creator", "credit"];
 const DEFAULT_SLOTS: [Slot; 4] = [Slot::Cat(0), Slot::Cat(1), Slot::Cat(2), Slot::Cat(3)];
 
 impl Slot {
@@ -116,7 +135,7 @@ impl Slot {
         self.offered_in(crate::browser::ACTIVE)
     }
     fn offered_in(self, browser: bool) -> bool {
-        !browser || !matches!(self, Slot::Cat(k) if matches!(k, KEYWORD_COL | PERSON_COL | AESTHETIC_COL) || place_tree::is_place_col(k))
+        !browser || !matches!(self, Slot::Cat(k) if matches!(k, KEYWORD_COL | PERSON_COL | AESTHETIC_COL) || TEXT_COLS.contains(&k) || place_tree::is_place_col(k))
     }
 }
 
@@ -273,6 +292,12 @@ pub struct Facets {
     search: [String; N],
     /// Column contents from left to right (more than shown stays remembered)
     slots: Vec<Slot>,
+    /// `Some`: a saved filter shows exactly its own columns ([`Self::slots`]); here wait the user's usual ones
+    usual_slots: Option<Vec<Slot>>,
+    /// how many columns were drawn last
+    shown: usize,
+    /// the [`TEXT_COLS`] were read, at this generation of the stored texts (`None`: not read, the columns are empty)
+    pub texts: Option<u64>,
     /// keyword column: keyword ID and "has a parent" per value (the keywords are managed here)
     kw_ids: Vec<(i64, bool)>,
     /// keyword column: the parent term per value (index into `names[3]`), for the hierarchy (Orte › Italien › Rom)
@@ -381,7 +406,15 @@ impl Facets {
     }
 
     /// Restore the selection captured with [`Self::remember`] (names that no longer exist are dropped).
+    #[cfg(test)]
     pub fn restore(&mut self, g: &Remembered) {
+        self.restore_keeping(g, &Remembered::default());
+    }
+
+    /// [`Self::restore`], where the values in `keep` (those of a saved filter) stay chosen even if no photo has them:
+    /// a filter for "Island" shows nothing in a library without Island, not everything.
+    pub fn restore_keeping(&mut self, g: &Remembered, keep: &Remembered) {
+        let kept = |list: &[(usize, String)], k: usize, n: &str| list.iter().any(|(c, x)| *c == k && x == n);
         // (a column of a later version is not known here)
         for (k, n) in g.0.iter().filter(|(k, _)| *k < N) {
             if n == "\u{0}ohne" {
@@ -391,19 +424,40 @@ impl Facets {
                     Some(v) => {
                         self.selection[*k].insert(v);
                     }
-                    None => self.choose_name(*k, n),
+                    None if self.names[*k].iter().any(|x| x == n) || !kept(&keep.0, *k, n) => self.choose_name(*k, n),
+                    None => self.choose_absent(*k, n),
                 }
+            } else if kept(&keep.0, *k, n) && !self.has_value(*k, n) {
+                self.choose_absent(*k, n);
             } else {
                 self.choose_name(*k, n);
             }
         }
-        for (k, n) in &g.1 {
+        for (k, n) in g.1.iter().filter(|(k, _)| *k < RANGES.len()) {
             if n == "\u{0}ohne" {
                 self.band_selection[*k].insert(NO_VALUE);
             } else if let Some(i) = self.bands[*k].iter().position(|b| b.key() == n) {
                 self.band_selection[*k].insert(i as u32);
+            } else if let Some(b) = Some(n).filter(|n| kept(&keep.1, *k, n)).and_then(|n| band_named(*k, n)) {
+                self.band_selection[*k].insert(self.bands[*k].len() as u32);
+                self.bands[*k].push(b);
             }
         }
+    }
+
+    fn has_value(&self, k: usize, name: &str) -> bool {
+        if place_tree::is_place_col(k) { self.find_place(k, name).is_some() } else { self.names[k].iter().any(|n| n == name) }
+    }
+
+    /// Choose a value no photo has; its row shows 0 and goes when it is no longer chosen.
+    fn choose_absent(&mut self, k: usize, name: &str) {
+        let v = self.names[k].len() as u32;
+        if place_tree::is_place_col(k) {
+            self.add_absent_place(k, name);
+        } else {
+            self.names[k].push(name.to_string());
+        }
+        self.selection[k].insert(v);
     }
 
     pub fn active(&self) -> bool {
@@ -413,6 +467,48 @@ impl Facets {
     pub fn reset(&mut self) {
         self.selection = Default::default();
         self.band_selection = Default::default();
+    }
+
+    /// Show exactly these columns (IDs, those of a saved filter), or `None`: the user's usual ones, filled up to the
+    /// width. Columns not offered here are left out; if none is left, the usual ones stay.
+    pub fn set_own_columns(&mut self, ids: Option<&[String]>) {
+        let mut own: Vec<Slot> = Vec::new();
+        for s in ids.unwrap_or_default().iter().filter_map(|k| Slot::from_slot_id(k)).filter(|s| s.offered()) {
+            if !own.contains(&s) {
+                own.push(s);
+            }
+        }
+        if own.is_empty() {
+            if let Some(usual) = self.usual_slots.take() {
+                self.slots = usual;
+            }
+            return;
+        }
+        let before = std::mem::replace(&mut self.slots, own);
+        self.usual_slots.get_or_insert(before);
+    }
+
+    /// The columns of the saved filter as they are now (`None`: the usual ones show).
+    pub fn own_columns(&self) -> Option<Vec<String>> {
+        self.usual_slots.is_some().then(|| self.slots.iter().map(|s| s.slot_id().to_string()).collect())
+    }
+
+    /// The columns on the screen, from left to right.
+    pub fn columns_on_screen(&self) -> Vec<String> {
+        let n = if self.usual_slots.is_some() { self.slots.len() } else { self.shown };
+        self.slots.iter().take(n).map(|s| s.slot_id().to_string()).collect()
+    }
+
+    /// Does a column of the descriptive texts filter, or (`open`: the columns show) stand on the screen?
+    pub fn wants_texts(&self, open: bool) -> bool {
+        TEXT_COLS.iter().any(|&k| !self.selection[k].is_empty() || open && self.slots.iter().take(self.shown).any(|s| *s == Slot::Cat(k)))
+    }
+
+    /// The typed column searches and the columns shown go on in filters built anew.
+    pub fn take_view(&mut self, from: &mut Facets) {
+        self.search = std::mem::take(&mut from.search);
+        self.anchor = std::mem::take(&mut from.anchor);
+        self.shown = from.shown;
     }
 
     /// Clear the selection of the one column titled `title` (its chip's × in the filter block).
@@ -476,10 +572,96 @@ pub fn remembered_columns(r: &Remembered) -> Vec<(&'static str, String)> {
     for (k, n) in r.0.iter().filter(|(k, _)| *k < N) {
         add(CATEGORIES[*k], shown(if place_tree::is_place_col(*k) { place_tree::remembered_name(n) } else { n }, false));
     }
-    for (k, n) in &r.1 {
+    for (k, n) in r.1.iter().filter(|(k, _)| *k < RANGES.len()) {
         add(RANGES[*k], shown(n, true));
     }
     out
+}
+
+/// Does a remembered selection filter by one of the descriptive texts?
+pub fn texts_remembered(r: &Remembered) -> bool {
+    r.0.iter().any(|(k, _)| TEXT_COLS.contains(k))
+}
+
+/// Is one of these columns (IDs) a descriptive text?
+pub fn texts_among(ids: &[String]) -> bool {
+    ids.iter().filter_map(|k| Slot::from_slot_id(k)).any(|s| TEXT_COLS.iter().any(|&k| s == Slot::Cat(k)))
+}
+
+/// Title (translation key) of a column by its ID; `None`: not known or not offered here.
+pub fn column_title(id: &str) -> Option<&'static str> {
+    Slot::from_slot_id(id).filter(|s| s.offered()).map(Slot::title)
+}
+
+/// Is a remembered value (`range`: of a number list) of a column this version knows?
+pub fn column_known(k: usize, range: bool) -> bool {
+    k < if range { RANGES.len() } else { N }
+}
+
+/// A remembered value without what only its display needs (the spelling of a place), for comparing.
+pub fn value_identity(k: usize, n: &str) -> &str {
+    if place_tree::is_place_col(k) { place_tree::remembered_key(n) } else { n }
+}
+
+/// The remembered values column by column, to read without the column's title where they speak for themselves
+/// ("f/2,8", "Juli", "Kamera: (ohne)"): (column, number list?, title as translation key, values, spoken values).
+pub fn remembered_parts(r: &Remembered) -> Vec<(usize, bool, &'static str, String, String)> {
+    let mut out: Vec<(usize, bool, &'static str, Vec<String>)> = Vec::new();
+    for (range, list) in [(false, &r.0), (true, &r.1)] {
+        for (k, n) in list.iter().filter(|(k, _)| column_known(*k, range)) {
+            let none = n == "\u{0}ohne";
+            let text = match range {
+                _ if none => crate::tr("(ohne)").to_string(),
+                true => band_named(*k, n).map_or_else(|| n.clone(), |b| b.text),
+                false if place_tree::is_place_col(*k) => place_tree::remembered_name(n).to_string(),
+                false => value_name(*k, n.clone()),
+            };
+            match out.iter_mut().find(|p| p.0 == *k && p.1 == range) {
+                Some(p) => p.3.push(text),
+                None => out.push((*k, range, if range { RANGES[*k] } else { CATEGORIES[*k] }, vec![text])),
+            }
+        }
+    }
+    out.into_iter()
+        .map(|(k, range, title, values)| {
+            let none = values.iter().any(|v| v == crate::tr("(ohne)"));
+            let text = values_text(values);
+            // a bare number says nothing by itself
+            let spoken = match (range, k) {
+                (true, 2) if !none => format!("ISO {text}"),
+                (false, 10) => format!("{}: {text}", crate::tr(title)),
+                _ if none => format!("{}: {text}", crate::tr(title)),
+                _ => text.clone(),
+            };
+            (k, range, title, text, spoken)
+        })
+        .collect()
+}
+
+/// Row of number list `k` by its remembered name (`iso:200`, `shutter:1/900`).
+fn band_named(k: usize, name: &str) -> Option<Band> {
+    let v = name.strip_prefix(FIELDS[k])?.strip_prefix(':')?;
+    let v = match v.split_once('/') {
+        Some((a, b)) => a.parse::<f64>().ok()? / b.parse::<f64>().ok()?,
+        None => v.parse().ok()?,
+    };
+    (v.is_finite() && v > 0.0).then(|| band_of(k, band_key(k, v)))
+}
+
+/// Display form of a value of a column that is no place.
+fn value_name(k: usize, name: String) -> String {
+    match k {
+        9 => crate::library_ui::month_name(&format!("0000-{name}")),
+        WEEKDAY_COL => weekday_name(name.parse().unwrap_or(0)).to_string(),
+        TIME_COL => time_of_day_name(name.parse().unwrap_or(9)).to_string(),
+        1 => crate::cell_info::lens_label(&name),
+        6 => match library::label_names::from_search_key(&name) {
+            Some(0) => crate::tr("Keine").to_string(),
+            Some(n) => crate::label_names_ui::short(n, 18),
+            None => name,
+        },
+        _ => name,
+    }
 }
 
 /// Most values a column lists.
@@ -605,7 +787,7 @@ impl Facets {
         v.sort_by(|a, b| {
             let (ao, bo) = (a.0 == NO_VALUE, b.0 == NO_VALUE);
             ao.cmp(&bo).then_with(|| match k {
-                14..=16 => library::search::fold_text(&self.name(k, a.0)).cmp(&library::search::fold_text(&self.name(k, b.0))).then(a.0.cmp(&b.0)),
+                14..=19 => library::search::fold_text(&self.name(k, a.0)).cmp(&library::search::fold_text(&self.name(k, b.0))).then(a.0.cmp(&b.0)),
                 0 | 1 | 5 | PERSON_COL => self.name(k, a.0).to_lowercase().cmp(&self.name(k, b.0).to_lowercase()),
                 2 => self.name(k, b.0).cmp(&self.name(k, a.0)),
                 9 | 10 | WEEKDAY_COL => self.name(k, a.0).cmp(&self.name(k, b.0)),
@@ -671,19 +853,7 @@ impl Facets {
         if value == NO_VALUE {
             return name;
         }
-        match k {
-            PLACE_COL => self.place_name(value),
-            9 => crate::library_ui::month_name(&format!("0000-{name}")),
-            WEEKDAY_COL => weekday_name(name.parse().unwrap_or(0)).to_string(),
-            TIME_COL => time_of_day_name(name.parse().unwrap_or(9)).to_string(),
-            1 => crate::cell_info::lens_label(&name),
-            6 => match library::label_names::from_search_key(&name) {
-                Some(0) => crate::tr("Keine").to_string(),
-                Some(n) => crate::label_names_ui::short(n, 18),
-                None => name,
-            },
-            _ => name,
-        }
+        if k == PLACE_COL { self.place_name(value) } else { value_name(k, name) }
     }
 
     /// Selection as search text in the app's own syntax (for smart collections). Text columns (camera, lens, keyword,
@@ -698,6 +868,10 @@ impl Facets {
         for k in 0..N {
             if self.selection[k].contains(&NO_VALUE) {
                 return Err(crate::tr("„(ohne)“ lässt sich nicht als Regel sichern").to_string());
+            }
+            // the search has no field for these
+            if TEXT_COLS.contains(&k) && !self.selection[k].is_empty() {
+                return Err(crate::trf!("„{a}“ lässt sich nicht als Regel sichern", a = crate::tr(CATEGORIES[k])));
             }
             let mut values: Vec<String> = Vec::new();
             for w in &self.selection[k] {
@@ -771,8 +945,22 @@ impl Facets {
             Some(j) => self.slots.swap(i, j),
             None => self.slots[i] = new_val,
         }
-        let ids: Vec<&str> = self.slots.iter().map(|s| s.slot_id()).collect();
-        library::settings::set("metadata_columns", serde_json::json!(ids));
+        // (the columns of a saved filter are remembered with the view, `library_view_memory.rs`)
+        if self.usual_slots.is_none() {
+            let ids: Vec<&str> = self.slots.iter().map(|s| s.slot_id()).collect();
+            library::settings::set("metadata_columns", serde_json::json!(ids));
+        }
+    }
+
+    /// Take column `i` away, or add one at the end (only while a saved filter shows its own columns).
+    fn change_count(&mut self, change: Count) {
+        match change {
+            Count::Remove(i) if self.slots.len() > 1 => {
+                self.slots.remove(i);
+            }
+            Count::Add => self.fill_slots(self.slots.len() + 1),
+            _ => {}
+        }
     }
 
     /// Draw columns: 3 to 6 equally wide columns across the full width (no horizontal scrolling), at the top
@@ -782,18 +970,33 @@ impl Facets {
         let gap = 6.0;
         let total = ui.available_width();
         let n = (((total + gap) / (MIN_COLUMN_W + gap)).floor() as usize).clamp(3, 6);
-        self.fill_slots(n);
+        // a saved filter: only its own columns, wider
+        let own = self.usual_slots.is_some();
+        let n = if own { n.min(self.slots.len()) } else { n };
+        if !own {
+            self.fill_slots(n);
+        }
+        self.shown = n;
         let w = ((total - gap * (n as f32 - 1.0)) / n as f32).floor();
+        let w = if own { w.min(MAX_OWN_COLUMN_W) } else { w };
+        let mut count = None;
         let mut swap: Option<(usize, Slot)> = None;
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
             for i in 0..n {
-                changed |= self.column(ui, i, w, &mut swap);
+                changed |= self.column(ui, i, w, &mut swap, &mut count);
             }
         });
         if let Some((i, new_val)) = swap {
             self.set_slot(i, new_val);
         }
+        let n = match count {
+            Some(c) => {
+                self.change_count(c);
+                n.min(self.slots.len())
+            }
+            None => n,
+        };
         // Filters on attributes that are currently in no column stay visible and can be cleared
         let hidden: Vec<Slot> = ALL_SLOTS.iter().copied().filter(|s| !self.slots[..n].contains(s) && self.slot_active(*s)).collect();
         // only when there are such filters: an empty row left a larger gap below the columns than at the
@@ -819,8 +1022,9 @@ impl Facets {
     /// One metadata column (clear order, nothing glued together): on its own ground with 8 pt
     /// padding the head (column choice and – with a selection – ✕), 6 pt below the search field (a framed field with a
     /// magnifier), 6 pt below the list.
-    fn column(&mut self, ui: &mut egui::Ui, i: usize, w: f32, swap: &mut Option<(usize, Slot)>) -> bool {
+    fn column(&mut self, ui: &mut egui::Ui, i: usize, w: f32, swap: &mut Option<(usize, Slot)>, count: &mut Option<Count>) -> bool {
         let slot = self.slots[i];
+        let (own, columns) = (self.usual_slots.is_some(), self.slots.len());
         let mut changed = false;
         let (frame, _) = ui.allocate_exact_size(egui::vec2(w, HEIGHT), egui::Sense::hover());
         ui.painter().rect_filled(frame, lr::RADIUS_INNER, lr::GROUP_FILL());
@@ -846,6 +1050,15 @@ impl Facets {
                         for sl in sorted_slots() {
                             if ui.selectable_label(sl == slot, crate::tr(sl.title())).clicked() {
                                 *swap = Some((i, sl));
+                            }
+                        }
+                        if own {
+                            ui.separator();
+                            if columns < MAX_OWN_COLUMNS && ui.selectable_label(false, crate::tr("Spalte hinzufügen")).clicked() {
+                                *count = Some(Count::Add);
+                            }
+                            if columns > 1 && ui.selectable_label(false, crate::tr("Spalte entfernen")).clicked() {
+                                *count = Some(Count::Remove(i));
                             }
                         }
                     });
@@ -888,6 +1101,13 @@ impl Facets {
             column_search(ui, &mut self.search[k], id, w);
         }
         ui.add_space(COLUMN_GAP);
+        if TEXT_COLS.contains(&k) && self.texts.is_none() {
+            ui.horizontal(|ui| {
+                ui.add_space(ROW_PAD);
+                ui.label(egui::RichText::new(crate::tr("wird gelesen …")).size(10.5).color(lr::TEXT_DIM()));
+            });
+            return false;
+        }
         let pattern = self.search[k].trim().to_lowercase();
         let numbers: Vec<(u32, usize)> = if pattern.is_empty() {
             self.numbers[k].clone()
@@ -1226,7 +1446,7 @@ pub(crate) mod tests {
 
     fn row(focal: f64, time: f64, iso: u32, aperture: f64) -> Row {
         Row {
-            image: 1, file: 1, folder: 1, name: "a.jpg".into(), format: "JPG".into(), copy: None, stars: 0, flag: 0, label: 0, status: 0, camera: None, capture: None,
+            image: 1, file: 1, folder: 1, name: "a.jpg".into(), format: "JPG".into(), copy: None, stars: 0, flag: 0, label: 0, status: 0, camera: None, capture: None, capture_detail: Default::default(),
             run: None, size: None, mtime: None, width: None, height: None, orientation: None, lens: None, aperture: Some(aperture), focal: Some(focal),
             iso: Some(iso as i64), time: Some(time), ai_quality: None, aesthetic: None, aesthetic_ranks: Default::default(), changed: None, imported: None, from_lightroom: false, sidecar_jpeg: None, jpeg_for: None, place: None, geo: None,
         }

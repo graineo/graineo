@@ -130,9 +130,10 @@ impl LibraryView {
     pub(super) fn jump_to_chapter(&mut self, id: i64) {
         let Some(s) = self.sequence() else { return };
         let pos = self.visible.iter().position(|&i| self.rows.get(i).is_some_and(|z| s.group(z.image) == Group::Chapter(id)));
-        let top = pos.and_then(|p| self.grid_rows_now().top_of_pos(p));
-        if let Some(top) = top {
-            self.reorder.scroll = Some((top - crate::grid_rows::HEAD_H - 4.0).max(0.0));
+        // the heading of the chapter exactly at the top of the view (a point lower the heading before it would show)
+        let rows = self.grid_rows_now();
+        if let Some(top) = pos.and_then(|p| rows.top_of_pos(p)) {
+            self.reorder.scroll = Some((top - rows.head_cover()).max(0.0));
         }
     }
 
@@ -141,13 +142,13 @@ impl LibraryView {
         self.sequence_write(crate::tr("Kapitel verschieben"), move |db, c| Ok(seq::move_chapter(db, c, chapter, before)?.map(|o| (o, ()))), |_, _| {});
     }
 
-    /// The photos (tiles) go to the end of a chapter; one ⌘Z step.
-    fn place_in_chapter(&mut self, images: Vec<i64>, chapter: i64) {
+    /// The photos (tiles) go to the end of a chapter; one ⌘Z step. `said`: the status line once it is written.
+    pub(super) fn place_in_chapter(&mut self, images: Vec<i64>, chapter: i64, said: Option<String>) {
         let images: Vec<i64> = images.into_iter().flat_map(|b| self.tile_members(b)).collect();
         self.sequence_write(
             crate::tr("Reihenfolge ändern"),
             move |db, c| Ok(seq::place_block(db, c, &images, &Place { group: Group::Chapter(chapter), before: None })?.map(|o| (o, ()))),
-            |_, _| {},
+            move |b, _| b.queued_notice = said.or(b.queued_notice.take()),
         );
     }
 
@@ -361,7 +362,7 @@ impl LibraryView {
             self.reorder.panel.drag = None;
         }
         if let Some((images, chapter)) = into {
-            self.place_in_chapter(images, chapter);
+            self.place_in_chapter(images, chapter, None);
         }
         if let Some(p) = response.plus {
             self.trace_order("plus", p.rect);

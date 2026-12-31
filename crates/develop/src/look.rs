@@ -3,6 +3,7 @@
 //! film grain. Works on the finished sRGB image (0 … 1) and knows the position of the crop
 //! in the full image, so that vignette and grain sit the same in preview, detail view and export.
 
+use pools::compute_path::{self, Cause};
 use rayon::prelude::*;
 
 use crate::{Rgb16, Settings, View};
@@ -416,15 +417,26 @@ pub fn apply(img: &mut Rgb16, s: &Settings, geo: Geo) {
 /// [`apply_on_card`]).
 fn apply_after_local(img: &mut Rgb16, s: &Settings, geo: Geo) {
     if !active(s) {
+        let _step = crate::defringe::active(s).then(|| compute_path::on_processor(pools::Stage::Look, Some(Cause::Planned("colour fringes alone"))));
         crate::defringe::apply(img, s, geo);
         return;
     }
     // the whole rest of the stage resident on the graphics card when it can ([`crate::look_chain`], from the colour
     // fringes on), in tiles when the whole image does not fit its budget ([`crate::look_tiles`]); the processor
     // computes everything when the card cannot
-    if crate::look_tiles::run(img, s, geo) || crate::look_chain::Chain::plan(s, geo, img.width, img.height).is_some_and(|chain| chain.run(img)) {
+    let mut refused = None;
+    let done = compute_path::on_card(pools::Stage::Look, || {
+        if crate::look_tiles::run(img, s, geo) {
+            return Some(());
+        }
+        let chain = crate::look_chain::Chain::plan(s, geo, img.width, img.height).map_err(|c| refused = Some(c)).ok()?;
+        chain.run(img).then_some(())
+    });
+    if done.is_some() {
         return;
     }
+    // (with the per-pixel loop alone the loop itself decides and lists its way, [`crate::look_pixel::run`])
+    let _step = (refused != Some(crate::look_chain::LOOP_ALONE)).then(|| compute_path::on_processor(pools::Stage::Look, refused));
     // Remove colour fringes before all look steps (own detection on the output of the
     // Sigma tone curve, see there); no effect without an amount
     crate::defringe::apply(img, s, geo);
@@ -540,8 +552,8 @@ pub fn apply_on_card(image: &pools::GpuImage, s: &Settings, geo: Geo, tail: Opti
     // there first
     let card_only = !crate::reveal::past_look(s) && !capturing && (local_done || !crate::local::active(s)) && (active(s) || !crate::defringe::active(s));
     if card_only && active(s) {
-        if let Some(chain) = crate::look_chain::Chain::plan_resident(s, geo, w, h) {
-            if let Some(done) = chain.run_from_then(&image.buffer, tail) {
+        if let Ok(chain) = crate::look_chain::Chain::plan_resident(s, geo, w, h) {
+            if let Some(done) = compute_path::on_card(pools::Stage::Look, || chain.run_from_then(&image.buffer, tail)) {
                 return Some(done);
             }
         }

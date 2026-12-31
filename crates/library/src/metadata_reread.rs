@@ -11,7 +11,7 @@
 //! - Once per library: photos without capture date or camera (e.g. imported under Windows/Linux before 1.4.2) and
 //!   X3F without orientation are marked as well ([`mark_empty_once`]).
 //!
-//! What is read: capture date, camera, lens, exposure, focal length, ISO, GPS position (place), pixel size and
+//! What is read: capture date (with fraction and zone), camera, lens, exposure, focal length, ISO, GPS position (place), pixel size and
 //! orientation. A value the file does not carry keeps what the library had (e.g. a lens from the Lightroom catalog).
 //! A corrected capture time (`capture_time_original` set) stays as corrected. The orientation is only filled in where
 //! the library has none (a value there may be a rotation from Lightroom). Nothing is ever written to a file.
@@ -293,6 +293,8 @@ fn reread(db: &Db, list: &[Item], sidecar: Option<crate::meta_source::MetaSource
                 write_values(tx, it.id, &new, exif_new).map_err(f)?;
                 changed |= new != old;
             }
+            // (no part of the undo: it counts only beside the time it was read with)
+            changed |= crate::capture_detail::store(&tx, it.id, Some(&crate::capture_detail::Found { time: r.capture.capture.clone(), detail: r.capture.capture_detail })).map_err(f)?;
             // place: only a position the file carries replaces the stored one
             if let Some((lat, lon)) = r.gps {
                 let before: Option<Vec<Value>> = tx

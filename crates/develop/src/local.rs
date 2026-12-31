@@ -1,4 +1,5 @@
 //! Shared mask stage before display looks/geometry. The RGB16 transfer curve is decoded first.
+use pools::compute_path;
 use crate::{Rgb16, Settings, View};
 use rayon::prelude::*;
 pub fn active(s: &Settings) -> bool {
@@ -87,8 +88,12 @@ pub(crate) fn masks_on_card(image: &pools::GpuImage, s: &Settings, view: Option<
     let view = view.unwrap_or(masks::View { full: [image.width as usize, image.height as usize], offset: [0, 0] });
     match masks::resident::apply(image, doc, view, &tables) {
         Ok(done) => Some(done),
-        Err(masks::resident::Refused::Cpu(_)) => None,
+        Err(masks::resident::Refused::Cpu(why)) => {
+            compute_path::refuse(pools::Stage::Masks, compute_path::Cause::Planned(why));
+            None
+        }
         Err(masks::resident::Refused::Failed(e)) => {
+            compute_path::refuse(pools::Stage::Masks, compute_path::refusal(pools::Stage::Masks).unwrap_or(compute_path::Cause::Evaded("card failed")));
             eprintln!("local adjustments: not on the card ({e}), the processor computes them");
             None
         }

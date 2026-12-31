@@ -28,6 +28,34 @@ pub struct BuildTimes {
     pub numbers: f64,
 }
 
+/// The descriptive texts of the photos for the columns [`TEXT_COLS`]: per column the value of each image.
+#[derive(Default)]
+pub struct Texts {
+    pub values: [HashMap<i64, String>; TEXT_COLS.len()],
+    /// `library::text_fields::generation` before they were read
+    pub generation: u64,
+}
+
+impl Texts {
+    /// Read from the library (never from the photos).
+    pub fn read(db: &library::db::Db) -> Texts {
+        let generation = library::text_fields::generation();
+        let values = TEXT_FIELDS.map(|f| library::text_fields::sort_keys(&db.conn, f).unwrap_or_default().into_iter().map(|(image, v)| (image, v.text().to_string())).collect());
+        Texts { values, generation }
+    }
+
+    /// Fingerprint of the values (they are not among the [`inputs_fingerprint`]).
+    pub fn fingerprint(&self, rows: &[Row]) -> u64 {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        for z in rows {
+            for v in &self.values {
+                v.get(&z.image).hash(&mut h);
+            }
+        }
+        h.finish() | 1
+    }
+}
+
 /// Rows handled between two looks at the clock.
 const CHUNK: usize = 256;
 
@@ -72,6 +100,7 @@ struct Dicts {
     cameras: HashMap<String, u32>,
     lenses: HashMap<String, u32>,
     formats: HashMap<String, u32>,
+    texts: [HashMap<String, u32>; TEXT_COLS.len()],
     places: place_tree::Collector,
     years: HashMap<u16, u32>,
     months: [u32; 13],
@@ -90,6 +119,7 @@ pub struct Builder {
     rows: Arc<Vec<Row>>,
     keywords: Vec<Keyword>,
     assignments: HashMap<i64, Vec<i64>>,
+    texts: Option<Texts>,
     phase: Phase,
     next: usize,
     times: BuildTimes,
@@ -117,6 +147,7 @@ impl Builder {
             cameras: HashMap::new(),
             lenses: HashMap::new(),
             formats: HashMap::new(),
+            texts: Default::default(),
             places: Default::default(),
             years: HashMap::new(),
             months: [NO_VALUE; 13],
@@ -134,6 +165,7 @@ impl Builder {
             rows,
             keywords,
             assignments,
+            texts: None,
             phase: Phase::Rows,
             next: 0,
             times: BuildTimes::default(),
@@ -151,6 +183,12 @@ impl Builder {
             persons: Vec::with_capacity(n),
             bands: Default::default(),
         }
+    }
+
+    /// With the columns of the descriptive texts.
+    pub fn with_texts(mut self, texts: Option<Texts>) -> Self {
+        self.texts = texts;
+        self
     }
 
     /// Work for about `budget` (at least one unit: some rows, or one phase); the result once everything is done.
@@ -242,6 +280,13 @@ impl Builder {
             w[5] = text_value(&mut d.formats, z.format.as_str(), &mut names[5]);
             let label = z.label as usize % 6;
             w[6] = small_value(&mut d.labels, label, &mut names[6], || library::label_names::search_key(label as u8).to_string());
+            for (i, col) in TEXT_COLS.into_iter().enumerate() {
+                let Some(t) = self.texts.as_ref().map(|t| &t.values[i]) else { break };
+                // the camera JPEG of a pair carries the texts of its RAW too, as with the keywords
+                if let Some(v) = t.get(&z.image).or_else(|| t.get(&z.jpeg_for?)) {
+                    w[col] = text_value(&mut d.texts[i], v, &mut names[col]);
+                }
+            }
             let s = z.stars;
             w[7] = small_value(&mut d.stars, s as usize, &mut names[7], || if s == 0 { "ohne".into() } else { "★".repeat(s as usize) });
             self.values.push(w);
@@ -370,6 +415,9 @@ impl Builder {
             anchor: [None; N + 4],
             search: Default::default(),
             slots: load_slots(),
+            usual_slots: None,
+            shown: 0,
+            texts: self.texts.as_ref().map(|t| t.generation),
             kw_ids: std::mem::take(&mut self.kw_ids),
             kw_parent: std::mem::take(&mut self.kw_parent),
             kw_direct: std::mem::take(&mut self.kw_direct),

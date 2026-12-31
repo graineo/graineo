@@ -1,4 +1,5 @@
 //! wgpu CPU/GPU reference backend: mask rasterization on CPU, dense filters and corrections on GPU.
+use pools::compute_path;
 use super::*;
 struct Gpu {
     device: wgpu::Device,
@@ -272,16 +273,23 @@ pub fn apply_auto_view(image: Image<'_>, document: &Document, view: View) -> Res
 /// Like [`apply_auto_view`], with the colour grading of layers given as tables ([`crate::GradeTables`]).
 pub fn apply_auto_view_graded(image: Image<'_>, document: &Document, view: View, tables: &crate::GradeTables) -> Result<Vec<f32>> {
     // the card only where it pays (the explicit `apply*` functions above always try it)
+    let stage = pools::Stage::Masks;
+    let refused = compute_path::refusal(stage);
     if !card_pays(document) {
+        let _step = compute_path::on_processor(stage, Some(refused.unwrap_or(compute_path::Cause::Planned("picture held by the processor, no layer with a filter"))));
         return super::apply_view_graded(image, document, view, tables);
     }
     let hybrid = std::env::var("GRAINEO_MASKS_GPU").as_deref() != Ok("1");
-    match run(image, document, view, tables, hybrid) {
-        Ok(Some(v)) => Ok(v),
-        Ok(None) => super::apply_view_graded(image, document, view, tables),
-        Err(e) => {
+    let card = compute_path::on_card(stage, || {
+        run(image, document, view, tables, hybrid).unwrap_or_else(|e| {
             eprintln!("local adjustments: GPU fallback ({e})");
-            super::apply_view_graded(image, document, view, tables)
-        }
+            None
+        })
+    });
+    if let Some(v) = card {
+        return Ok(v);
     }
+    let old = (document.version < 2).then_some(compute_path::Cause::Planned("legacy document"));
+    let _step = compute_path::on_processor(stage, old);
+    super::apply_view_graded(image, document, view, tables)
 }

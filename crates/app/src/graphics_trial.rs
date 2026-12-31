@@ -90,6 +90,13 @@ pub fn clear() {
     write(None);
 }
 
+/// The interface on trial is not there: no question, the choice stays.
+pub fn nothing_to_ask() {
+    if ASK.lock().unwrap().take().is_some() {
+        clear();
+    }
+}
+
 static ASK: Mutex<Option<Trial>> = Mutex::new(None);
 static SHIFT_NOTICE: AtomicBool = AtomicBool::new(false);
 static STARTED_AT: Mutex<Option<f64>> = Mutex::new(None);

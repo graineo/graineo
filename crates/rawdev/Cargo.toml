@@ -13,6 +13,8 @@ nn_gpu = { path = "../nn_gpu" }
 graineo-color = { path = "../color" }
 raw = { path = "../raw" }
 hdr = { path = "../hdr" }
+focus = { path = "../focus" }
+merge_core = { path = "../merge_core" }
 serde = { version = "1", features = ["derive"] }
 lensprof = { path = "../lensprof" }
 develop = { path = "../develop", default-features = false }
@@ -50,6 +52,8 @@ naga = { version = "31", features = ["wgsl-in", "hlsl-out", "spv-out", "msl-out"
 fuzzkit = { path = "../fuzzkit" }
 # the unit tests run with the library's host (as the program does); integration tests that need it install it
 library = { path = "../library" }
+# synthetic focus stacks (focus_frames.rs, focus_survey.rs)
+focus = { path = "../focus", features = ["synth"] }
 # processor time of the band measurements (tests/bands_gpu.rs)
 libc = "0.2"
 

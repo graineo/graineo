@@ -14,6 +14,7 @@ pub fn run(which: &str) -> Result<()> {
     develop::register_gpu_warm_up();
     rawdev::register_gpu_warm_up();
     masks::register_gpu_warm_up();
+    pools::gpu_warm::register(&develop::film::WARM);
     let before = pools::gpu_errors();
     for w in pools::gpu_warm::order(None).into_iter().filter(|w| which == "all" || w.label == which) {
         eprintln!("{} ...", w.label);

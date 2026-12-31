@@ -45,6 +45,8 @@ pub struct RowTable {
     tops: Vec<f32>,
     /// first list position at or after each row (headers and separators: that of the next photo row)
     firsts: Vec<usize>,
+    /// rows of the group dividers, in order (index = group)
+    heads: Vec<usize>,
     total: usize,
     /// pitch of a photo row (cell height plus the gap between rows)
     pitch: f32,
@@ -98,7 +100,8 @@ impl RowTable {
             }
             firsts[r] = next;
         }
-        RowTable { kinds, tops, firsts, total, pitch }
+        let heads = kinds.iter().enumerate().filter(|(_, k)| matches!(k, RowKind::Header { .. })).map(|(r, _)| r).collect();
+        RowTable { kinds, tops, firsts, heads, total, pitch }
     }
 
     /// The grid of the library today: `total` photos, with `sem_from` = number of full-text hits followed by the
@@ -135,6 +138,17 @@ impl RowTable {
 
     pub fn pitch(&self) -> f32 {
         self.pitch
+    }
+
+    /// Rows of the group dividers, in order (index = group).
+    pub fn heads(&self) -> &[usize] {
+        &self.heads
+    }
+
+    /// Height at the top of the view that a stuck group heading takes ([`crate::grid_sticky`]): divider and the gap
+    /// below it; 0 without groups. A photo is in view only below it.
+    pub fn head_cover(&self) -> f32 {
+        self.heads.first().map_or(0.0, |&r| self.pitch_of(r))
     }
 
     /// First list position and number of photos of a photo row (`None`: header, separator, past the end).

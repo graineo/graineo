@@ -26,7 +26,7 @@ impl Warp {
     }
 
     /// d(x', y')/dp
-    fn jac(&self, x: f64, y: f64, cx: f64, cy: f64, s: f64) -> ([f64; 8], [f64; 8]) {
+    pub fn jac(&self, x: f64, y: f64, cx: f64, cy: f64, s: f64) -> ([f64; 8], [f64; 8]) {
         let p = &self.p;
         let (u, v) = ((x - cx) / s, (y - cy) / s);
         let xx = (1.0 + p[0]) * u + p[1] * v + p[2];
@@ -151,6 +151,80 @@ impl Model {
     }
 }
 
+/// The frame at the place where a pixel of the reference is looked for.
+#[derive(Clone, Copy, Debug)]
+pub struct Spot {
+    pub value: f64,
+    /// slope across and down (per pixel)
+    pub gx: f64,
+    pub gy: f64,
+    /// the four neighbours less four times the place: what a little more blur would add
+    pub bend: f64,
+}
+
+/// What the refinement ([`refine_level`]) fits: a map from reference to frame coordinates with parameters.
+pub trait Motion: Copy + Sync {
+    /// number of parameters fitted now
+    fn parameters(&self) -> usize;
+    /// where the reference position (x, y) lies in the frame
+    fn map(&self, x: f64, y: f64, c: &Centre) -> (f64, f64);
+    /// add the change of the residual per parameter q to `jq[q]`; for one that moves the place gx·dx'/dq + gy·dy'/dq
+    fn gradient(&self, x: f64, y: f64, c: &Centre, s: &Spot, jq: &mut [f64]);
+    /// add the solved step to the parameters
+    fn step(&mut self, d: &[f64]);
+    /// whether the step `d` was so small that no other is needed
+    fn arrived(&self, d: &[f64], c: &Centre) -> bool {
+        d.iter().map(|v| v.abs()).sum::<f64>() * c.s < 1e-3
+    }
+    /// pull of parameter q towards zero: (weight per sample, its value now)
+    fn prior(&self, _q: usize) -> (f64, f64) {
+        (0.0, 0.0)
+    }
+}
+
+/// Centre and half long edge of an image, for the normalised coordinates of a [`Motion`].
+#[derive(Clone, Copy, Debug)]
+pub struct Centre {
+    pub cx: f64,
+    pub cy: f64,
+    pub s: f64,
+}
+
+impl Centre {
+    pub fn of(w: usize, h: usize) -> Centre {
+        Centre { cx: w as f64 / 2.0, cy: h as f64 / 2.0, s: w.max(h) as f64 / 2.0 }
+    }
+}
+
+/// A [`Warp`] fitted with one of the plain models.
+#[derive(Clone, Copy)]
+struct Fitted {
+    warp: Warp,
+    model: Model,
+}
+
+impl Motion for Fitted {
+    fn parameters(&self) -> usize {
+        self.model.n()
+    }
+    #[inline]
+    fn map(&self, x: f64, y: f64, c: &Centre) -> (f64, f64) {
+        self.warp.apply(x, y, c.cx, c.cy, c.s)
+    }
+    #[inline]
+    fn gradient(&self, x: f64, y: f64, c: &Centre, s: &Spot, jq: &mut [f64]) {
+        let (jx, jy) = self.warp.jac(x, y, c.cx, c.cy, c.s);
+        for &(pi, qi, f) in self.model.map() {
+            jq[qi] += f * (s.gx * jx[pi] + s.gy * jy[pi]);
+        }
+    }
+    fn step(&mut self, d: &[f64]) {
+        for &(pi, qi, f) in self.model.map() {
+            self.warp.p[pi] += f * d[qi];
+        }
+    }
+}
+
 /// Gauss-Jordan solve of the augmented system `a` (n × (n+1)).
 fn solve(mut a: Vec<Vec<f64>>) -> Option<Vec<f64>> {
     let n = a.len();
@@ -172,78 +246,104 @@ fn solve(mut a: Vec<Vec<f64>>) -> Option<Vec<f64>> {
     Some((0..n).map(|i| a[i][n] / a[i][i]).collect())
 }
 
-/// One pyramid level of Gauss-Newton with Huber weights; returns the RMS residual (log2 units).
+/// The normal equations of a part of a picture.
+#[derive(Clone, Debug)]
+pub struct Sums {
+    /// n rows of n + 1: the matrix and, last, the right side
+    pub a: Vec<f64>,
+    /// sum of the squared residuals
+    pub e2: f64,
+    /// samples that count
+    pub count: f64,
+}
+
+impl Sums {
+    pub fn new(n: usize) -> Sums {
+        Sums { a: vec![0.0; n * (n + 1)], e2: 0.0, count: 0.0 }
+    }
+
+    pub fn add(&mut self, o: &Sums) {
+        self.a.iter_mut().zip(&o.a).for_each(|(a, b)| *a += b);
+        self.e2 += o.e2;
+        self.count += o.count;
+    }
+}
+
+/// Residual (units of the images) beyond which a sample counts less.
+pub const HUBER: f64 = 0.15;
+
+/// Every `step`-th pixel of `xs` × `ys` (inside, one pixel from the edge) of the reference `ri` against the frame `mi`
+/// under `wp`, with Huber weights. Samples outside `llo` … `lhi` do not count; `c`: the centre of the level.
 #[allow(clippy::too_many_arguments)]
-fn gn_level(ri: &Img, mi: &Img, wp: &mut Warp, model: Model, llo: f32, lhi: f32, step: usize, iters: usize) -> f64 {
-    let (cx, cy, s) = (ri.w as f64 / 2.0, ri.h as f64 / 2.0, ri.w.max(ri.h) as f64 / 2.0);
-    let n = model.n();
-    let map = model.map();
+pub fn gather<M: Motion>(ri: &Img, mi: &Img, wp: &M, c: &Centre, llo: f32, lhi: f32, xs: std::ops::Range<usize>, ys: std::ops::Range<usize>, step: usize) -> Sums {
+    let n = wp.parameters();
+    let mut o = Sums::new(n);
+    let mut jq = vec![0f64; n];
+    for y in ys.step_by(step) {
+        for x in xs.clone().step_by(step) {
+            let rv = ri.at(x, y);
+            if rv <= llo || rv >= lhi {
+                continue;
+            }
+            let (xw, yw) = wp.map(x as f64, y as f64, c);
+            let (Some(mv), Some(l), Some(rr), Some(u), Some(d)) =
+                (mi.sample(xw, yw), mi.sample(xw - 1.0, yw), mi.sample(xw + 1.0, yw), mi.sample(xw, yw - 1.0), mi.sample(xw, yw + 1.0))
+            else {
+                continue;
+            };
+            if mv <= llo || mv >= lhi {
+                continue;
+            }
+            let spot = Spot { value: mv as f64, gx: 0.5 * (rr - l) as f64, gy: 0.5 * (d - u) as f64, bend: (l + rr + u + d - 4.0 * mv) as f64 };
+            let res = (mv - rv) as f64;
+            let wt = if res.abs() < HUBER { 1.0 } else { HUBER / res.abs() };
+            jq.iter_mut().for_each(|v| *v = 0.0);
+            wp.gradient(x as f64, y as f64, c, &spot, &mut jq);
+            for (row, jp) in o.a.chunks_exact_mut(n + 1).zip(&jq) {
+                let wj = wt * jp;
+                row.iter_mut().zip(&jq).for_each(|(a, jq)| *a += wj * jq);
+                row[n] -= wj * res;
+            }
+            o.e2 += res * res;
+            o.count += 1.0;
+        }
+    }
+    o
+}
+
+/// One step of Gauss-Newton from the sums of all samples: solve, move `wp`. `true`: no further step is needed (or none
+/// can be found).
+pub fn advance<M: Motion>(sums: &Sums, wp: &mut M, c: &Centre) -> bool {
+    let (n, w0) = (wp.parameters(), *wp);
+    let mut a: Vec<Vec<f64>> = sums.a.chunks_exact(n + 1).map(|r| r.to_vec()).collect();
+    for (q, row) in a.iter_mut().enumerate() {
+        let (weight, value) = w0.prior(q);
+        if weight > 0.0 {
+            row[q] += weight * sums.count;
+            row[n] -= weight * sums.count * value;
+        }
+    }
+    let Some(d) = solve(a) else { return true };
+    wp.step(&d);
+    w0.arrived(&d, c)
+}
+
+/// One pyramid level of Gauss-Newton with Huber weights; returns the RMS residual (units of the images). Samples
+/// outside `llo` … `lhi` do not count; `c`: the centre of the level.
+#[allow(clippy::too_many_arguments)]
+pub fn refine_level<M: Motion>(ri: &Img, mi: &Img, wp: &mut M, c: &Centre, llo: f32, lhi: f32, step: usize, iters: usize) -> f64 {
+    let n = wp.parameters();
     let mut rms = 0.0;
     if ri.w < 3 || ri.h < 3 {
         return rms;
     }
     for _ in 0..iters {
         let w0 = *wp;
-        let rows: Vec<(Vec<f64>, f64, f64)> = (1..ri.h - 1)
-            .into_par_iter()
-            .step_by(step)
-            .map(|y| {
-                let mut a = vec![0f64; n * (n + 1)];
-                let (mut e2, mut cnt) = (0.0, 0.0);
-                let mut jq = vec![0f64; n];
-                for x in (1..ri.w - 1).step_by(step) {
-                    let rv = ri.at(x, y);
-                    if rv <= llo || rv >= lhi {
-                        continue;
-                    }
-                    let (xw, yw) = w0.apply(x as f64, y as f64, cx, cy, s);
-                    let (Some(mv), Some(l), Some(rr), Some(u), Some(d)) =
-                        (mi.sample(xw, yw), mi.sample(xw - 1.0, yw), mi.sample(xw + 1.0, yw), mi.sample(xw, yw - 1.0), mi.sample(xw, yw + 1.0))
-                    else {
-                        continue;
-                    };
-                    if mv <= llo || mv >= lhi {
-                        continue;
-                    }
-                    let gx = 0.5 * (rr - l) as f64;
-                    let gy = 0.5 * (d - u) as f64;
-                    let res = (mv - rv) as f64;
-                    let wt = if res.abs() < 0.15 { 1.0 } else { 0.15 / res.abs() };
-                    let (jx, jy) = w0.jac(x as f64, y as f64, cx, cy, s);
-                    jq.iter_mut().for_each(|v| *v = 0.0);
-                    for &(pi, qi, f) in map {
-                        jq[qi] += f * (gx * jx[pi] + gy * jy[pi]);
-                    }
-                    for p in 0..n {
-                        for q in 0..n {
-                            a[p * (n + 1) + q] += wt * jq[p] * jq[q];
-                        }
-                        a[p * (n + 1) + n] -= wt * jq[p] * res;
-                    }
-                    e2 += res * res;
-                    cnt += 1.0;
-                }
-                (a, e2, cnt)
-            })
-            .collect();
-        let mut a = vec![vec![0f64; n + 1]; n];
-        let (mut e2, mut cnt) = (0.0, 0.0);
-        for (ra, re, rn) in rows {
-            for (p, row) in a.iter_mut().enumerate() {
-                for (q, v) in row.iter_mut().enumerate() {
-                    *v += ra[p * (n + 1) + q];
-                }
-            }
-            e2 += re;
-            cnt += rn;
-        }
-        rms = (e2 / cnt.max(1.0)).sqrt();
-        let Some(d) = solve(a) else { break };
-        for &(pi, qi, f) in map {
-            wp.p[pi] += f * d[qi];
-        }
-        let mag: f64 = d.iter().map(|v| v.abs()).sum::<f64>() * s;
-        if mag < 1e-3 {
+        let rows: Vec<Sums> = (1..ri.h - 1).into_par_iter().step_by(step).map(|y| gather(ri, mi, &w0, c, llo, lhi, 1..ri.w - 1, y..y + 1, step)).collect();
+        let mut sums = Sums::new(n);
+        rows.iter().for_each(|r| sums.add(r));
+        rms = (sums.e2 / sums.count.max(1.0)).sqrt();
+        if advance(&sums, wp, c) {
             break;
         }
     }
@@ -291,12 +391,13 @@ pub fn align(r: &Img, m: &Img, lo: f32, hi: f32, model: Model) -> Aligned {
     let mut warp = Warp::default();
     warp.p[2] = best.1 as f64 / st;
     warp.p[5] = best.2 as f64 / st;
+    let mut fit = Fitted { warp, model };
     let mut rms = 0.0;
     for lv in (0..=top).rev() {
         let step = if lv == 0 { 2 } else { 1 };
-        rms = gn_level(&pr[lv], &pm[lv], &mut warp, model, llo, lhi, step, 12);
+        rms = refine_level(&pr[lv], &pm[lv], &mut fit, &Centre::of(pr[lv].w, pr[lv].h), llo, lhi, step, 12);
     }
-    Aligned { warp, rms }
+    Aligned { warp: fit.warp, rms }
 }
 
 #[cfg(test)]
@@ -330,7 +431,13 @@ mod tests {
 
     #[test]
     fn recovers_known_similarity() {
-        let (w, h) = (640, 420);
+        // wide, tall, square
+        for (w, h) in [(640, 420), (420, 640), (512, 512)] {
+            recovers(w, h);
+        }
+    }
+
+    fn recovers(w: usize, h: usize) {
         let s = w.max(h) as f64 / 2.0;
         let a = 0.3f64.to_radians();
         let sc = 1.0005;
@@ -349,6 +456,7 @@ mod tests {
             let (c, d) = truth.apply(x, y, cx, cy, s);
             err = err.max(((a - c).powi(2) + (b - d).powi(2)).sqrt());
         }
-        assert!(err < 0.1, "corner error {err:.3} px");
+        println!("{w} x {h}: corner error {err:.3} px");
+        assert!(err < 0.1, "{w} x {h}: corner error {err:.3} px");
     }
 }

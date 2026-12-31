@@ -66,7 +66,7 @@ pub fn run(args: &[String]) -> Result<()> {
     if src.extension().is_some_and(|e| e.eq_ignore_ascii_case("x3f")) {
         let mut sess = develop::session::Session::open_for(&src, &s)?;
         let engine = if spp { develop::export::Engine::Spp } else { develop::export::Engine::Own };
-        develop::export::color::export(&mut sess, &s, format, engine, &sdr, graineo_color::Space::Srgb, &Default::default())?;
+        develop::export::export_with_opts(&mut sess, &s, format, engine, &sdr, graineo_color::Space::Srgb, &Default::default())?;
         t_sdr = t.elapsed();
         let t1 = Instant::now();
         let sc = sess.render_full_scene(&s, spp).map_err(|e| anyhow::anyhow!(e))?;

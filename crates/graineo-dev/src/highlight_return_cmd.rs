@@ -35,10 +35,10 @@ pub fn run(args: &[String]) -> Result<()> {
     let mut picture = |tag: &str, s: &develop::Settings| -> Result<()> {
         // the first rendering also measures the photo and its surroundings
         let t = Instant::now();
-        session.render_full(s);
+        session.render_full(s).expect("exact base");
         let first = t.elapsed().as_secs_f64() * 1e3;
         let t = Instant::now();
-        let img = session.render_full(s);
+        let img = session.render_full(s).expect("exact base");
         let again = t.elapsed().as_secs_f64() * 1e3;
         let share = |f: &(dyn Fn(&[u16]) -> bool + Sync)| 100.0 * img.data.par_chunks(3).filter(|p| f(p)).count() as f64 / (img.width * img.height) as f64;
         let (white, any) = (share(&|p| p.iter().all(|v| *v >= 250 * 257)), share(&|p| p.iter().any(|v| *v >= 254 * 257)));

@@ -146,10 +146,12 @@ pub enum View {
     /// the darkroom: the film list is the left home zone, the tray of the active darkroom tool the right one
     /// (`darkroom-…`, darkroom_panel.rs)
     Darkroom,
+    /// looking into a merged photo (merge_area.rs)
+    Merge,
 }
 
 impl View {
-    pub const ALL: [View; 4] = [View::Library, View::Develop, View::Print, View::Darkroom];
+    pub const ALL: [View; 5] = [View::Library, View::Develop, View::Print, View::Darkroom, View::Merge];
 
     pub fn key(self) -> &'static str {
         match self {
@@ -157,6 +159,7 @@ impl View {
             View::Develop => "develop",
             View::Print => "print",
             View::Darkroom => "darkroom",
+            View::Merge => "merge",
         }
     }
 }

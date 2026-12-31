@@ -45,12 +45,12 @@ fn picture(w: usize, h: usize) -> Vec<[u8; 3]> {
 /// `picture` (`w`×`h`) drawn into `rect` of a window of `out` pixels by egui's renderer. `float`: as a float photo
 /// texture (preserved gamut, HDR), else as an egui texture.
 fn drawn(c: &Card, picture: &[[u8; 3]], size: [usize; 2], out: [usize; 2], rect: Rect, averaged: Option<Averaging>, float: bool) -> Vec<[f32; 3]> {
-    drawn_times(c, picture, size, out, rect, averaged, float, 1).0
+    drawn_times(c, picture, size, out, rect, averaged, float, 1, 1.0).0
 }
 
 /// The same, drawn `times` over in one go, and the milliseconds from submitting to the finished pixels.
 #[allow(clippy::too_many_arguments)]
-fn drawn_times(c: &Card, picture: &[[u8; 3]], [w, h]: [usize; 2], out: [usize; 2], rect: Rect, averaged: Option<Averaging>, float: bool, times: usize) -> (Vec<[f32; 3]>, f64) {
+fn drawn_times(c: &Card, picture: &[[u8; 3]], [w, h]: [usize; 2], out: [usize; 2], rect: Rect, averaged: Option<Averaging>, float: bool, times: usize, pixels_per_point: f32) -> (Vec<[f32; 3]>, f64) {
     let format = wgpu::TextureFormat::Rgba8Unorm;
     let mut renderer = egui_wgpu::Renderer::new(&c.device, format, egui_wgpu::RendererOptions { dithering: false, ..Default::default() });
     if let Some(a) = averaged {
@@ -84,7 +84,7 @@ fn drawn_times(c: &Card, picture: &[[u8; 3]], [w, h]: [usize; 2], out: [usize; 2
         mesh.add_rect_with_uv(rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
     }
     let jobs = [egui::ClippedPrimitive { clip_rect: Rect::EVERYTHING, primitive: egui::epaint::Primitive::Mesh(mesh) }];
-    let screen = egui_wgpu::ScreenDescriptor { size_in_pixels: [out[0] as u32, out[1] as u32], pixels_per_point: 1.0 };
+    let screen = egui_wgpu::ScreenDescriptor { size_in_pixels: [out[0] as u32, out[1] as u32], pixels_per_point };
     let size = wgpu::Extent3d { width: out[0] as u32, height: out[1] as u32, depth_or_array_layers: 1 };
     let target = c.device.create_texture(&wgpu::TextureDescriptor {
         label: None,
@@ -193,6 +193,38 @@ fn full_size_and_enlarged_stay_as_they_were() {
     }
 }
 
+/// A stored preview at its own resolution shows its own pixels, unmixed, whatever the scaling of the display and
+/// wherever the view was dragged to.
+#[test]
+fn a_preview_at_its_own_resolution_shows_its_own_pixels() {
+    let c = card();
+    let ([w, h], out) = ([201, 134], [260, 190]);
+    let p = picture(w, h);
+    let size = egui::vec2(w as f32, h as f32);
+    for ppp in [1.0, 1.25, 1.5, 2.0] {
+        // the photo behind the preview is 3:2 to the fraction, the view lies between the pixels
+        for (x, y, height) in [(20.3, 17.6, 134.0), (31.5, 24.5, 133.6), (12.0, 9.8, 134.4)] {
+            let rect = Rect::from_min_size(Pos2::new(x / ppp, y / ppp), egui::vec2(size.x, height) / ppp);
+            let on = photo_minify::on_pixels(rect, size, ppp);
+            let (left, top) = ((on.min.x * ppp).round() as usize, (on.min.y * ppp).round() as usize);
+            assert!((on.center() - rect.center()).abs().max_elem() * ppp <= 0.501, "{rect:?} {on:?}");
+            let compare = |rect: Rect, averaging| {
+                let got = drawn_times(&c, &p, [w, h], out, rect, Some(averaging), false, 1, ppp).0;
+                let seen: Vec<[f32; 3]> = (0..w * h).map(|i| got[(top + i / w) * out[0] + left + i % w]).collect();
+                difference(&seen, &floats(&p)).1
+            };
+            for averaging in [Averaging::Sharp, Averaging::Quick] {
+                let (before, after) = (compare(rect, averaging), compare(on, averaging));
+                eprintln!("{averaging:?} scale {ppp} at {x},{y}: largest difference {before:.1} before, {after:.1} on pixels");
+                assert!(after < 1.01 && before > 20.0, "{averaging:?} {ppp} {x},{y}: {before} {after}");
+            }
+        }
+    }
+    // reduced or enlarged: nothing to line up
+    let rect = Rect::from_min_size(Pos2::new(3.3, 4.4), size * 0.8);
+    assert_eq!(photo_minify::on_pixels(rect, size, 1.0), rect);
+}
+
 #[test]
 fn ids_are_marked_once_and_reach_their_texture() {
     for id in [TextureId::Managed(5), TextureId::User(5)] {
@@ -218,7 +250,7 @@ fn speed() {
             let out = [w, w * size[1] / size[0]];
             let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(out[0] as f32, out[1] as f32));
             for float in [false, true] {
-                let ms = |averaged: Option<Averaging>, n: usize| (0..3).map(|_| drawn_times(&c, &p, size, out, rect, averaged, float, n).1).fold(f64::MAX, f64::min);
+                let ms = |averaged: Option<Averaging>, n: usize| (0..3).map(|_| drawn_times(&c, &p, size, out, rect, averaged, float, n, 1.0).1).fold(f64::MAX, f64::min);
                 let one = |averaged: Option<Averaging>| (ms(averaged, times + 1) - ms(averaged, 1)) / times as f64;
                 eprintln!("{}x{} -> {w} px, float {float}: sharp {:.2} ms, quick {:.2} ms, plain lookup {:.2} ms", size[0], size[1], one(Some(Averaging::Sharp)), one(Some(Averaging::Quick)), one(None));
             }

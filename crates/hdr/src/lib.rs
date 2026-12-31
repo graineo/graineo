@@ -4,6 +4,8 @@
 //! values above 1 carry the extra highlight range) – the same convention as a demosaiced `rawdev` stage, so the whole
 //! development (sliders, masks, film, export) applies unchanged.
 //!
+//! What it shares with other merges (loading, alignment, demosaic and warp, pyramid, storing) is in `merge_core`.
+//!
 //! Steps (see the module docs): [`frames`] load the normalised mosaics and measure clip levels, [`align`] registers
 //! every frame onto the reference (similarity model), [`exposure`] measures the exposure factors, [`merge`] streams the
 //! frames through demosaic, warp and noise-optimal weighting, [`ghost`] decides which frame counts where when
@@ -12,97 +14,33 @@
 //! Own implementation after the literature (Granados et al. 2010, Hasinoff et al. 2010 for the weights; Baker &
 //! Matthews 2004 for the alignment); the histogram-based clip level follows an idea of HDRMerge (idea only, no code).
 
-pub mod align;
 pub mod exposure;
-pub mod frames;
 pub mod fusion;
 pub mod ghost;
-pub mod img;
 pub mod merge;
+pub mod origin;
 pub mod regions;
-pub mod store;
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 
-pub use merge::Merged;
+pub use merge_core::{align, frames, img, profile, store, Control, Error, Merged};
+
+/// Two neighbouring frames further apart than this (EV) leave a noisy step between them ([`Warning::LargeGap`]).
+pub const LARGE_GAP_EV: f64 = 3.0;
 
 /// Version of the algorithm; stored with every result (a new version does not recompute by itself).
 /// 5: Foveon brackets are divided by one exposure factor per layer ([`exposure::layer_factors`]); merges stored with
 /// an older version keep one factor per frame ([`LAYER_FACTORS_FROM`]).
-pub const ALGO_VERSION: u32 = 5;
+/// 6: *Fine* compares means of cells ([`FINE_COMPARES_MEANS_FROM`]).
+pub const ALGO_VERSION: u32 = 6;
 /// First algorithm version whose merges use per-layer exposure factors.
 pub const LAYER_FACTORS_FROM: u32 = 5;
+/// First algorithm version whose *Fine* compares the means of 3 × 3 cells ([`ghost::detect`]).
+pub const FINE_COMPARES_MEANS_FROM: u32 = 6;
 /// Smallest and largest number of frames.
 pub const MIN_FRAMES: usize = 2;
 pub const MAX_FRAMES: usize = 9;
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum Error {
-    TooFewFrames(usize),
-    TooManyFrames(usize),
-    /// format not supported (not a Bayer/X-Trans mosaic, Nikon HE, …)
-    Unsupported { path: PathBuf, why: String },
-    Read { path: PathBuf, why: String },
-    /// frames from different cameras or sensor sizes
-    Mismatch { path: PathBuf },
-    /// the camera was turned between the frames (portrait and landscape in one bracket): the sensor sizes agree, the
-    /// pictures do not lie on each other
-    Turned { path: PathBuf },
-    Cancelled,
-    Internal(String),
-}
-
-impl std::fmt::Display for Error {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let name = |p: &PathBuf| p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-        match self {
-            Error::TooFewFrames(n) => write!(f, "{n} frames: at least {MIN_FRAMES} needed"),
-            Error::TooManyFrames(n) => write!(f, "{n} frames: at most {MAX_FRAMES} supported"),
-            Error::Unsupported { path, why } => write!(f, "{}: {why}", name(path)),
-            Error::Read { path, why } => write!(f, "{}: {why}", name(path)),
-            Error::Mismatch { path } => write!(f, "{}: other camera or sensor size", name(path)),
-            Error::Turned { path } => write!(f, "{}: other orientation (portrait and landscape mixed)", name(path)),
-            Error::Cancelled => write!(f, "cancelled"),
-            Error::Internal(s) => write!(f, "{s}"),
-        }
-    }
-}
-
-impl std::error::Error for Error {}
-
-/// Timing of the steps (set `GRAINEO_HDR_PROFILE=1`; one line per step on stderr, summed per label at the end by the
-/// caller). Used by `graineo-dev hdr` for the step table of the performance work.
-pub fn profile<T>(label: &str, f: impl FnOnce() -> T) -> T {
-    if std::env::var_os("GRAINEO_HDR_PROFILE").is_none() {
-        return f();
-    }
-    let t = sysdirs::clock::Instant::now();
-    let r = f();
-    eprintln!("hdr-profile {label} {:.3}", t.elapsed().as_secs_f64());
-    r
-}
-
-/// Cancellation and progress of a running merge.
-pub struct Control<'a> {
-    pub cancel: &'a AtomicBool,
-    /// progress 0 … 1 of the current phase
-    pub progress: &'a (dyn Fn(f32) + Sync),
-}
-
-impl Control<'_> {
-    pub fn check(&self) -> Result<(), Error> {
-        if self.cancel.load(Ordering::Relaxed) {
-            Err(Error::Cancelled)
-        } else {
-            Ok(())
-        }
-    }
-
-    pub fn report(&self, f: f32) {
-        (self.progress)(f.clamp(0.0, 1.0))
-    }
-}
 
 /// User settings of a merge (stored as JSON with the result, English keys).
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -265,6 +203,8 @@ pub struct Plan {
     pub warnings: Vec<Warning>,
     /// the settings the plan was made with (ghost level and strokes are used when merging)
     pub settings: Settings,
+    /// algorithm version the merge is computed with ([`ALGO_VERSION`], older for a merge stored by one)
+    pub algo: u32,
 }
 
 impl Plan {
@@ -313,10 +253,10 @@ pub struct Summary {
 /// Load and analyse the frames: alignment, exposure factors, noise models, warnings.
 pub fn analyze(paths: &[PathBuf], settings: &Settings, ctl: &Control) -> Result<Plan, Error> {
     if paths.len() < MIN_FRAMES {
-        return Err(Error::TooFewFrames(paths.len()));
+        return Err(Error::TooFewFrames { n: paths.len(), min: MIN_FRAMES });
     }
     if paths.len() > MAX_FRAMES {
-        return Err(Error::TooManyFrames(paths.len()));
+        return Err(Error::TooManyFrames { n: paths.len(), max: MAX_FRAMES });
     }
     // the files decode side by side (the threads of the merge pool; one at a time on a single thread)
     let done = std::sync::atomic::AtomicUsize::new(0);
@@ -375,10 +315,10 @@ pub fn plan_with_warps(fs: Vec<frames::Frame>, settings: &Settings, ctl: &Contro
 pub fn plan_with_alignment(fs: Vec<frames::Frame>, settings: &Settings, ctl: &Control, known: Option<(&[align::Warp], &[usize])>) -> Result<Plan, Error> {
     let n = fs.len();
     if n < MIN_FRAMES {
-        return Err(Error::TooFewFrames(n));
+        return Err(Error::TooFewFrames { n, min: MIN_FRAMES });
     }
     if n > MAX_FRAMES {
-        return Err(Error::TooManyFrames(n));
+        return Err(Error::TooManyFrames { n, max: MAX_FRAMES });
     }
     frames::check_compatible(&fs)?;
     // an aperture missing in single frames must not distort the EXIF ratios (order, alignment range, plausibility
@@ -484,7 +424,7 @@ pub fn plan_with_alignment(fs: Vec<frames::Frame>, settings: &Settings, ctl: &Co
             _ => {}
         }
         let gap = -s.used.log2();
-        if gap > 3.0 {
+        if gap > LARGE_GAP_EV {
             warnings.push(Warning::LargeGap { dark, bright, ev: gap });
         }
     }
@@ -492,17 +432,8 @@ pub fn plan_with_alignment(fs: Vec<frames::Frame>, settings: &Settings, ctl: &Co
     if apertures.iter().any(|a| (a / apertures[0]).log2().abs() > 0.2) {
         warnings.push(Warning::ApertureDiffers);
     }
-    // noise model per frame on the raw mosaic: physically one line for all colours; in white-balanced green units
-    // a_g = wb_g · a, b_g = wb_g² · b
     let t_noise = sysdirs::clock::Instant::now();
-    let noise: Vec<(f32, f32)> = fs
-        .iter()
-        .map(|f| {
-            let col = |x: usize, y: usize| f.color_at(x, y);
-            let m = raw::noise::estimate(&f.mosaic, f.w, f.h, &col, [0.98; 3], [1.0; 3]);
-            m.map(|m| (m.a[1] * wb[1], m.b[1] * wb[1] * wb[1])).unwrap_or((1e-4, 1e-7))
-        })
-        .collect();
+    let noise: Vec<(f32, f32)> = fs.iter().map(|f| merge_core::render::frame_noise(f, wb)).collect();
     if std::env::var_os("GRAINEO_HDR_PROFILE").is_some() {
         eprintln!("hdr-profile align {:.3}\nhdr-profile exposure {:.3}\nhdr-profile noise {:.3}", (t_exposure - t_align).as_secs_f64(), (t_noise - t_exposure).as_secs_f64(), t_noise.elapsed().as_secs_f64());
     }
@@ -514,10 +445,8 @@ pub fn plan_with_alignment(fs: Vec<frames::Frame>, settings: &Settings, ctl: &Co
         profile("highlights", || regions::reconstruct_highlights(&mut fs[dark], wb));
     }
     let fr = &fs[reference];
-    let i = &fr.info;
-    let c = i.crop.or(i.active).unwrap_or(raw::Region { x: 0, y: 0, w, h });
-    let crop = raw::Region { x: c.x.min(w), y: c.y.min(h), w: c.w.min(w - c.x.min(w)), h: c.h.min(h - c.y.min(h)) };
-    Ok(Plan { frames: fs, order, reference, warps, rejected, k, steps, layer, layer_steps, noise, wb, crop, warnings, settings: settings.clone() })
+    let crop = merge_core::render::output_crop(&fr.info, w, h);
+    Ok(Plan { frames: fs, order, reference, warps, rejected, k, steps, layer, layer_steps, noise, wb, crop, warnings, settings: settings.clone(), algo: ALGO_VERSION })
 }
 
 /// The per-layer exposure measurement of a Foveon bracket on stderr (one line per step and the factors used).
@@ -648,3 +577,6 @@ mod tests;
 
 #[cfg(test)]
 mod audit4_tests;
+
+#[cfg(test)]
+mod golden_tests;

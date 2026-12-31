@@ -167,6 +167,15 @@ impl App {
                 self.print_room.t.cells.push(print::template::CellPhoto { cell: c.max(1) - 1, image });
             }
         }
+        // GRAINEO_PRINT_CHAPTERS=off|heading|page: how chapters begin (part Raster)
+        if let Ok(v) = engine::env::var("GRAINEO_PRINT_CHAPTERS") {
+            use print::template::ChapterMode as C;
+            self.print_room.t.page.chapters = match v.as_str() {
+                "heading" => C::Heading,
+                "page" => C::NewPage,
+                _ => C::Off,
+            };
+        }
         // GRAINEO_PRINT_SIZE="180x240[@landscape]"|cell: the print size of the section Bild (print_size_ui.rs)
         if let Some(size) = super::size_ui::test_size() {
             self.print_room.t.image.size = size;
@@ -333,7 +342,7 @@ impl App {
     /// Left part of the header: source, count, selection and main photo (as in the main filmstrip).
     fn print_strip_header(&mut self, ui: &mut egui::Ui) -> Option<Action> {
         let mut action = None;
-        let n = self.entries.len();
+        let n = self.entries.len() - self.lib.halves_among(self.entries.len()).min(self.entries.len());
         let sel_n = self.print_room.sel.selected.len();
         let header_w = ui.available_width();
         ui.allocate_ui_with_layout(egui::vec2(header_w, filmstrip_layout::HEADER_H), egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -792,7 +801,7 @@ mod tests {
         t.grid.rows = 2;
         t.image.repeat_one_per_page = false;
         let order: Vec<i64> = (1..=8).collect();
-        let spec = |p: usize| PhotoSpec { width: 2000 + p as u32, height: 2000, caption: String::new(), offset: [0.0; 2] };
+        let spec = |p: usize| PhotoSpec { width: 2000 + p as u32, height: 2000, caption: String::new(), offset: [0.0; 2], chapter: None };
         let lay = |s: &Selection| {
             let pos = print_positions(&order, s, |_| true);
             (layout(&t, &pos.iter().map(|&p| spec(p)).collect::<Vec<_>>(), None, ""), pos)

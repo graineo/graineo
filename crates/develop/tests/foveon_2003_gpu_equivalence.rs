@@ -38,7 +38,7 @@ fn foveon_2003_look_on_the_card_equals_the_processor() {
         assert_eq!(look(1.0).spp_key(&path), standard.spp_key(&path));
         let mut render = |s: &Settings, card: bool| {
             develop::sigma_out_gpu::suspend(!card);
-            let r = (session.render_full(s), session.render_full_fine(s));
+            let r = (session.render_full(s).expect("exact base"), session.render_full_fine(s).expect("exact base"));
             develop::sigma_out_gpu::suspend(false);
             r
         };

@@ -186,10 +186,11 @@ impl LibraryView {
         self.view_lib.only_new
     }
 
-    /// How many photos of the viewed folder have no library entry (each file once).
+    /// How many photos of the viewed folder have no library entry (each file once, a RAW+JPEG pair as one photo).
     pub fn view_new_count(&self) -> usize {
-        let mut seen: HashSet<i64> = HashSet::new();
-        self.rows.iter().filter(|z| z.folder == VIEW_FOLDER && !self.view_lib.shadowed.contains(&z.file) && !self.view_lib.twins.contains(&z.name) && seen.insert(z.file)).count()
+        let raw_file = |z: &Row| z.jpeg_for.filter(|_| self.stack).and_then(|raw| self.index.get(&raw)).map(|&i| self.rows[i].file);
+        let new = self.rows.iter().filter(|z| z.folder == VIEW_FOLDER && !self.view_lib.shadowed.contains(&z.file) && !self.view_lib.twins.contains(&z.name));
+        new.map(|z| raw_file(z).unwrap_or(z.file)).collect::<HashSet<_>>().len()
     }
 
     /// "Alle" / "Nicht in der Bibliothek".

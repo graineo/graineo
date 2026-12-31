@@ -34,6 +34,7 @@ pub mod merge_status;
 pub mod meta;
 pub mod output;
 pub mod perf_probe;
+pub mod picture;
 pub mod plan_rules;
 pub mod pixels;
 pub mod preview_hold;

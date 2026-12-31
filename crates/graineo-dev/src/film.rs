@@ -118,11 +118,11 @@ pub fn run(args: &[String]) -> Result<()> {
     let out = out.context("output file missing")?;
     let t = Instant::now();
     let img = if let Some(r) = region {
-        session.render_region(&s, r)
+        session.render_region(&s, r).expect("exact base")
     } else if let Some(edge) = preview {
         preview_of(&session, &s, edge).render(&session.cal, &s)
     } else {
-        develop::geometry::apply(session.render_full(&s), &s, session.cal.orientation)
+        develop::geometry::apply(session.render_full(&s).expect("exact base"), &s, session.cal.orientation)
     };
     eprintln!("developed {}×{} in {:.2?}", img.width, img.height, t.elapsed());
     write(&img, out)
@@ -203,16 +203,16 @@ fn run_bench(session: &mut Session, s: &Settings) -> Result<()> {
         p.render(&cal, &t)
     });
     let r = [w / 2 - 600, h / 2 - 450, 1200, 900];
-    time("detail 1200×900 without film", 3, || session.render_region(&off, r));
-    time(&format!("detail 1200×900 with film ({})", film::backend_name()), 3, || session.render_region(s, r));
-    time(&format!("export {w}×{h} with film ({})", film::backend_name()), 2, || session.render_full(s));
+    time("detail 1200×900 without film", 3, || session.render_region(&off, r).expect("exact base"));
+    time(&format!("detail 1200×900 with film ({})", film::backend_name()), 3, || session.render_region(s, r).expect("exact base"));
+    time(&format!("export {w}×{h} with film ({})", film::backend_name()), 2, || session.render_full(s).expect("exact base"));
     let (scene, geo) = p.film_scene(&cal, s, 256);
     eprintln!("  image grid: {} films, {}×{}", film::films().len(), scene.width, scene.height);
     time("image grid of all films", 2, || film::thumbnails(&scene, &s.film, geo, None));
     film::set_backend(film::Backend::Cpu);
     time("preview with film (CPU)", 2, || p.render(&cal, s));
-    time("detail 1200×900 with film (CPU)", 2, || session.render_region(s, r));
-    time(&format!("export {w}×{h} with film (CPU, {})", if film::F64 { "f64" } else { "f32" }), 1, || session.render_full(s));
+    time("detail 1200×900 with film (CPU)", 2, || session.render_region(s, r).expect("exact base"));
+    time(&format!("export {w}×{h} with film (CPU, {})", if film::F64 { "f64" } else { "f32" }), 1, || session.render_full(s).expect("exact base"));
     time("image grid of all films (CPU)", 1, || film::thumbnails(&scene, &s.film, geo, None));
     Ok(())
 }
@@ -251,7 +251,7 @@ fn run_compare(session: &mut Session, s: &Settings) -> Result<()> {
     let p = preview_of(session, s, 2400);
     let cal = session.cal.clone();
     let prev = p.render(&cal, s);
-    let full = session.render_full(s);
+    let full = session.render_full(s).expect("exact base");
     let f = full.width / prev.width;
     let stat = |a: &develop::Rgb16, b: &dyn Fn(usize, usize, usize) -> f64| {
         let (mut sum, mut abs) = ([0f64; 3], [0f64; 3]);
@@ -279,11 +279,11 @@ fn run_compare(session: &mut Session, s: &Settings) -> Result<()> {
     eprintln!("preview {}×{} vs. export/{f}: mean deviation {:+.2?}, mean magnitude {:.2?} (8-bit steps)", prev.width, prev.height, mean, mad);
     let [w, h] = session.size();
     let r = [w / 2 - 600, h / 2 - 450, 1200, 900];
-    let det = session.render_region(s, r);
+    let det = session.render_region(s, r).expect("exact base");
     let (mean, mad) = stat(&det, &|x, y, c| full.data[((r[1] + y) * full.width + r[0] + x) * 3 + c] as f64);
     eprintln!("detail 1200×900 vs. export: mean deviation {:+.3?}, mean magnitude {:.3?}", mean, mad);
     film::set_backend(film::Backend::Cpu);
-    let det_cpu = session.render_region(s, r);
+    let det_cpu = session.render_region(s, r).expect("exact base");
     film::set_backend(film::Backend::Auto);
     let (mean, mad) = stat(&det_cpu, &|x, y, c| det.data[(y * det.width + x) * 3 + c] as f64);
     eprintln!("detail CPU vs. {}: mean deviation {:+.3?}, mean magnitude {:.3?}", film::backend_name(), mean, mad);

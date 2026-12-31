@@ -354,6 +354,22 @@ pub fn maker_ev(maker: &str) -> f32 {
     }
 }
 
+/// `DNGPrivateData` of a camera DNG graineo writes: its `BaselineExposure` holds the whole exposure of the camera, the
+/// per-model table included, as other programs need it. DNGs of earlier versions do not have it: their tag leaves the
+/// table out, and they open as they always did.
+pub const WHOLE_EXPOSURE: &[u8] = b"graineo\0whole-exposure";
+
+/// `BaselineExposure` to write into a DNG of this camera marked with [`WHOLE_EXPOSURE`], to be shown with `ev`.
+pub fn baseline_exposure_for(maker: &str, model: &str, ev: f32) -> f32 {
+    // (a tag of exactly 0 says nothing: the maker default would come on top)
+    if ev == 0.0 && camera_table_ev(maker, model).is_none() && maker_ev(maker) != 0.0 { 1e-3 } else { ev }
+}
+
+/// What the tag of a DNG marked with [`WHOLE_EXPOSURE`] says beyond the per-model table, which [`camera_ev_for`] adds.
+pub(crate) fn beyond_table(maker: &str, model: &str, tag: f32) -> f32 {
+    tag - camera_table_ev(maker, model).unwrap_or(0.0)
+}
+
 /// Per-model correction of the base exposure (EV): deviation of the midtones against reference exports, measured per
 /// model as the median over 45 to 190 unedited photos of process version 2012 and newer (own measurement on own
 /// exports, `graineo-dev lr-comparison`). `None`: model not in the table.
@@ -643,6 +659,14 @@ impl RawFile {
         Ok((norm, pat))
     }
 
+    /// Memory the decoded sensor data takes (bytes).
+    pub fn image_bytes(&self) -> u64 {
+        match &self.image.data {
+            rawler::rawimage::RawImageData::Integer(v) => 2 * v.len() as u64,
+            rawler::rawimage::RawImageData::Float(v) => 4 * v.len() as u64,
+        }
+    }
+
     /// 6×6 colour pattern of a mosaic sensor (`pattern[y % 6][x % 6]` = colour 0/1/2), without touching the pixels.
     pub fn cfa_pattern(&self) -> Option<[[u8; 6]; 6]> {
         let rawler::rawimage::RawPhotometricInterpretation::Cfa(cfg) = &self.image.photometric else { return None };
@@ -831,7 +855,7 @@ impl RawFile {
                         crate::rcd::demosaic(&norm, w, h, p2)?
                     }
                     (Demosaic::Markesteijn1 | Demosaic::Markesteijn3, Sensor::XTrans) => {
-                        crate::markesteijn::markesteijn(&norm, w, h, pat, if used_method == Demosaic::Markesteijn1 { 1 } else { 3 })
+                        crate::markesteijn::markesteijn(&norm, w, h, pat, if used_method == Demosaic::Markesteijn1 { 1 } else { 3 }, &|| true)
                     }
                     _ => {
                         used_method = Demosaic::Bilinear;
@@ -1001,15 +1025,21 @@ impl RawFile {
 /// Public for analyses (e.g. demosaic comparison in `sensor_view`): `pat` is the 6×6 pattern
 /// relative to the origin of `m`; RCD only for Bayer, Markesteijn only for X-Trans, otherwise bilinear.
 pub fn demosaic_mosaic(m: &[f32], w: usize, h: usize, pat: [[u8; 6]; 6], d: Demosaic, sensor: Sensor) -> Vec<[f32; 3]> {
+    demosaic_mosaic_while(m, w, h, pat, d, sensor, &|| true)
+}
+
+/// [`demosaic_mosaic`] for work that can be cancelled: once `goes_on` says no the remaining tiles are left out, and
+/// what comes back is not to be used.
+pub fn demosaic_mosaic_while(m: &[f32], w: usize, h: usize, pat: [[u8; 6]; 6], d: Demosaic, sensor: Sensor, goes_on: &(dyn Fn() -> bool + Sync)) -> Vec<[f32; 3]> {
     let color_at = move |x: usize, y: usize| pat[y % 6][x % 6] as usize;
     let per = if sensor == Sensor::Bayer { 2 } else { 6 };
     match (d, sensor) {
         (Demosaic::Rcd, Sensor::Bayer) => {
             let p2 = [[pat[0][0] as usize, pat[0][1] as usize], [pat[1][0] as usize, pat[1][1] as usize]];
-            crate::rcd::demosaic(m, w, h, p2).unwrap_or_else(|_| vec![[0.0; 3]; w * h])
+            crate::rcd::demosaic_while(m, w, h, p2, goes_on).unwrap_or_else(|_| vec![[0.0; 3]; w * h])
         }
         (Demosaic::Markesteijn1 | Demosaic::Markesteijn3, Sensor::XTrans) => {
-            crate::markesteijn::markesteijn(m, w, h, pat, if d == Demosaic::Markesteijn1 { 1 } else { 3 })
+            crate::markesteijn::markesteijn(m, w, h, pat, if d == Demosaic::Markesteijn1 { 1 } else { 3 }, goes_on)
         }
         _ => {
             let mut out = vec![[0f32; 3]; w * h];

@@ -30,6 +30,11 @@ enum Slot {
 static CACHE: LazyLock<Mutex<HashMap<PathBuf, Slot>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 const CACHE_MAX: usize = 512;
 
+/// Files have new names: read them again.
+pub fn forget() {
+    CACHE.lock().unwrap().clear();
+}
+
 /// Focus data of a file: `None` while it is being read (a background thread is started on the first request).
 fn lookup(ctx: &egui::Context, path: &Path) -> Option<Option<Arc<FocusInfo>>> {
     let mut c = CACHE.lock().unwrap();

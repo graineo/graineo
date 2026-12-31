@@ -73,7 +73,7 @@ fn main() {
     let mut session = Session::open(file).expect("open");
     let s = Settings::default();
     let t = std::time::Instant::now();
-    let img = session.render_full(&s);
+    let img = session.render_full(&s).expect("exact base");
     println!("source {}×{} ({:.1} MP), rendered in {:.1?}", img.width, img.height, (img.width * img.height) as f64 / 1e6, t.elapsed());
     session.release_heavy();
     let before = peak_mb();

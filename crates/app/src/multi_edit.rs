@@ -177,11 +177,8 @@ pub fn transfer(old: &Value, new: &Value, target: &mut Value) {
 /// The part of the change `before → after` that goes to other photos: everything but crop & rotation, local corrections
 /// and retouching (the settings `after` with those of `before`).
 pub fn carried(before: &Settings, after: &Settings) -> Settings {
-    let own = crate::paste::Groups::from_names(["Freistellen & Drehen"]);
-    let mut s = crate::paste::merge(after, before, &own);
+    let mut s = crate::paste::with_geometry_and_retouching_of(after, before);
     s.local = before.local.clone();
-    s.spots = before.spots.clone();
-    s.removals = before.removals.clone();
     s
 }
 
@@ -331,7 +328,7 @@ impl App {
         let targets: Vec<Target> = self
             .multi_targets(cur)
             .into_iter()
-            .map(|i| Target { image: self.entries[i].image, copy: self.entries[i].copy.clone(), path: self.entries[i].path.clone(), set: None, patch: None })
+            .map(|i| Target { image: self.entries[i].image, copy: self.entries[i].copy.clone(), path: self.entries[i].path.clone(), set: None, patch: None, own: None })
             .collect();
         if targets.is_empty() {
             return;
@@ -413,7 +410,6 @@ impl App {
     pub(crate) fn multi_cancel_then_undo(&mut self) {
         self.multi.undo_after = true;
         self.multi_cancel();
-        self.status = crate::tr("Wird abgebrochen …").to_string();
     }
 
     pub(crate) fn multi_messages(&mut self) {
@@ -530,7 +526,8 @@ impl App {
     /// Mark a photo for new previews (a virtual copy has its own, stored under its image ID).
     pub(crate) fn queue_thumbnail(&mut self, i: usize) {
         let e = &self.entries[i];
-        if e.file > 0 {
+        // (original not reachable: its preview is made again once the drive is back, `paste_offline.rs`)
+        if e.file > 0 && e.state != 2 {
             self.thumbnails_pending.insert(e.image);
         }
     }
@@ -691,7 +688,6 @@ impl App {
                 let label = if self.multi.undo_after { crate::tr("Wird abgebrochen …") } else { crate::tr("Abbrechen") };
                 if ui.add_enabled(!self.multi.undo_after, egui::Button::new(label).min_size(egui::vec2(0.0, 22.0))).clicked() {
                     self.multi_cancel();
-                    self.status = crate::tr("Wird abgebrochen …").to_string();
                 }
                 ui.add(egui::ProgressBar::new(done as f32 / total.max(1) as f32).desired_height(6.0).desired_width(ui.available_width() - 6.0));
             });

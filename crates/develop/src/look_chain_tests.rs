@@ -167,7 +167,7 @@ fn check(name: &str, img: &Rgb16, geo: Geo, crops: Option<&str>) -> (f64, f64) {
     let mut fails = Vec::new();
     let mut worst = (0.0f64, 0.0f64);
     for (case, s) in cases() {
-        let Some(chain) = Chain::plan(&s, geo, img.width, img.height) else {
+        let Ok(chain) = Chain::plan(&s, geo, img.width, img.height) else {
             // only the per-pixel loop left (look_pixel decides and is tested there); lens blur below half a pixel
             assert!(case == "only curve" || (geo.scale > 2.0 && case.starts_with("lens deblur")), "{case}: no chain");
             continue;
@@ -294,7 +294,7 @@ fn wide_chain_equals_processor() {
     ] {
         let img = synthetic_wide(w, h);
         for (case, s) in cases() {
-            let Some(chain) = Chain::plan(&s, geo, w, h) else { continue };
+            let Ok(chain) = Chain::plan(&s, geo, w, h) else { continue };
             let mut reference = img.clone();
             crate::look_gpu::cpu_only(|| crate::look::wide::apply(&mut reference, w, h, &s, geo)).unwrap();
             let mut card = img.clone();

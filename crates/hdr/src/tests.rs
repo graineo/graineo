@@ -77,7 +77,7 @@ impl Rng {
 }
 
 /// Frame with exposure `k` relative to the reference, shifted by (dx, dy) px, Poisson-Gauss noise, clipped at 1.
-fn frame(w: usize, h: usize, k: f64, dx: f64, dy: f64, seed: u64) -> frames::Frame {
+pub(crate) fn frame(w: usize, h: usize, k: f64, dx: f64, dy: f64, seed: u64) -> frames::Frame {
     let mut rng = Rng(seed);
     let (a, b) = (2e-5, 1e-7);
     let mut m = vec![0f32; w * h];
@@ -93,7 +93,12 @@ fn frame(w: usize, h: usize, k: f64, dx: f64, dy: f64, seed: u64) -> frames::Fra
 }
 
 /// Like [`frame`] with a bright square object (side 40 px, five times the local scene) with its top-left corner at `obj`.
-fn frame_obj(w: usize, h: usize, k: f64, obj: Option<(usize, usize)>, seed: u64) -> frames::Frame {
+pub(crate) fn frame_obj(w: usize, h: usize, k: f64, obj: Option<(usize, usize)>, seed: u64) -> frames::Frame {
+    frame_obj_of(w, h, k, obj, 40, seed)
+}
+
+/// [`frame_obj`] with an object of `side` px.
+fn frame_obj_of(w: usize, h: usize, k: f64, obj: Option<(usize, usize)>, side: usize, seed: u64) -> frames::Frame {
     let mut rng = Rng(seed);
     let (a, b) = (2e-5, 1e-7);
     let mut m = vec![0f32; w * h];
@@ -102,7 +107,7 @@ fn frame_obj(w: usize, h: usize, k: f64, obj: Option<(usize, usize)>, seed: u64)
             let c = RGGB[y % 6][x % 6] as usize;
             let mut v = scene(x as f64, y as f64, w)[c] * k;
             if let Some((ox, oy)) = obj {
-                if x >= ox && x < ox + 40 && y >= oy && y < oy + 40 {
+                if x >= ox && x < ox + side && y >= oy && y < oy + side {
                     v *= 5.0;
                 }
             }
@@ -175,8 +180,50 @@ fn factors_alignment_and_merge_against_truth() {
     assert!(nm.a[1] * 0.002 + nm.b[1] < a_r * 0.002 + b_r, "{nm:?} vs ({a_r}, {b_r})");
 }
 
+/// Hand-held frames that are shifted, turned and scaled: found whatever the shape of the stored picture.
+#[test]
+fn frames_of_every_shape_are_aligned() {
+    for (w, h) in [(720, 480), (480, 720), (600, 600), (1000, 1500)] {
+        let (cx, cy, s) = (w as f64 / 2.0, h as f64 / 2.0, w.max(h) as f64 / 2.0);
+        let of = |dx: f64, dy: f64, degrees: f64, scale: f64| {
+            let (sin, cos) = degrees.to_radians().sin_cos();
+            align::Warp { p: [scale * cos - 1.0, -scale * sin, dx / s, scale * sin, scale * cos - 1.0, dy / s, 0.0, 0.0] }
+        };
+        let truth = [of(5.0, -3.0, 0.4, 1.002), align::Warp::default(), of(-4.0, 6.0, -0.3, 0.998)];
+        let fs = [0.25, 1.0, 4.0].iter().zip(&truth).enumerate().map(|(i, (k, t))| {
+            let mut rng = Rng(31 + i as u64);
+            let mut m = vec![0f32; w * h];
+            // nothing in it repeats: [`scene`] alone looks the same 37 rows further
+            let texture = |u: f64, v: f64| 1.0 + 0.3 * (0.031 * u + 0.047 * v + 2.0 * (0.013 * v).sin()).sin() + 0.3 * (0.0021 * (u * u + 0.7 * u * v) / 10.0 + 0.09 * v).sin();
+            for y in 0..h {
+                for x in 0..w {
+                    // the place of the reference this pixel sees
+                    let (mut u, mut v) = (x as f64, y as f64);
+                    for _ in 0..8 {
+                        let (a, b) = t.apply(u, v, cx, cy, s);
+                        (u, v) = (u + x as f64 - a, v + y as f64 - b);
+                    }
+                    let value = scene(u, v, w)[RGGB[y % 6][x % 6] as usize] * texture(u, v) * k;
+                    m[y * w + x] = (value + (2e-5 * value + 1e-7).sqrt() * rng.g()).clamp(0.0, 1.0) as f32;
+                }
+            }
+            frames::from_mosaic(format!("s{k}.raw").into(), info(w, h, (*k / 64.0) as f32), m, RGGB)
+        });
+        let plan = ctl_run(|c| plan_from_frames(fs.collect(), &Settings::default(), c)).unwrap();
+        for i in [0, 2] {
+            let off = [(0.0, 0.0), (w as f64, 0.0), (0.0, h as f64), (w as f64, h as f64)].map(|(x, y)| {
+                let (a, b) = (plan.warps[i].apply(x, y, cx, cy, s), truth[i].apply(x, y, cx, cy, s));
+                (a.0 - b.0).hypot(a.1 - b.1)
+            });
+            let e = off.iter().fold(0f64, |a, b| a.max(*b));
+            println!("{w} x {h} frame {i}: {e:.3} px at the worst corner");
+            assert!(e < 0.5, "{w} x {h} frame {i}: {e:.2} px");
+        }
+    }
+}
+
 /// Three-layer frame (Foveon): every layer carries the scene with its own tint, own noise, clipped per layer at 1.
-fn planar_frame(w: usize, h: usize, k: f64, dx: f64, dy: f64, seed: u64) -> frames::Frame {
+pub(crate) fn planar_frame(w: usize, h: usize, k: f64, dx: f64, dy: f64, seed: u64) -> frames::Frame {
     planar_frame_layers(w, h, [k; 3], dx, dy, seed)
 }
 
@@ -359,6 +406,7 @@ fn plan_copy(p: &Plan) -> Plan {
         crop: p.crop,
         warnings: p.warnings.clone(),
         settings: p.settings.clone(),
+        algo: p.algo,
     }
 }
 
@@ -404,7 +452,7 @@ fn weights_follow_noise_model() {
 #[test]
 fn rejects_wrong_input() {
     let fs = vec![frame(64, 64, 1.0, 0.0, 0.0, 1)];
-    assert_eq!(ctl_run(|c| plan_from_frames(fs, &Settings::default(), c)).err(), Some(Error::TooFewFrames(1)));
+    assert_eq!(ctl_run(|c| plan_from_frames(fs, &Settings::default(), c)).err(), Some(Error::TooFewFrames { n: 1, min: MIN_FRAMES }));
     let mut b = frame(64, 64, 2.0, 0.0, 0.0, 2);
     b.info.model = "Other".into();
     let fs = vec![frame(64, 64, 1.0, 0.0, 0.0, 1), b];
@@ -657,6 +705,60 @@ fn ghost_handling_removes_the_moving_object() {
     assert!(area_std < 0.08, "false motion {area_std}");
     let diff = a.px.iter().zip(&b.px).filter(|(x, y)| ((x[1].max(1e-4) / y[1].max(1e-4)).log2()).abs() > 0.1).count();
     assert!(diff * 100 < a.px.len(), "{diff} of {} pixels differ by more than 0.1 EV", a.px.len());
+}
+
+/// Fine does not take noise for motion, and still finds what moves when it is only a few cells large; merges stored by an
+/// older version keep their exclusions.
+#[test]
+fn fine_finds_small_motion_and_leaves_noise() {
+    let (w, h) = (480, 320);
+    let plan = |obj: [Option<(usize, usize)>; 3], side: usize| {
+        let fs = [0.25, 1.0, 4.0].iter().zip(obj).enumerate().map(|(i, (k, o))| frame_obj_of(w, h, *k, o, side, 41 + i as u64)).collect();
+        ctl_run(|c| plan_from_frames(fs, &Settings { ghost: ghost::Level::Fine, ..Default::default() }, c)).unwrap()
+    };
+    let share = |m: &ghost::Maps| m.motion.iter().filter(|v| **v > 0.5).count() as f32 / m.motion.len() as f32;
+    let mut still = plan([None; 3], 0);
+    let now = ghost::detect(&still);
+    still.algo = 5;
+    let before = ghost::detect(&still);
+    println!("still scene: {} before, {} now; cell {} px", share(&before), share(&now), now.qf);
+    assert!(share(&now) < 0.06 && share(&before) > 5.0 * share(&now), "still scene: {} before, {} now", share(&before), share(&now));
+    for side in [12, 16, 24] {
+        let (dark, bright) = ((101, 121), (203, 123));
+        let mut p = plan([Some(dark), Some((300, 120)), Some(bright)], side);
+        let now = ghost::detect(&p);
+        p.algo = 5;
+        let before = ghost::detect(&p);
+        let mut found = 0;
+        for (i, at) in [(0, dark), (2, bright), (0, (300, 120)), (2, (300, 120))] {
+            for (dx, dy) in (0..side).flat_map(|y| (0..side).map(move |x| (x, y))) {
+                let q = now.cell_at(at.0 + dx, at.1 + dy, now.qf);
+                assert!(now.excl[i][q] >= before.excl[i][q], "object of {side} px in frame {i} at +{dx},{dy}");
+                found += now.excl[i][q] as usize;
+            }
+        }
+        assert!(found >= 2 * side * side, "object of {side} px: {found} px found");
+    }
+}
+
+/// What the series lacks is a matter of its frames: a moving object that is blown in the reference, the only frame
+/// taken there, does not make the series too short.
+#[test]
+fn motion_does_not_make_a_series_too_short() {
+    let (w, h) = (480, 320);
+    let map = |level: ghost::Level| {
+        let fs = vec![frame_obj(w, h, 0.25, Some((100, 120)), 21), frame_obj(w, h, 1.0, Some((300, 120)), 22), frame_obj(w, h, 4.0, Some((200, 120)), 23)];
+        let plan = ctl_run(|c| plan_from_frames(fs, &Settings { ghost: level, ..Default::default() }, c)).unwrap();
+        let mut o = origin::Origin::default();
+        ctl_run(|c| merge::preview_with(&plan, 400, c, Some(&mut o))).unwrap();
+        o
+    };
+    let off = map(ghost::Level::Off);
+    for level in [ghost::Level::Standard, ghost::Level::Fine] {
+        let on = map(level);
+        assert_eq!(off.facts(3).white, on.facts(3).white, "{level:?}");
+        assert!(off.state == on.state && off.frame != on.frame, "{level:?}");
+    }
 }
 
 /// A stroke forces one source frame: painting the reference's frame index over an area gives the reference there.

@@ -148,9 +148,9 @@ pub fn run(args: &[String]) -> Result<()> {
     let mut session = session;
     for (label, s) in &looks[..1] {
         develop::sigma_out_gpu::suspend(true);
-        let cpu = time(runs.min(3), || drop(session.render_full_fine(s)));
+        let cpu = time(runs.min(3), || drop(session.render_full_fine(s).expect("exact base")));
         develop::sigma_out_gpu::suspend(false);
-        let gpu = time(runs.min(3), || drop(session.render_full_fine(s)));
+        let gpu = time(runs.min(3), || drop(session.render_full_fine(s).expect("exact base")));
         println!("export fine 16 bit (render_full_fine);{label};{cpu:.1};{gpu:.1}");
     }
     // whole chain with the geometry: card chain base → output → look → crop (one read back) against step 3 (output and
@@ -165,7 +165,7 @@ pub fn run(args: &[String]) -> Result<()> {
             let what = if fine { "16 bit fine" } else { "8 bit" };
             let orient = session.cal.orientation;
             let mut step3 = |session: &mut develop::Session| {
-                let img = if fine { session.render_full_fine(s) } else { session.render_full(s) };
+                let img = if fine { session.render_full_fine(s).expect("exact base") } else { session.render_full(s).expect("exact base") };
                 develop::geometry::apply(img, s, orient)
             };
             develop::sigma_out_gpu::suspend(true);
@@ -173,7 +173,7 @@ pub fn run(args: &[String]) -> Result<()> {
             let cpu = time(runs.min(3), || drop(step3(&mut session)));
             develop::sigma_out_gpu::suspend(false);
             let t3 = time(runs.min(3), || drop(step3(&mut session)));
-            let chain = |session: &mut develop::Session| if fine { session.render_full_fine_cropped(s) } else { session.render_full_cropped(s) };
+            let chain = |session: &mut develop::Session| if fine { session.render_full_fine_cropped(s).expect("exact base") } else { session.render_full_cropped(s).expect("exact base") };
             let card = chain(&mut session);
             let tc = time(runs.min(3), || drop(chain(&mut session)));
             let r = develop::visual_equivalence::compare(&reference, &card).map_err(anyhow::Error::msg)?;

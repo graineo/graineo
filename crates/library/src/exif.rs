@@ -67,6 +67,10 @@ fn complete_from_header(e: Option<crate::imageio::Properties>, path: &Path, form
     macro_rules! fill {
         ($($f:ident),*) => { $( if e.$f.is_none() { e.$f = h.$f; } )* };
     }
+    // fraction and zone only beside the time they describe
+    if e.capture.is_none() || e.capture == h.capture {
+        e.capture_detail = e.capture_detail.or(h.capture_detail);
+    }
     fill!(width, height, orientation, capture, camera, maker, lens, aperture, focal, iso, time);
     Some(e)
 }
@@ -174,9 +178,11 @@ pub(crate) fn store(c: &rusqlite::Connection, id: i64, x3f: bool, a: Option<Capt
         // not readable right now (network drive, file being copied): not "done with empty data" – before 0.108
         // capture date, camera and lens stayed empty for good
         c.execute("UPDATE file SET exif = ?2 WHERE id = ?1", params![id, UNREADABLE])?;
+        crate::capture_detail::store(c, id, None)?;
         return Ok(());
     }
     let a = a.unwrap_or_default();
+    crate::capture_detail::store(c, id, Some(&crate::capture_detail::Found { time: a.capture.clone(), detail: a.capture_detail }))?;
     // X3F: 2 = second attempt made (up to 0.39 only the small preview without EXIF data was read),
     // 3 = image size read as well (up to 0.82 X3F had no width/height)
     c.execute(

@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use library::db::{Db, Keyword, Row};
 
-use crate::library_filter::{inputs_fingerprint, Facets, FacetsBuilder, Remembered};
+use crate::library_filter::{inputs_fingerprint, Facets, FacetsBuilder, Remembered, Texts};
 
 /// Time one frame gives the build where the interface has no threads (a frame stays under its 16 ms).
 pub const FRAME_BUDGET: Duration = Duration::from_millis(4);
@@ -30,6 +30,36 @@ pub enum Assignments {
     Known(HashMap<i64, Vec<i64>>),
     /// read in the job from this library file
     FromDb(PathBuf),
+}
+
+/// What a build reads besides the rows and keywords.
+pub struct Inputs {
+    pub assignments: Assignments,
+    /// the library file to read the descriptive texts from, while one of their columns is used
+    pub texts: Option<PathBuf>,
+}
+
+impl From<Assignments> for Inputs {
+    fn from(assignments: Assignments) -> Self {
+        Self { assignments, texts: None }
+    }
+}
+
+impl Inputs {
+    fn read(self) -> (HashMap<i64, Vec<i64>>, Option<Texts>) {
+        let assignments = match self.assignments {
+            Assignments::Known(k) => k,
+            // read-only: never waits for a write lock, never migrates
+            Assignments::FromDb(path) => Db::read_only(&path).map(|db| read_assignments(&db)).unwrap_or_default(),
+        };
+        let texts = self.texts.map(|path| Db::read_only(&path).map(|db| Texts::read(&db)).unwrap_or_default());
+        (assignments, texts)
+    }
+}
+
+/// [`inputs_fingerprint`] with the descriptive texts, if they were read.
+fn fingerprint_of(rows: &[Row], keywords: &[Keyword], assignments: &HashMap<i64, Vec<i64>>, texts: Option<&Texts>) -> u64 {
+    inputs_fingerprint(rows, keywords, assignments) ^ texts.map_or(0, |t| t.fingerprint(rows))
 }
 
 /// Result of [`FacetsJob::poll`].
@@ -57,7 +87,7 @@ struct Inline {
 
 enum Stage {
     /// nothing done yet: read the assignments, compare the fingerprint
-    Start { rows: Arc<Vec<Row>>, keywords: Vec<Keyword>, source: Assignments },
+    Start { rows: Arc<Vec<Row>>, keywords: Vec<Keyword>, source: Inputs },
     Building { builder: Box<FacetsBuilder>, fingerprint: u64 },
     Finished,
 }
@@ -68,16 +98,13 @@ impl Inline {
         let stage = std::mem::replace(&mut self.stage, Stage::Finished);
         match stage {
             Stage::Start { rows, keywords, source } => {
-                let assignments = match source {
-                    Assignments::Known(k) => k,
-                    Assignments::FromDb(path) => Db::read_only(&path).map(|db| read_assignments(&db)).unwrap_or_default(),
-                };
-                let fingerprint = inputs_fingerprint(&rows, &keywords, &assignments);
+                let (assignments, texts) = source.read();
+                let fingerprint = fingerprint_of(&rows, &keywords, &assignments, texts.as_ref());
                 if self.previous_fingerprint == Some(fingerprint) {
                     engine::log(&format!("library: column filters unchanged, kept ({} photos)", rows.len()));
                     return Some(Outcome::Unchanged);
                 }
-                self.stage = Stage::Building { builder: Box::new(FacetsBuilder::new(rows, keywords, assignments)), fingerprint };
+                self.stage = Stage::Building { builder: Box::new(FacetsBuilder::new(rows, keywords, assignments).with_texts(texts)), fingerprint };
                 None
             }
             Stage::Building { mut builder, fingerprint } => match builder.step(budget) {
@@ -140,7 +167,8 @@ impl FacetsJob {
     /// Start the build: in a thread, or in the frames of the interface where there are no threads; `None` if no
     /// thread could be started. `ctx` is asked for a frame when done (in the frames: as long as it works).
     /// `previous`: the filters so far (kept if the inputs did not change); `urgent`: the filter panel waits.
-    pub fn start(rows: Arc<Vec<Row>>, keywords: Vec<Keyword>, source: Assignments, remembered: Remembered, previous: Option<Box<Facets>>, urgent: bool, ctx: Option<egui::Context>) -> Option<Self> {
+    pub fn start(rows: Arc<Vec<Row>>, keywords: Vec<Keyword>, source: impl Into<Inputs>, remembered: Remembered, previous: Option<Box<Facets>>, urgent: bool, ctx: Option<egui::Context>) -> Option<Self> {
+        let source = source.into();
         if crate::ui_threads::available() {
             Self::start_thread(rows, keywords, source, remembered, previous, urgent, ctx)
         } else {
@@ -149,7 +177,8 @@ impl FacetsJob {
     }
 
     /// The build in the frames of the interface (the browser's way; tests run it natively as well).
-    fn start_inline(rows: Arc<Vec<Row>>, keywords: Vec<Keyword>, source: Assignments, remembered: Remembered, previous: Option<Box<Facets>>, ctx: Option<egui::Context>) -> Self {
+    fn start_inline(rows: Arc<Vec<Row>>, keywords: Vec<Keyword>, source: impl Into<Inputs>, remembered: Remembered, previous: Option<Box<Facets>>, ctx: Option<egui::Context>) -> Self {
+        let source = source.into();
         let rows_len = rows.len();
         let previous_fingerprint = previous.as_ref().map(|f| f.fingerprint);
         if let Some(c) = &ctx {
@@ -159,7 +188,8 @@ impl FacetsJob {
         Self { run: Run::Inline(Box::new(inline)), remembered, rows_len, previous }
     }
 
-    fn start_thread(rows: Arc<Vec<Row>>, keywords: Vec<Keyword>, source: Assignments, remembered: Remembered, previous: Option<Box<Facets>>, urgent: bool, ctx: Option<egui::Context>) -> Option<Self> {
+    fn start_thread(rows: Arc<Vec<Row>>, keywords: Vec<Keyword>, source: impl Into<Inputs>, remembered: Remembered, previous: Option<Box<Facets>>, urgent: bool, ctx: Option<egui::Context>) -> Option<Self> {
+        let source = source.into();
         let (tx, rx) = channel();
         let rows_len = rows.len();
         let previous_fingerprint = previous.as_ref().map(|f| f.fingerprint);
@@ -183,15 +213,11 @@ impl FacetsJob {
                     sysdirs::thread::sleep(std::time::Duration::from_millis(ms));
                 }
                 check();
-                let assignments = match source {
-                    Assignments::Known(k) => k,
-                    // read-only: never waits for a write lock, never migrates
-                    Assignments::FromDb(path) => Db::read_only(&path).map(|db| read_assignments(&db)).unwrap_or_default(),
-                };
+                let (assignments, texts) = source.read();
                 let reading = t.elapsed().as_secs_f64() * 1000.0;
                 check();
                 let t_check = sysdirs::clock::Instant::now();
-                let fingerprint = inputs_fingerprint(&rows, &keywords, &assignments);
+                let fingerprint = fingerprint_of(&rows, &keywords, &assignments, texts.as_ref());
                 let checking = t_check.elapsed().as_secs_f64() * 1000.0;
                 let outcome = if previous_fingerprint == Some(fingerprint) {
                     engine::log(&format!("library: column filters unchanged, kept ({:.0} ms: reading {reading:.0}, check {checking:.0}; {} photos)", t.elapsed().as_secs_f64() * 1000.0, rows.len()));
@@ -199,7 +225,7 @@ impl FacetsJob {
                 } else {
                     check();
                     let photos = rows.len();
-                    let (mut built, p) = FacetsBuilder::new(rows, keywords, assignments).finish();
+                    let (mut built, p) = FacetsBuilder::new(rows, keywords, assignments).with_texts(texts).finish();
                     built.fingerprint = fingerprint;
                     engine::log(&format!(
                         "library: column filters built in {:.0} ms (reading {reading:.0}, check {checking:.0}, rows {:.0}, keywords {:.0}, numbers {:.0}; {photos} photos, priority {})",

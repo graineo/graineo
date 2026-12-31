@@ -7,6 +7,7 @@
 
 use std::sync::Mutex;
 
+use crate::merge_kind::Kind;
 use crate::Settings;
 
 /// A new document of a merged photo, ready to be swapped in (`JobResult::MergeBuilt`).
@@ -53,11 +54,49 @@ pub(crate) fn take_said() -> Option<String> {
     SAID.lock().unwrap_or_else(|e| e.into_inner()).take()
 }
 
-/// "Quellen zeigen" from the filmstrip or the single image: the grid shows the opened stack.
+/// "Aufnahmen zeigen" from the filmstrip or the single image: the grid shows the opened stack.
 static SHOW_GRID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub(crate) fn show_grid() {
     SHOW_GRID.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The result whose previews are on their way into the photo shown (being built or built, not swapped in yet), and how
+/// many: the full resolution follows the last one. A focus stack delivers a second preview, directly before its full
+/// resolution.
+static PREVIEW_DUE: Mutex<Option<(i64, String, usize)>> = Mutex::new(None);
+
+fn preview_due(file: i64, key: &str) -> bool {
+    PREVIEW_DUE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|d| d.0 == file && d.1 == key)
+}
+
+fn preview_sent(file: i64, key: &str) {
+    let mut due = PREVIEW_DUE.lock().unwrap_or_else(|e| e.into_inner());
+    match due.as_mut().filter(|d| d.0 == file && d.1 == key) {
+        Some(d) => d.2 += 1,
+        None => *due = Some((file, key.to_string(), 1)),
+    }
+}
+
+/// One preview of this result is in place, or it does not come.
+fn preview_settled(file: i64, key: &str) {
+    let mut due = PREVIEW_DUE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(d) = due.as_mut().filter(|d| d.0 == file && d.1 == key) {
+        d.2 -= 1;
+        if d.2 == 0 {
+            *due = None;
+        }
+    }
+}
+
+/// The full resolution of this result that waits for its preview.
+fn take_waiting_full(file: i64, key: &str) -> Option<rawdev::merged::Meta> {
+    if preview_due(file, key) {
+        return None;
+    }
+    let mut w = WAITING_FULL.lock().unwrap_or_else(|e| e.into_inner());
+    // (one of another result is out of date)
+    w.take().filter(|w| w.0 == file && w.1 == key).map(|w| w.2)
 }
 
 /// The hint after a merge was created: file and when it came.
@@ -66,14 +105,14 @@ static CREATED: Mutex<Option<(i64, f64)>> = Mutex::new(None);
 /// How long the hint stays (seconds).
 const HINT_SECS: f64 = 10.0;
 
-/// A newly created merge is done: the hint "HDR erstellt · Rückgängig · Quellen zeigen".
+/// A newly created merge is done: the hint "HDR erstellt · Rückgängig · Aufnahmen zeigen".
 pub(crate) fn created_done(file: i64, now: f64) {
     *CREATED.lock().unwrap_or_else(|e| e.into_inner()) = Some((file, now));
 }
 
-/// The mark "HDR" on a picture of a merged photo (grid and filmstrip), at the bottom left of `r`.
-pub(crate) fn paint_mark(p: &egui::Painter, r: egui::Rect) {
-    let g = p.layout_no_wrap("HDR".into(), egui::FontId::proportional(9.5), crate::lr::gray(0x16));
+/// The mark "HDR" or "FOKUS" on a picture of a merged photo (grid and filmstrip), at the bottom left of `r`.
+pub(crate) fn paint_mark(p: &egui::Painter, r: egui::Rect, kind: Kind) {
+    let g = p.layout_no_wrap(kind.mark().into(), egui::FontId::proportional(9.5), crate::lr::gray(0x16));
     let box_ = egui::Rect::from_min_size(r.left_bottom() + egui::vec2(4.0, -g.size().y - 6.0), g.size() + egui::vec2(8.0, 2.0));
     p.rect_filled(box_, 1.0, crate::lr::gray(0xd8));
     p.galley(box_.min + egui::vec2(4.0, 1.0), g, crate::lr::gray(0x16));
@@ -85,6 +124,7 @@ pub(crate) fn test_new_session() {
     READY.lock().unwrap_or_else(|e| e.into_inner()).clear();
     *LAST_AUTO.lock().unwrap_or_else(|e| e.into_inner()) = None;
     *WAITING_FULL.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *PREVIEW_DUE.lock().unwrap_or_else(|e| e.into_inner()) = None;
     *STARTED.lock().unwrap_or_else(|e| e.into_inner()) = None;
     *SAID.lock().unwrap_or_else(|e| e.into_inner()) = None;
     *CREATED.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -123,7 +163,7 @@ impl crate::App {
             rawdev::merged::discard_delivered(file, &key);
             return;
         };
-        if !preview && other {
+        if !preview && (other || preview_due(file, &key)) {
             // the full resolution came before the preview of its result is in place: it follows that one. Also when
             // the photo shown is this result still standing in with its reference frame (a cached result hands over
             // preview and full resolution in one go): a document built from it would keep the reference's preview and
@@ -137,6 +177,9 @@ impl crate::App {
         let (id, path) = (c.loaded.doc(), c.loaded.path.clone());
         let settings: Settings = self.entries[index].settings.clone();
         BUILDING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if preview && !full {
+            preview_sent(file, &key);
+        }
         self.worker.send(engine::jobs::Job::MergePixels { id, source, preview, full, meta, path, settings });
     }
 
@@ -145,6 +188,12 @@ impl crate::App {
         BUILDING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
         if let Some(loaded) = loaded {
             READY.lock().unwrap_or_else(|e| e.into_inner()).push(Ready { file, key, loaded, with_full });
+        } else if !with_full {
+            // (its pixels already went into the preview before this one)
+            preview_settled(file, &key);
+            if let Some(meta) = take_waiting_full(file, &key) {
+                self.merge_pixels(file, key, false, true, meta);
+            }
         }
     }
 
@@ -157,7 +206,7 @@ impl crate::App {
         }
         // frames and base stay in memory only while the tool is open (released on leaving it or another photo); how
         // much, by the operating mode
-        let tool_open = self.tool_rail_active() == crate::workspace::ToolTab::Merge && self.show_right && !self.in_grid();
+        let tool_open = self.merge_tool_open();
         let live = self.shown_merged().filter(|_| tool_open).map(|(_, m)| m.source.file);
         rawdev::merged::set_memory_limit(if crate::perf_mode::tier_key() == "saving" { 512 << 20 } else { 2 << 30 });
         {
@@ -170,6 +219,9 @@ impl crate::App {
         rawdev::merged::set_live(live);
         let ready: Vec<Ready> = std::mem::take(&mut *READY.lock().unwrap_or_else(|e| e.into_inner()));
         for r in ready {
+            if !r.with_full {
+                preview_settled(r.file, &r.key);
+            }
             let still = crate::hdr_ui::wanted(r.file).is_some_and(|s| s.key == r.key) && self.shown_merged().is_some_and(|(_, m)| m.source.file == r.file);
             if !still {
                 continue;
@@ -179,15 +231,14 @@ impl crate::App {
                 engine::log(&format!("hdr: {} in place {ms:.0} ms after the change", if r.with_full { "full resolution" } else { "preview" }));
             }
             if !r.with_full {
-                let waiting = WAITING_FULL.lock().unwrap_or_else(|e| e.into_inner()).take();
-                if let Some((file, key, meta)) = waiting.filter(|w| w.0 == r.file && w.1 == r.key) {
-                    self.merge_pixels(file, key, false, true, meta);
+                if let Some(meta) = take_waiting_full(r.file, &r.key) {
+                    self.merge_pixels(r.file, r.key, false, true, meta);
                 }
             }
         }
         // the tool is open: the frames are read ahead, so the first change merges without reading the RAWs
         if let Some((_, m)) = self.shown_merged() {
-            if self.tool_rail_active() == crate::workspace::ToolTab::Merge && self.show_right && !m.pending {
+            if tool_open && !m.pending {
                 rawdev::merged::warm(&m.source);
             }
         }
@@ -238,7 +289,7 @@ impl crate::App {
     }
 
     /// The hint after a merge was created (bottom right, like the update card): "HDR erstellt", "Rückgängig",
-    /// "Quellen zeigen"; it goes after a few seconds.
+    /// "Aufnahmen zeigen"; it goes after a few seconds.
     pub(crate) fn created_hint(&mut self, ctx: &egui::Context) {
         let now = ctx.input(|i| i.time);
         let Some((file, at)) = *CREATED.lock().unwrap_or_else(|e| e.into_inner()) else { return };
@@ -249,6 +300,7 @@ impl crate::App {
             return;
         }
         ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        let kind = self.lib.merge_kind_of(file);
         let mut undo = false;
         let mut sources = false;
         let mut close = false;
@@ -256,9 +308,9 @@ impl crate::App {
             egui::Frame::new().fill(crate::lr::ui_rgb(0x26, 0x26, 0x26)).stroke(egui::Stroke::new(1.0, crate::lr::gray(0x44))).inner_margin(egui::Margin::symmetric(14, 10)).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 12.0;
-                    ui.label(egui::RichText::new(crate::tr("HDR erstellt")).font(crate::lr::semibold(12.5)).color(crate::lr::gray(0xee)));
+                    ui.label(egui::RichText::new(kind.created()).font(crate::lr::semibold(12.5)).color(crate::lr::gray(0xee)));
                     undo = ui.add(egui::Button::new(crate::tr("Rückgängig")).corner_radius(0.0)).clicked();
-                    sources = ui.add(egui::Button::new(crate::tr("Quellen zeigen")).corner_radius(0.0)).clicked();
+                    sources = ui.add(egui::Button::new(crate::tr("Aufnahmen zeigen")).corner_radius(0.0)).clicked();
                     let (xr, x) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::click());
                     crate::lr::paint_icon(ui.painter(), xr.shrink(3.0), crate::lr::Icon::X, if x.hovered() { crate::lr::TEXT_STRONG() } else { crate::lr::TEXT_DIM() });
                     crate::lr::hover_tip(ui, &x, crate::tr("Hinweis schließen"));
@@ -316,6 +368,26 @@ impl crate::App {
 #[cfg(test)]
 mod job_tests {
     use super::*;
+
+    /// A focus stack sends two previews and then its full resolution: that one waits for both, whatever is swapped in
+    /// first (otherwise the document with the full resolution kept the early preview).
+    #[test]
+    fn the_full_resolution_follows_the_last_preview() {
+        let _app_lock = crate::ui_test::app_lock();
+        test_new_session();
+        let meta = rawdev::merged::Meta { summary: hdr::Summary { reference: 0, ev: vec![0.0], shift: vec![0.0], warnings: Vec::new() }, headroom: 1.0, algo: 1, pattern: [[0; 6]; 6], base: None, focus: None };
+        preview_sent(5, "k");
+        preview_sent(5, "k");
+        *WAITING_FULL.lock().unwrap() = Some((5, "k".into(), meta));
+        assert!(!preview_due(5, "other") && !preview_due(6, "k"));
+        preview_settled(5, "k");
+        assert!(preview_due(5, "k") && take_waiting_full(5, "k").is_none());
+        preview_settled(5, "k");
+        assert!(!preview_due(5, "k") && take_waiting_full(5, "k").is_some() && take_waiting_full(5, "k").is_none());
+        // (one that comes twice does no harm)
+        preview_settled(5, "k");
+        test_new_session();
+    }
     use std::sync::Arc;
 
     /// `Job::MergePixels` (the document of the open merged photo from the register, the pixels delivered to the
@@ -334,7 +406,7 @@ mod job_tests {
         let [w, h] = plain.full_size;
         let noise = raw::noise::NoiseModel { a: [1e-4; 3], b: [1e-6; 3] };
         let pv = |k: f32, w: usize, h: usize| hdr::Merged { px: (0..w * h).map(|i| [k * (i % 97) as f32 / 40.0, k * (i % 53) as f32 / 30.0, k * 0.4]).collect(), w, h, noise };
-        let meta = rawdev::merged::Meta { summary: hdr::Summary { reference: 0, ev: vec![0.0, 2.0], shift: vec![0.0, 0.0], warnings: Vec::new() }, headroom: 4.0, algo: hdr::ALGO_VERSION, pattern: [[0; 6]; 6], base: None };
+        let meta = rawdev::merged::Meta { summary: hdr::Summary { reference: 0, ev: vec![0.0, 2.0], shift: vec![0.0, 0.0], warnings: Vec::new() }, headroom: 4.0, algo: hdr::ALGO_VERSION, pattern: [[0; 6]; 6], base: None, focus: None };
         let src0 = rawdev::merged::MergedSource::new(77, vec![reference.clone(), reference.clone()], hdr::Settings::default(), "k0".into(), "b0".into());
         let (pw, ph) = (w / 4, h / 4);
         // the photo on screen: a merged document of an older result

@@ -34,10 +34,6 @@ pub fn cancel() {
 }
 
 /// The result line ("12 Fotos gelesen, 3 geändert, 1 nicht erreichbar").
-pub fn summary(o: &library::metadata_reread::Outcome) -> String {
-    crate::show_text(&summary_text(o))
-}
-
 fn summary_text(o: &library::metadata_reread::Outcome) -> engine::text::Text {
     use engine::text::Text;
     let mut parts = vec![engine::text!("{a} gelesen, {m} geändert", a = crate::activity_done::count(o.read, "Foto", "Fotos"), m = crate::dialog::number(o.changed))];
@@ -127,7 +123,6 @@ impl LibraryView {
                 }
             }
             Some(Finished::Done(Ok(o))) => {
-                let line = summary(&o);
                 if !o.undo.is_empty() {
                     self.manage.push(library_manage::Undo::Reread { label: crate::tr("Metadaten neu einlesen").to_string(), undo: o.undo.clone() });
                 }
@@ -136,7 +131,6 @@ impl LibraryView {
                     self.reload_keywords();
                 }
                 actions.push(Action::ActivityDone { text: summary_text(&o), target: None });
-                actions.push(Action::Status(line));
             }
             Some(Finished::Done(Err(e))) => self.dialog = Some(Dialog::Error(e)),
             None => {}

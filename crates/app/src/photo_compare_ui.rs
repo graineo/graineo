@@ -148,7 +148,7 @@ struct Field {
 impl App {
     /// Comparison open in Develop (the centre shows it instead of the single image).
     pub(crate) fn compare_in_develop(&self) -> bool {
-        self.lib.compare_open() && self.tab == Tab::Develop && !self.darkroom_active()
+        self.lib.compare_open() && self.tab == Tab::Develop && !self.own_area()
     }
 
     /// Comparison shown in the centre (library or Develop).
@@ -202,7 +202,7 @@ impl App {
         v
     }
 
-    fn entry_of(&self, image: i64) -> Option<usize> {
+    pub(crate) fn entry_of(&self, image: i64) -> Option<usize> {
         self.entries.iter().position(|e| e.image == image)
     }
 
@@ -307,7 +307,7 @@ impl App {
 
     /// Keys that open the comparison outside of it: N in Develop.
     pub(crate) fn compare_entry_keys(&mut self, ctx: &egui::Context) {
-        if !self.lib.compare_open() && !self.in_grid() && !self.darkroom_active() && crate::shortcuts::pressed(ctx, "compare_open") {
+        if !self.lib.compare_open() && !self.in_grid() && !self.own_area() && crate::shortcuts::pressed(ctx, "compare_open") {
             // as N in the library: several photos selected in the filmstrip are compared as they are; otherwise the
             // whole series of the active photo (before: on the cover of a collapsed series N only said
             // "mindestens 2 Fotos auswählen")
@@ -1353,7 +1353,7 @@ impl App {
     }
 
     /// The opened photo of an entry (Develop's or the cache's).
-    fn compare_loaded(&self, index: usize) -> Option<&engine::docs::Loaded> {
+    pub(crate) fn compare_loaded(&self, index: usize) -> Option<&engine::docs::Loaded> {
         if let Some(c) = self.current.as_ref().filter(|c| c.index == index && self.loading.is_none()) {
             return Some(&c.loaded);
         }
@@ -1498,6 +1498,11 @@ impl App {
     /// on screen (the fast preview is the best picture there is then)?
     fn compare_base_given_up(&self, image: i64, index: usize) -> bool {
         self.cmp.base_failed.contains(&image) || (self.refine_retries >= 2 && self.current.as_ref().is_some_and(|c| c.index == index))
+    }
+
+    /// Will there be no full resolution of this field's photo with these settings, because its exact base cannot be made?
+    fn compare_full_missing(&self, image: i64, index: usize, s: &develop::Settings) -> bool {
+        self.compare_base_given_up(image, index) && self.compare_loaded(index).is_some_and(|l| !crate::view_facts::base_ready(&self.spp_parts, l, &l.path, s, None, true))
     }
 
     /// A field's development arrived (`JobResult::HoverRendered`): the comparison's? (`true`: taken.)
@@ -1797,6 +1802,7 @@ impl App {
             let tint = Color32::WHITE;
             match &f.pic {
                 Some(Pic::Plain(t)) => {
+                    let r = photo_minify::on_pixels(r, t.size_vec2(), ui.ctx().pixels_per_point());
                     clip.image(photo_minify::averaged(t.id()), r, Rect::from_min_max(Pos2::ZERO, egui::pos2(1.0, 1.0)), tint);
                 }
                 Some(Pic::Frame(t, fr, src)) => crate::paint_src_quad(&clip, photo_minify::averaged(t.id()), *src, fr, r, tint),
@@ -2028,6 +2034,8 @@ impl App {
             } else if state == FieldState::Full && f.pic.is_some() && pct <= 100.0 * f.preview_px / f.pixels.max(1.0) {
                 // the development covers this scale: as sharp as it gets
                 crate::tr("voll").to_string()
+            } else if self.entry_of(f.image).is_some_and(|i| self.compare_full_missing(f.image, i, &self.compare_settings(i))) {
+                crate::tr("schnelle Vorschau").to_string()
             } else if self.cmp.pool_refused && f.frame.is_none() {
                 crate::tr("Vorschau · Speicher knapp").to_string()
             } else {
@@ -2345,6 +2353,10 @@ impl App {
             let settings = self.compare_settings(i);
             let have = self.cmp.details.get(&f.image).is_some_and(|(s, dr, _)| *s == settings && crate::contains(*dr, region));
             if have {
+                continue;
+            }
+            // its exact base cannot be made: the field keeps its picture
+            if self.compare_full_missing(f.image, i, &settings) {
                 continue;
             }
             busy = true;

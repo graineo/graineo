@@ -72,20 +72,20 @@ impl LibraryView {
             Some(p) => crate::trf!("„{a}“ in „{b}“ gelegt", a = c.name, b = self.collections.iter().find(|s| s.id == p).map(|s| s.name.clone()).unwrap_or_default()),
             None => crate::trf!("„{a}“ auf die oberste Ebene gelegt", a = c.name),
         };
-        let status = if same_name { crate::trf!("{a} – dort gibt es schon eine mit diesem Namen", a = label) } else { label.clone() };
+        let status = same_name.then(|| crate::trf!("{a} – dort gibt es schon eine mit diesem Namen", a = label));
         self.collection_drag.flash(id);
         self.order_job(label, status, move |db| order::place(db, id, parent, before));
     }
 
     /// Write an order change in the background; afterwards the list is loaded again (also after an error: the old
-    /// order comes back, the dialog says why).
-    fn order_job(&mut self, label: String, status: String, work: impl FnOnce(&Db) -> Result<library::manage::Snapshot, String> + Send + 'static) {
+    /// order comes back, the dialog says why). `status`: what the list of collections does not show by itself.
+    fn order_job(&mut self, label: String, status: Option<String>, work: impl FnOnce(&Db) -> Result<library::manage::Snapshot, String> + Send + 'static) {
         self.in_background(work, move |b, actions, r| {
             b.after_collections_changed();
             match r {
                 Ok(snap) if snap.is_empty() => {}
                 Ok(snap) => {
-                    actions.push(Action::Status(status));
+                    actions.extend(status.map(Action::Status));
                     b.manage.push(Undo::Order { label, snap });
                     b.ops += 1;
                 }
@@ -131,7 +131,7 @@ impl LibraryView {
             Some(s) => crate::trf!("„{a}“ nach Namen geordnet", a = s.name),
             None => crate::tr("Sammlungen nach Namen geordnet").to_string(),
         };
-        self.order_job(label.clone(), label, move |db| order::sort_by_name(db, parent));
+        self.order_job(label, None, move |db| order::sort_by_name(db, parent));
     }
 
     /// The submenu "Ordnen" of a collection's context menu (entries disabled where the collection already is).

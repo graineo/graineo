@@ -295,25 +295,6 @@ impl Scope {
     pub fn is_empty(&self) -> bool {
         self.fields.is_empty() && self.keywords.is_none() && !self.stars && !self.label
     }
-    /// Short description of the content (German translation keys, in order): the parts wholly carried by their name,
-    /// other fields by theirs; keywords with their mode.
-    pub fn summary(&self) -> Vec<&'static str> {
-        let mut out = Vec::new();
-        if let Some(m) = self.keywords {
-            out.push("Stichwörter");
-            out.push(if m == KeywordMode::Replace { "ersetzen" } else { "ergänzen" });
-        }
-        for p in [Part::Texts, Part::Rights, Part::Contact, Part::Location, Part::Rating] {
-            let all = p.items();
-            let carried: Vec<&Item> = all.iter().filter(|i| self.has(**i)).collect();
-            if carried.len() == all.len() {
-                out.push(p.label());
-            } else {
-                out.extend(carried.into_iter().map(|i| i.label()));
-            }
-        }
-        out
-    }
     fn has(&self, item: Item) -> bool {
         match item {
             Item::Text(id) => self.fields.contains(&id),
@@ -321,6 +302,14 @@ impl Scope {
             Item::Label => self.label,
         }
     }
+}
+
+/// What pasting does with a value beyond setting it ([`Clip::summary`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Effect {
+    Add,
+    Replace,
+    Clear,
 }
 
 /// The copied metadata: what it carries ([`Scope`]) and the values the source has (empty ones are skipped, see the
@@ -331,6 +320,8 @@ pub struct Clip {
     pub source: i64,
     pub scope: Scope,
     pub texts: Vec<(FieldId, String)>,
+    /// fields to empty on the targets (only a template asks for that, [`crate::metadata_template`])
+    pub cleared: Vec<FieldId>,
     /// keyword ids and how they go onto the targets (`None`: not carried or the source has none)
     pub keywords: Option<(Vec<i64>, KeywordMode)>,
     /// the keywords as paths ("A|B|C"): copied from a photo without a library entry (its sidecar), or for pasting
@@ -344,8 +335,31 @@ impl Clip {
     pub fn text(&self, id: FieldId) -> Option<&str> {
         self.texts.iter().find(|(k, _)| *k == id).map(|(_, v)| v.as_str())
     }
+    /// Short description of the content in order (German translation keys): the parts wholly carried by their name, other
+    /// fields by theirs, those that are emptied each with [`Effect::Clear`].
+    pub fn summary(&self) -> Vec<(&'static str, Option<Effect>)> {
+        let mut out = Vec::new();
+        if let Some(m) = self.scope.keywords {
+            let none = self.keywords.as_ref().is_some_and(|k| k.0.is_empty()) && self.keyword_paths.is_empty();
+            out.push(("Stichwörter", Some(if m == KeywordMode::Add { Effect::Add } else if none { Effect::Clear } else { Effect::Replace })));
+        }
+        let clears = |i: &Item| match i {
+            Item::Text(id) => self.cleared.contains(id),
+            Item::Stars => self.stars == Some(0),
+            Item::Label => self.label == Some(0),
+        };
+        for p in [Part::Texts, Part::Rights, Part::Contact, Part::Location, Part::Rating] {
+            let all = p.items();
+            if all.iter().all(|i| self.scope.has(*i) && !clears(i)) {
+                out.push((p.label(), None));
+            } else {
+                out.extend(all.iter().filter(|i| self.scope.has(**i)).map(|i| (i.label(), clears(i).then_some(Effect::Clear))));
+            }
+        }
+        out
+    }
     pub fn is_empty(&self) -> bool {
-        self.texts.is_empty() && self.keywords.is_none() && self.keyword_paths.is_empty() && self.stars.is_none() && self.label.is_none()
+        self.texts.is_empty() && self.cleared.is_empty() && self.keywords.is_none() && self.keyword_paths.is_empty() && self.stars.is_none() && self.label.is_none()
     }
 }
 
@@ -467,6 +481,7 @@ impl Draft {
             source: self.source.source,
             scope: Scope::default(),
             texts: self.source.texts.iter().filter(|(id, _)| chosen.fields.contains(id)).cloned().collect(),
+            cleared: Vec::new(),
             keywords: self.source.keywords.as_ref().map(|(ids, _)| (keep(ids, &taken), self.choice.keywords)).filter(|(ids, _)| !ids.is_empty()),
             keyword_paths: keep(&self.source.keyword_paths, &taken),
             stars: self.source.stars.filter(|_| chosen.stars),
@@ -542,7 +557,8 @@ pub struct Outcome {
 }
 
 /// Write `clip` onto `targets` (one transaction; values equal to the target's are not written). `sidecars`: queue
-/// the XMP sidecars of the changed files (the option "write sidecars", [`crate::store::write_sidecars`]).
+/// the XMP sidecars of the changed files (the option "write sidecars", [`crate::store::write_sidecars`]); the metadata
+/// inside JPEG files follow their own option.
 pub fn paste(db: &Db, clip: &Clip, targets: &[i64], sidecars: bool) -> R<Outcome> {
     // keywords copied from a photo without a library entry come as paths: the library's keywords (made when missing)
     let resolved;
@@ -560,21 +576,37 @@ pub fn paste(db: &Db, clip: &Clip, targets: &[i64], sidecars: bool) -> R<Outcome
     } else {
         clip
     };
-    let mut out = Outcome::default();
     let mut seen = BTreeSet::new();
     let targets: Vec<i64> = targets.iter().copied().filter(|b| *b > 0 && seen.insert(*b)).collect();
+    // (an import pastes too, on a connection that gives way: the block may run again)
+    let out = db.write_block(|tx, _| write(tx, clip, &targets, sidecars))?;
+    let _ = crate::search::update_images(db, &out.changed);
+    Ok(out)
+}
+
+/// [`paste`] inside a transaction; everything it did is in the result.
+fn write(tx: &rusqlite::Connection, clip: &Clip, targets: &[i64], sidecars: bool) -> R<Outcome> {
+    let mut out = Outcome::default();
     let now = crate::now();
-    let tx = db.conn.unchecked_transaction().map_err(f)?;
     let mut changed: BTreeSet<i64> = BTreeSet::new();
-    for &b in &targets {
+    for &b in targets {
         let Some((stars, label, rating_time)) = tx.query_row("SELECT stars, label, rating_time FROM image WHERE id = ?1", [b], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, Value>(2)?))).optional().map_err(f)? else {
             continue;
         };
         for (id, v) in &clip.texts {
-            let before = text_fields::own(&tx, b, *id);
+            let before = text_fields::own(tx, b, *id);
             if before.text() != Some(v.as_str()) {
-                text_fields::put_quiet(&tx, b, *id, &text_fields::Own::set_to(v))?;
+                text_fields::put_quiet(tx, b, *id, &text_fields::Own::set_to(v))?;
                 out.undo.texts.push((b, *id, before));
+                changed.insert(b);
+            }
+        }
+        for &id in &clip.cleared {
+            let before = text_fields::own(tx, b, id);
+            let after = text_fields::emptied(tx, b, id);
+            if before != after {
+                text_fields::put_quiet(tx, b, id, &after)?;
+                out.undo.texts.push((b, id, before));
                 changed.insert(b);
             }
         }
@@ -589,38 +621,44 @@ pub fn paste(db: &Db, clip: &Clip, targets: &[i64], sidecars: bool) -> R<Outcome
         }
         if let Some((ids, mode)) = &clip.keywords {
             // the camera JPEG of a RAW+JPEG pair carries the keywords of its RAW
-            let owner = crate::pair_version::mark_owner(&tx, b);
+            let owner = crate::pair_version::mark_owner(tx, b);
             if out.undo.keywords.iter().any(|k| k.0 == owner) {
                 continue;
             }
-            let have = crate::keywords::ids_of(&tx, owner)?;
+            let have = crate::keywords::ids_of(tx, owner)?;
             let want: BTreeSet<i64> = match mode {
                 KeywordMode::Replace => ids.iter().copied().collect(),
                 KeywordMode::Add => have.iter().chain(ids).copied().collect(),
             };
             if want != have.iter().copied().collect::<BTreeSet<i64>>() {
                 let (time, own): (Value, Value) = tx.query_row("SELECT keywords_time, keywords_changed FROM image WHERE id = ?1", [owner], |r| Ok((r.get(0)?, r.get(1)?))).map_err(f)?;
-                write_keywords(&tx, owner, &want.into_iter().collect::<Vec<_>>(), Value::Integer(now), Value::Integer(now))?;
+                write_keywords(tx, owner, &want.into_iter().collect::<Vec<_>>(), Value::Integer(now), Value::Integer(now))?;
                 out.undo.keywords.push((owner, have, time, own));
                 changed.insert(owner);
             }
         }
     }
-    if sidecars {
-        for &b in &changed {
-            if let Some(file) = file_of(&tx, b)? {
-                crate::store::enqueue(&tx, file)?;
-            }
-        }
-    }
-    tx.commit().map_err(f)?;
+    queue_outputs(tx, &changed, sidecars)?;
     out.changed = changed.into_iter().collect();
-    let _ = crate::search::update_images(db, &out.changed);
     Ok(out)
 }
 
 fn file_of(conn: &rusqlite::Connection, image: i64) -> R<Option<i64>> {
     conn.query_row("SELECT file FROM image WHERE id = ?1", [image], |r| r.get(0)).optional().map_err(f)
+}
+
+/// What the library holds of these photos goes out: into their sidecars (`sidecars`) and into JPEG files (by its option).
+fn queue_outputs(conn: &rusqlite::Connection, images: &BTreeSet<i64>, sidecars: bool) -> R<()> {
+    for &b in images {
+        if let Some(file) = file_of(conn, b)? {
+            if sidecars {
+                crate::store::enqueue(conn, file)?;
+            } else {
+                crate::embed_writer::queue(conn, file)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn write_keywords(conn: &rusqlite::Connection, image: i64, ids: &[i64], time: Value, own: Value) -> R<()> {
@@ -649,13 +687,7 @@ pub fn undo(db: &Db, u: &Undo, sidecars: bool) -> R<Vec<i64>> {
         write_keywords(&tx, *b, ids, time.clone(), own.clone())?;
         touched.insert(*b);
     }
-    if sidecars {
-        for &b in &touched {
-            if let Some(file) = file_of(&tx, b)? {
-                crate::store::enqueue(&tx, file)?;
-            }
-        }
-    }
+    queue_outputs(&tx, &touched, sidecars)?;
     tx.commit().map_err(f)?;
     let touched: Vec<i64> = touched.into_iter().collect();
     let _ = crate::search::update_images(db, &touched);

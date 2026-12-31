@@ -11,6 +11,7 @@
 //! - The bottom bar of the grid ([`LibraryView::bottom_bar`]): place and count, preview size, turn.
 
 use super::*;
+use crate::merge_kind::Kind;
 
 /// Width of the search field (design).
 pub(crate) const SEARCH_W: f32 = 180.0;
@@ -48,14 +49,16 @@ fn sort_w() -> f32 {
 const SORT_COMPACT_W: f32 = SORT_COMPACT_BUTTON_W + SORT_ARROW_GAP + lr::ICON_BUTTON;
 /// Gap between the groups at the right of row 1: ✦ ▷ · sort order · view switch.
 const RIGHT_GAP: f32 = 10.0;
-/// Cell widths of the quick-filter groups in row 2: flags, stars, labels, kind, RAW+JPEG/HDR.
+/// Cell widths of the quick-filter groups in row 2: flags, stars, labels, kind, RAW+JPEG/HDR/focus stacks.
 const FLAG_CELLS: [f32; 3] = [28.0; 3];
 const STAR_CELLS: [f32; 5] = [22.0; 5];
 const LABEL_CELLS: [f32; 5] = [22.0; 5];
 const KIND_CELLS: [f32; 3] = [28.0; 3];
-const STACK_CELLS: [f32; 2] = [28.0, 38.0];
+const STACK_CELLS: [f32; 3] = [28.0, 38.0, 56.0];
 /// File type: RAW, JPEG, other, all (text cells; "Andere"/"Alle" translated, so a little wider).
 const FILE_CELLS: [f32; 4] = [38.0, 40.0, 56.0, 50.0];
+/// The kinds of merged photos with their filter bits, in the order of their cells.
+pub(super) const MERGED_KINDS: [(u8, Kind); 2] = [(MERGED_HDR, Kind::Hdr), (MERGED_FOCUS, Kind::Focus)];
 /// Widths of the quick-filter groups in row 2 (cells plus the padding of the group).
 const QUICK_GROUPS: [f32; 6] = [
     lr::seg_cells_width(&FLAG_CELLS),
@@ -76,23 +79,39 @@ const ACTION_H: f32 = lr::ICON_BUTTON;
 /// Narrowest place name of the bottom bar worth showing (a few letters and the ellipsis).
 const MIN_PLACE_W: f32 = 28.0;
 
-/// Places of the row-2 groups for `width` (relative to the row's top left) and the row's height. Groups flow left to
-/// right and start a new line when the next one does not fit. Lines are [`lr::FILTER_ROW2_H`] high, the groups
-/// ([`CTRL_H`]) centred in them.
-pub(super) fn quick_layout(width: f32) -> (Vec<egui::Pos2>, f32) {
+/// Row 2 for a width, relative to its top left.
+pub(super) struct QuickLayout {
+    /// places of the groups
+    pub groups: Vec<egui::Pos2>,
+    /// "Meine Filter" at the right end of the first line; [`my_filters::ICON_W`] wide when there is no room for a name
+    pub my_filters: egui::Rect,
+    pub height: f32,
+}
+
+/// Groups flow left to right and start a new line when the next one does not fit. Lines are [`lr::FILTER_ROW2_H`]
+/// high, the groups ([`CTRL_H`]) centred in them. The button "Meine Filter" shows a name where that costs no line.
+pub(super) fn quick_layout(width: f32) -> QuickLayout {
     let line = lr::FILTER_ROW2_H;
     let inset = (line - CTRL_H) / 2.0;
-    let (mut x, mut y) = (0.0, 0.0);
-    let mut places = Vec::with_capacity(QUICK_GROUPS.len());
-    for w in QUICK_GROUPS {
-        if x > 0.0 && x + w > width {
-            x = 0.0;
-            y += line;
+    let flow = |button: f32| {
+        let (mut x, mut y) = (0.0, 0.0);
+        let mut groups = Vec::with_capacity(QUICK_GROUPS.len());
+        for w in QUICK_GROUPS {
+            let room = if y > 0.0 { width } else { width - button - GROUP_GAP };
+            if x > 0.0 && x + w > room {
+                x = 0.0;
+                y += line;
+            }
+            groups.push(egui::pos2(x, y + inset));
+            x += w + GROUP_GAP;
         }
-        places.push(egui::pos2(x, y + inset));
-        x += w + GROUP_GAP;
-    }
-    (places, y + line)
+        (groups, y + line)
+    };
+    let small = flow(my_filters::ICON_W);
+    let named = flow(my_filters::BUTTON_W);
+    let (w, (groups, height)) = if named.1 <= small.1 { (my_filters::BUTTON_W, named) } else { (my_filters::ICON_W, small) };
+    let left = (width - w).max(QUICK_GROUPS[0] + GROUP_GAP);
+    QuickLayout { groups, my_filters: egui::Rect::from_min_size(egui::pos2(left, inset), egui::vec2(w, CTRL_H)), height }
 }
 
 /// What row 1 shows at the right and how wide its search field is.
@@ -199,7 +218,8 @@ pub(super) enum ChipAct {
     Flag(u8),
     Stars,
     Label(u8),
-    Hdr,
+    /// a kind of merged photos
+    Merged(u8),
     FileType,
     Column(&'static str),
 }
@@ -470,8 +490,10 @@ impl LibraryView {
                 out.push(FilterChip { text: crate::label_names_ui::short(n, 16), value: None, swatch: Some(lr::LABEL(n)), act: ChipAct::Label(n) });
             }
         }
-        if self.filter.hdr {
-            out.push(FilterChip { text: crate::tr("Nur HDR").to_string(), value: None, swatch: None, act: ChipAct::Hdr });
+        for (bit, kind) in MERGED_KINDS {
+            if self.filter.merged & bit != 0 {
+                out.push(FilterChip { text: kind.name().to_string(), value: None, swatch: None, act: ChipAct::Merged(bit) });
+            }
         }
         if self.filter.file_type != FILE_ALL {
             let t = [(FILE_RAW, "RAW".to_string()), (FILE_JPEG, "JPEG".to_string()), (FILE_OTHER, crate::tr("Andere").to_string())]
@@ -517,7 +539,7 @@ impl LibraryView {
             ChipAct::Flag(bit) => self.filter.flags &= !bit,
             ChipAct::Stars => self.filter.stars_min = 0,
             ChipAct::Label(n) => self.filter.labels &= !(1 << n),
-            ChipAct::Hdr => self.filter.hdr = false,
+            ChipAct::Merged(bit) => self.filter.merged &= !bit,
             ChipAct::FileType => self.filter.file_type = FILE_ALL,
             ChipAct::Column(title) => {
                 if let Some(f) = &mut self.facets {
@@ -720,9 +742,11 @@ impl LibraryView {
             let changed = ui.allocate_ui(egui::vec2(ui.available_width(), crate::library_filter::HEIGHT + 26.0), |ui| f.ui(ui)).inner;
             drop(t_ui);
             let request = f.take_keyword_request();
+            let own = f.own_columns();
             if changed {
                 self.refilter = true;
             }
+            self.my_filter_columns_changed(own);
             // Keywords are managed in the keyword column (formerly the left panel)
             if let Some((id, action)) = request {
                 self.keyword_action(id, action);
@@ -730,13 +754,13 @@ impl LibraryView {
         }
     }
 
-    /// Row 2 over `width`: the quick-filter groups from the left (flags, stars, labels, kind, file type, RAW+JPEG/HDR).
+    /// Row 2 over `width`: the quick-filter groups from the left (flags, stars, labels, kind, file type, RAW+JPEG/HDR/focus stacks).
     /// Too narrow for everything on one line: the groups flow onto further lines of the same height
     /// ([`quick_layout`]) – decided by the width alone. The sort order is in row 1.
     pub(super) fn quick_row(&mut self, ui: &mut egui::Ui, width: f32) {
         let top = ui.cursor().min;
-        let (places, height) = quick_layout(width);
-        for (i, at) in places.iter().enumerate() {
+        let QuickLayout { groups, my_filters, height } = quick_layout(width);
+        for (i, at) in groups.iter().enumerate() {
             let r = egui::Rect::from_min_size(top + at.to_vec2(), egui::vec2(QUICK_GROUPS[i], CTRL_H));
             ui.scope_builder(egui::UiBuilder::new().max_rect(r).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| match i {
                 0 => self.flag_group(ui),
@@ -747,6 +771,7 @@ impl LibraryView {
                 _ => self.stack_group(ui),
             });
         }
+        self.my_filters_button(ui, my_filters.translate(top.to_vec2()));
         ui.allocate_rect(egui::Rect::from_min_size(top, egui::vec2(width, height)), egui::Sense::hover());
     }
 
@@ -927,15 +952,17 @@ impl LibraryView {
     /// RAW+JPEG as one photo or as two; only merged photos (HDR).
     fn stack_group(&mut self, ui: &mut egui::Ui) {
         let hint = if self.stack { "RAW+JPEG zusammen (ein Foto)" } else { "RAW+JPEG einzeln (zwei Fotos)" };
-        let cells = [(lr::Cell::Symbol(lr::Icon::Stack, lr::TEXT_DIM()), self.stack, hint), (lr::Cell::Text("HDR", 10.5, lr::TEXT_DIM()), self.filter.hdr, "Nur zusammengefügte Fotos (HDR)")];
+        let cells = [
+            (lr::Cell::Symbol(lr::Icon::Stack, lr::TEXT_DIM()), self.stack, hint),
+            (lr::Cell::Text(Kind::Hdr.short(), 10.5, lr::TEXT_DIM()), self.filter.merged & MERGED_HDR != 0, "Nur HDR-Fotos"),
+            (lr::Cell::Text(Kind::Focus.short(), 10.5, lr::TEXT_DIM()), self.filter.merged & MERGED_FOCUS != 0, "Nur Fokus-Stapel"),
+        ];
         match lr::seg_cells(ui, "bib-raw-jpeg", &cells, &STACK_CELLS, CTRL_H) {
             Some(0) => {
-                self.stack = !self.stack;
-                library::settings::set("rawJpegStacks", serde_json::json!(self.stack));
-                self.refilter = true;
+                self.set_together(!self.stack);
             }
-            Some(_) => {
-                self.filter.hdr = !self.filter.hdr;
+            Some(i) => {
+                self.filter.merged ^= MERGED_KINDS[i - 1].0;
                 self.refilter = true;
             }
             None => {}
@@ -951,7 +978,12 @@ impl LibraryView {
     /// the way out as buttons of the bar's height (spacing as in the empty library).
     pub(super) fn no_matches(&mut self, ui: &mut egui::Ui) {
         // the same line as in the other modules (filter_notice.rs): how many photos are hidden and by what
-        let reason = crate::filter_notice::hidden_line(self.source_total, &self.filter_parts());
+        // a saved filter as it was saved goes by its name
+        let parts = match self.my_filter_in_force() {
+            Some(name) => vec![crate::filter_notice::Part::new(format!("„{name}“"), None)],
+            None => self.filter_parts(),
+        };
+        let reason = crate::filter_notice::hidden_line(self.source_total, &parts);
         // heading, gap, reason, gap, buttons – the block sits a little above the middle of the free area
         let block = 18.0 + 6.0 + 16.0 + 18.0 + lr::BAR_H;
         ui.add_space(((ui.available_height() - block) * 0.42).max(24.0));
@@ -1163,8 +1195,8 @@ impl LibraryView {
             _ if self.search_global() => {}
             _ => return Err(crate::trf!("„{a}“ lässt sich nicht als Regel sichern: wähle links „Alle Fotos“", a = self.source_name())),
         }
-        if self.filter.hdr {
-            return Err(crate::tr("Der HDR-Filter lässt sich nicht als Regel sichern").to_string());
+        if self.filter.merged != 0 {
+            return Err(crate::tr("HDR und Fokus-Stapel lassen sich nicht als Regel sichern").to_string());
         }
         if self.filter.file_type != FILE_ALL {
             return Err(crate::tr("Der Dateityp-Filter lässt sich nicht als Regel sichern").to_string());
@@ -1187,40 +1219,28 @@ impl LibraryView {
         Ok(parts.join(" "))
     }
 
-    /// Name proposed for the smart collection: what filters, short ("Kamera: SIGMA DP3 Merrill · ≥ ★★★").
-    pub(super) fn smart_name_proposal(&self) -> String {
-        let mut parts: Vec<String> = Vec::new();
-        if !self.filter.text.trim().is_empty() {
-            parts.push(self.filter.text.trim().to_string());
+    /// "Als Smart-Sammlung sichern …": the filters of the view as the conditions of a new smart collection.
+    pub(super) fn save_filters_as_smart(&mut self) {
+        if let Ok(rule) = self.smart_rule() {
+            self.new_smart_rule(None, &rule);
         }
-        for (title, values) in self.filter_columns() {
-            parts.push(format!("{}: {values}", crate::tr(title)));
-        }
-        if self.filter.flags != 0 {
-            parts.push(flags_text(self.filter.flags));
-        }
-        if self.filter.stars_min != 0 {
-            parts.push(format!("≥ {}", "★".repeat(self.filter.stars_min as usize)));
-        }
-        if self.filter.labels != 0 {
-            parts.push(labels_text(self.filter.labels));
-        }
-        let name = parts.join(" · ");
-        if name.chars().count() > 60 { format!("{}…", name.chars().take(59).collect::<String>()) } else { name }
     }
 
-    /// Left part of the bottom bar: the place (strong) and the count (dim), and while something filters a symbol button
-    /// "Save these photos as a smart collection" right behind it; dimmed with the reason as tooltip when the view is no
-    /// rule. The count is cut first when room is short.
+    /// Left part of the bottom bar: the place (strong) and the count (dim), and while something filters the button
+    /// "Als Smart-Sammlung sichern …" right behind it (only its symbol when room is short); dimmed with the reason as
+    /// tooltip when the view is no rule. The count is cut first when room is short.
     pub(super) fn status_left(&mut self, ui: &mut egui::Ui, place: String, count: String) {
         let font = egui::FontId::proportional(lr::UI_SIZE);
         ui.spacing_mut().item_spacing.x = 0.0;
         // a narrow window leaves no room here: nothing may run under the controls on the right, so the action and a
         // place cut down to its ellipsis are left out
         let action = self.filtering() && ui.available_width() >= 12.0 + ACTION_W;
-        let button_w = if action { 12.0 + ACTION_W } else { 0.0 };
         let place_w = ui.painter().layout_no_wrap(place.clone(), font.clone(), lr::TEXT_STRONG()).size().x;
         let count_w = ui.painter().layout_no_wrap(count.clone(), font.clone(), lr::TEXT_DIM()).size().x;
+        let caption = "Als Smart-Sammlung sichern …";
+        let caption_w = ui.painter().layout_no_wrap(crate::tr(caption).to_string(), egui::TextStyle::Button.resolve(ui.style()), lr::TEXT()).size().x + 38.0;
+        let captioned = ui.available_width() >= place_w + 12.0 + count_w + 14.0 + caption_w;
+        let button_w = if !action { 0.0 } else if captioned { 14.0 + caption_w } else { 14.0 + ACTION_W };
         let room = (ui.available_width() - button_w).max(0.0);
         let place_room = place_w.min(room * 0.6).max(room - 12.0 - count_w).min(place_w);
         if place_room >= MIN_PLACE_W.min(place_w) {
@@ -1240,14 +1260,8 @@ impl LibraryView {
         }
         let rule = self.smart_rule();
         ui.add_space(12.0);
-        let (rect, resp) = ui.allocate_exact_size(egui::vec2(ACTION_W, ACTION_H), egui::Sense::click());
         let usable = rule.is_ok();
-        let hot = usable && resp.hovered();
-        if hot {
-            ui.painter().rect_filled(rect, lr::RADIUS_INNER, lr::HOVER_FILL());
-        }
-        let color = if !usable { lr::DIMMED() } else if hot { lr::TEXT_STRONG() } else { lr::TEXT_DIM() };
-        lr::paint_icon(ui.painter(), egui::Rect::from_center_size(rect.center(), egui::vec2(15.0, 15.0)), lr::Icon::Stack, color);
+        let resp = ui.add_enabled_ui(usable, |ui| lr::secondary_button_sized(ui, Some(lr::Icon::Stack), if captioned { caption } else { "" }, ACTION_W, ACTION_H)).inner;
         let tip = match &rule {
             Ok(_) => {
                 let mut t = format!("{}\n", crate::tr("Diese Fotos als Smart-Sammlung sichern"));
@@ -1262,8 +1276,7 @@ impl LibraryView {
         };
         lr::hover_tip(ui, &resp, &tip);
         if resp.clicked() && usable {
-            self.smart_name = self.smart_name_proposal();
-            self.smart_window = true;
+            self.save_filters_as_smart();
         }
     }
 
@@ -1279,8 +1292,9 @@ impl LibraryView {
             return false;
         }
         let Some(pos) = self.visible.iter().position(|&i| self.rows[i].image == active) else { return false };
-        let Some(top) = self.grid_rows_now().top_of_pos(pos) else { return false };
-        !crate::grid_jump::in_view(top, self.grid_cell - 2.0, self.grid_y, self.grid_view_h)
+        let rows = self.grid_rows_now();
+        let Some(top) = rows.top_of_pos(pos) else { return false };
+        !crate::grid_jump::in_view(top, self.grid_cell - 2.0, self.grid_y, self.grid_view_h, rows.head_cover())
     }
 
     /// The actions on the selection at the right end of the status row (call in a right-to-left layout):
@@ -1347,9 +1361,11 @@ mod tests {
     fn row2_flows_without_overlap() {
         for width in (200..=1600).step_by(10) {
             let w = width as f32;
-            let (places, height) = quick_layout(w);
-            let rects: Vec<egui::Rect> = places.iter().zip(QUICK_GROUPS).map(|(p, gw)| egui::Rect::from_min_size(*p, egui::vec2(gw, CTRL_H))).collect();
+            let QuickLayout { groups, my_filters, height } = quick_layout(w);
+            let rects: Vec<egui::Rect> = groups.iter().zip(QUICK_GROUPS).map(|(p, gw)| egui::Rect::from_min_size(*p, egui::vec2(gw, CTRL_H))).collect();
             for (i, a) in rects.iter().enumerate() {
+                // (narrower than flags and button side by side: the button stands behind the flags)
+                assert!(i > 0 && a.width() > w - 40.0 || !a.shrink(0.1).intersects(my_filters.shrink(0.1)), "button over a group at {w}: {a:?}");
                 assert!(a.right() <= w.max(QUICK_GROUPS[i]) + 0.1 && a.bottom() <= height + 0.1, "outside at {w}: {a:?}");
                 for b in &rects[i + 1..] {
                     assert!(!a.shrink(0.1).intersects(b.shrink(0.1)), "overlap at {w}: {a:?} {b:?}");
@@ -1357,8 +1373,8 @@ mod tests {
             }
         }
         // wide: one line of the design height; the narrow centre of a small window: the groups wrap
-        assert_eq!(quick_layout(900.0).1, lr::FILTER_ROW2_H);
-        assert!(quick_layout(400.0).1 >= 2.0 * lr::FILTER_ROW2_H);
+        assert_eq!(quick_layout(900.0).height, lr::FILTER_ROW2_H);
+        assert!(quick_layout(400.0).height >= 2.0 * lr::FILTER_ROW2_H);
     }
 
     /// The sort button is at least as wide as the widest fixed order name plus margins, within its bounds, and the
@@ -1412,19 +1428,26 @@ mod tests {
         assert_eq!(chips_shown_of(0, 9), 0);
     }
 
-    /// The HDR filter shows merged photos only, combines with the other attributes and clears with them.
+    /// HDR and focus stacks filter apart; both chosen show either kind. They combine with the other attributes.
     #[test]
-    fn hdr_filter_keeps_merged_photos_only() {
+    fn merged_filters_tell_the_kinds_apart() {
+        let row = |name: &str, merged: bool| Row { name: name.into(), status: if merged { library::merge::STATUS_VIRTUAL as u8 } else { 0 }, ..Row::default() };
+        let kinds = ["DP2M0001-HDR.dng", "DP2M0001-Focus.dng"].map(|n| merged_bit(&row(n, true)));
+        assert_eq!(kinds, [MERGED_HDR, MERGED_FOCUS]);
+        assert_eq!(merged_bit(&row("DP2M0001.X3F", false)), 0);
+        let shows = |f: &Filter| [0, MERGED_HDR, MERGED_FOCUS].map(|m| f.attributes_match(0, 0, 0, m));
         let mut f = Filter::default();
-        assert!(!f.attributes_active() && f.attributes_match(0, 0, 0, false));
-        f.hdr = true;
-        assert!(f.attributes_active());
-        assert!(!f.attributes_match(0, 5, 0, false), "an ordinary photo is hidden");
-        assert!(f.attributes_match(0, 0, 0, true), "a merged photo stays");
+        assert_eq!((f.attributes_active(), shows(&f)), (false, [true, true, true]));
+        f.merged = MERGED_HDR;
+        assert_eq!((f.attributes_active(), shows(&f)), (true, [false, true, false]));
+        f.merged = MERGED_FOCUS;
+        assert_eq!(shows(&f), [false, false, true]);
+        f.merged = MERGED_ALL;
+        assert_eq!(shows(&f), [false, true, true]);
         f.stars_min = 3;
-        assert!(!f.attributes_match(0, 2, 0, true), "the other attributes still count");
+        assert_eq!(shows(&f), [false, false, false], "the other attributes still count");
         f.clear_attributes();
-        assert!(!f.hdr && !f.attributes_active());
+        assert!(f.merged == 0 && !f.attributes_active());
     }
 
     /// File type filter (Issue #46): RAW, JPEG, other image files, all; videos only with "all"; it counts as a filter.
@@ -1584,7 +1607,7 @@ mod tests {
                     _ => None,
                 })
                 .collect();
-            // flags, stars, labels, kind, file type, RAW+JPEG/HDR (the dropdown may add its own frame)
+            // flags, stars, labels, kind, file type, RAW+JPEG/HDR/focus stacks (the dropdown may add its own frame)
             assert!(groups.len() >= 6, "missing groups at width {width}: {groups:?}");
             for (i, first) in groups.iter().enumerate() {
                 assert!(first.right() <= width as f32 + 0.1, "outside at width {width}: {first:?}");

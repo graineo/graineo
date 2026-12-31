@@ -54,10 +54,10 @@ impl Photo for Sigma {
         })
     }
     fn export(&mut self, s: &Settings) -> Result<Rgb16> {
-        Ok(self.session.render_full(s))
+        Ok(self.session.render_full(s).expect("exact base"))
     }
     fn region(&mut self, s: &Settings, r: [usize; 4]) -> Result<Rgb16> {
-        Ok(self.session.render_region(s, r))
+        Ok(self.session.render_region(s, r).expect("exact base"))
     }
     fn size(&self) -> [usize; 2] {
         self.session.size()
@@ -174,7 +174,7 @@ pub fn run(file: &str, args: &[String]) -> Result<()> {
         let mut session = develop::Session::open(file).with_context(|| format!("opening {file}"))?;
         if let Some(dng) = value("--dng") {
             let t = Instant::now();
-            develop::export::export(&mut session, &s, develop::export::Format::Dng, Path::new(&dng))?;
+            develop::export::export_with(&mut session, &s, develop::export::Format::Dng, develop::export::Engine::Spp, Path::new(&dng))?;
             println!("linear DNG written in {:.1} s: {dng}", t.elapsed().as_secs_f64());
         }
         photos.push(("sigma".into(), Box::new(Sigma { session })));

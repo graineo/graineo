@@ -239,6 +239,8 @@ fn shot_white_balance(c: [f32; 4]) -> Option<[f32; 3]> {
 
 /// Largest DNG `BaselineExposure` taken (EV, either sign).
 const BASELINE_EXPOSURE_MAX: f32 = 4.0;
+/// In a DNG graineo wrote: a merged bracket in 16 bit is scaled down by all its headroom.
+const OWN_BASELINE_EXPOSURE_MAX: f32 = 16.0;
 
 /// Smallest span between black and white level of a usable file, as a share of the white level
 /// ([`levels_implausible`]; a share, since float DNGs have a white level of 1).
@@ -922,13 +924,19 @@ fn make_info(dec: &dyn Decoder, img: &RawImage, meta: Option<&rawler::decoders::
     let rect = |r: Option<rawler::imgop::Rect>| r.map(|r| Region { x: r.p.x, y: r.p.y, w: r.d.w, h: r.d.h });
     let root = dec.ifd(WellKnownIFD::VirtualDngRootTags).ok().flatten();
     let raw_ifd = dec.ifd(WellKnownIFD::VirtualDngRawTags).ok().flatten();
-    let baseline_exposure = root
-        .as_ref()
-        .and_then(|i| i.get_entry(DngTag::BaselineExposure))
-        .map(|e| e.value.force_f32(0))
-        // a rational with denominator 0 gives NaN or infinity: no shift; real files stay within a few EV
-        .filter(|v| v.is_finite())
-        .map_or(0.0, |v| v.clamp(-BASELINE_EXPOSURE_MAX, BASELINE_EXPOSURE_MAX));
+    let number = |ifd: &Option<std::rc::Rc<rawler::formats::tiff::IFD>>, t: DngTag, i: usize| ifd.as_ref().and_then(|r| r.get_entry(t)).map(|e| e.value.force_f32(i)).filter(|v| v.is_finite());
+    // a DNG graineo wrote: its exposure counts from the strongest channel of the neutral as the format has it, here all
+    // counts from green; and with 16 bit it holds what the light above white was scaled down by. (Not the DNG made of an
+    // X3F, the one with a forward matrix: edits of it rest on the brightness it always opened with.)
+    let file = dec.ifd(WellKnownIFD::Root).ok().flatten();
+    let own = file.as_ref().and_then(|r| r.get_entry(TiffCommonTag::Software)).and_then(|e| e.value.as_string()).is_some_and(|s| s.starts_with("graineo "))
+        && file.as_ref().is_some_and(|r| r.get_entry(DngTag::ForwardMatrix1).is_none());
+    let from_green = if own { number(&file, DngTag::AsShotNeutral, 1).filter(|g| *g > 0.0 && *g < 1.0).map_or(0.0, |g| -g.log2()) } else { 0.0 };
+    let most = if own { OWN_BASELINE_EXPOSURE_MAX } else { BASELINE_EXPOSURE_MAX };
+    // a rational with denominator 0 gives NaN or infinity: no shift; real files stay within a few EV
+    let baseline_exposure = number(&root, DngTag::BaselineExposure, 0).map_or(0.0, |v| (v + from_green).clamp(-most, most));
+    let whole = own && file.as_ref().and_then(|r| r.get_entry(DngTag::DNGPrivateData)).is_some_and(|e| matches!(&e.value, rawler::formats::tiff::Value::Undefined(d) | rawler::formats::tiff::Value::Byte(d) if d == development::WHOLE_EXPOSURE));
+    let baseline_exposure = if whole { development::beyond_table(&img.clean_make, &img.clean_model, baseline_exposure) } else { baseline_exposure };
     let mut dng_profile = Vec::new();
     for (tag, name) in [
         (DngTag::ProfileHueSatMapData1, "HueSatMap"),

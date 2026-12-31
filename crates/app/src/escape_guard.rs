@@ -12,20 +12,22 @@ fn id() -> egui::Id {
     egui::Id::unique("escape-guard-widget")
 }
 
+const TEXT_FIELD: &str = "text field";
+
 /// Called from the raw input hook, before egui handles the frame's input (the focus is still the last frame's).
 pub fn note(ctx: &egui::Context, raw: &egui::RawInput) {
     let esc = raw.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::Escape, pressed: true, .. }));
-    let owner = if esc { widget_owner(ctx) } else { None };
+    let owner = if esc { crate::main_focus::esc_owner(ctx) } else { None };
     if let Some(what) = owner {
         trace(what);
     }
-    ctx.data_mut(|d| d.insert_temp(id(), owner.is_some()));
+    ctx.data_mut(|d| d.insert_temp(id(), owner));
 }
 
 /// The widget layer that takes Esc in this frame, if any.
-fn widget_owner(ctx: &egui::Context) -> Option<&'static str> {
+pub(crate) fn widget_owner(ctx: &egui::Context) -> Option<&'static str> {
     if ctx.text_edit_focused() {
-        Some("text field")
+        Some(TEXT_FIELD)
     } else if ctx.any_popup_open() || egui::Popup::is_any_open(ctx) {
         Some("popup")
     } else if crate::help::card_open(ctx) {
@@ -39,7 +41,20 @@ fn widget_owner(ctx: &egui::Context) -> Option<&'static str> {
 
 /// Did a text field, popup, card or filter take this frame's Esc? Then the app's chains leave it alone.
 pub fn widget_took(ctx: &egui::Context) -> bool {
-    ctx.input(|i| i.key_pressed(egui::Key::Escape)) && ctx.data(|d| d.get_temp::<bool>(id()).unwrap_or(false))
+    took(ctx).is_some()
+}
+
+/// Did a popup, card or filter take this frame's Esc? Without text fields: Esc in a field of a dialog cancels the
+/// dialog.
+pub fn layer_took(ctx: &egui::Context) -> bool {
+    took(ctx).is_some_and(|what| what != TEXT_FIELD)
+}
+
+fn took(ctx: &egui::Context) -> Option<&'static str> {
+    if !ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        return None;
+    }
+    ctx.data(|d| d.get_temp::<Option<&'static str>>(id())).flatten()
 }
 
 fn trace_on() -> bool {

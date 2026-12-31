@@ -96,7 +96,7 @@ impl AutoMulti {
         match result {
             // only what the auto setting changed, laid onto the photo's settings when they are saved (edits made
             // during the run stay)
-            Ok(after) if stored(&after) != stored(before) => r.targets.push(Target { image: it.image, copy: it.copy.clone(), path: it.path.clone(), set: None, patch: Some(Arc::new(crate::multi_apply::patch_of(before, &after))) }),
+            Ok(after) if stored(&after) != stored(before) => r.targets.push(Target { image: it.image, copy: it.copy.clone(), path: it.path.clone(), set: None, patch: Some(Arc::new(crate::multi_apply::patch_of(before, &after))), own: None }),
             Ok(_) => r.unchanged += 1,
             Err(why) => r.skipped.push((it.name.clone(), why)),
         }
@@ -118,7 +118,7 @@ impl AutoMulti {
         match outcome {
             Ok(after) if stored(&after) != before => {
                 let (image, copy, path, _) = image;
-                r.targets.push(Target { image, copy, path, set: None, patch: Some(Arc::new(crate::multi_apply::patch_of(&before, &after))) });
+                r.targets.push(Target { image, copy, path, set: None, patch: Some(Arc::new(crate::multi_apply::patch_of(&before, &after))), own: None });
             }
             Ok(_) => r.unchanged += 1,
             Err(why) => r.skipped.push((image.3, why)),
@@ -306,7 +306,7 @@ impl App {
     /// `files`: (image, virtual copy, path, file name, reachable) of the photos to measure.
     fn run_auto_on(&mut self, autos: Vec<Auto>, files: Vec<(i64, Option<String>, PathBuf, String, bool)>, now: f64) {
         if self.auto_multi.busy() || autos.is_empty() {
-            self.notes.done(crate::tr("Läuft gerade für die Auswahl").to_string(), now);
+            self.notes.complete(crate::tr("Läuft gerade für die Auswahl").to_string(), now, None);
             return;
         }
         // the open photo: its settings in memory are the current ones

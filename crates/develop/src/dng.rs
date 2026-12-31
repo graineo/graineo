@@ -509,17 +509,17 @@ pub struct CameraColor {
     /// ColorMatrix (XYZ D50 → camera, row by row) and CalibrationIlluminant (EXIF LightSource code), warmest first;
     /// one or two entries
     pub matrices: Vec<([f64; 9], u16)>,
-    /// AsShotNeutral: the camera values of a neutral under the shot's light (green = 1)
+    /// AsShotNeutral: the camera values of a neutral under the shot's light (largest = 1: the exposure counts from there)
     pub neutral: [f64; 3],
-    /// BaselineExposure in EV
-    pub baseline_exposure: f64,
 }
 
 /// Linear DNG (LinearRaw, three channels, camera space, unclipped) of any camera: the samples are the camera
 /// values **without** white balance (the balance is `neutral`), 32-bit floating point when `meta.options.float`
 /// (values above 1 – the highlight headroom of a merged photo – stay), otherwise 16 bit scaled down by the peak.
+/// `baseline_exposure`: the tag, given by how many EV the samples were scaled down; it holds the whole exposure of the
+/// camera ([`raw::development::WHOLE_EXPOSURE`]).
 #[allow(clippy::too_many_arguments)]
-pub fn write_camera_dng(data: &[f32], width: usize, height: usize, color: &CameraColor, unique: String, meta: DngMeta, path: &Path) -> std::io::Result<()> {
+pub fn write_camera_dng(data: &[f32], width: usize, height: usize, color: &CameraColor, baseline_exposure: &dyn Fn(f64) -> f64, unique: String, meta: DngMeta, path: &Path) -> std::io::Result<()> {
     if data.len() != width * height * 3 {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "DNG: ungültige Bildmaße"));
     }
@@ -534,6 +534,7 @@ pub fn write_camera_dng(data: &[f32], width: usize, height: usize, color: &Camer
         tags.push((if i == 0 { 50778 } else { 50779 }, Short(vec![*ill]))); // CalibrationIlluminant1/2
     }
     tags.push((50728, Rational(color.neutral.iter().map(|&v| rat(v)).collect()))); // AsShotNeutral
-    tags.push((50730, SRational(vec![srat(color.baseline_exposure + enc.extra_ev)]))); // BaselineExposure
+    tags.push((50730, SRational(vec![srat(baseline_exposure(enc.extra_ev))]))); // BaselineExposure
+    tags.push((50740, Byte(raw::development::WHOLE_EXPOSURE.to_vec()))); // DNGPrivateData
     finish(tags, enc, meta, path)
 }

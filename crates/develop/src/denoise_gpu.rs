@@ -125,19 +125,20 @@ pub fn denoise_scaled(lin: &mut crate::Linear, cal: &crate::Calibration, sliders
     let stage = PreviewDenoise { p };
     if w >= 3 && h >= 3 {
         let input_bytes = GpuImage::bytes_for(w as u32, h as u32, 3, pools::GpuFormat::F32);
-        let done = crate::gpu_kernels::on_card(stage.name(), input_bytes + stage.footprint(w as u32, h as u32, 3), input_bytes, w * h, |dev| {
+        let done = pools::compute_path::on_card(pools::Stage::SigmaNoise, || crate::gpu_kernels::on_card(stage.name(), input_bytes + stage.footprint(w as u32, h as u32, 3), input_bytes, w * h, |dev| {
             let up = GpuImage::upload_f32(dev, w as u32, h as u32, 3, &lin.data, 0)?;
             let out = {
                 let _t = pools::gpu_timing::Span::start("preview noise reduction");
                 stage.run_gpu(dev, &up)?
             };
             crate::gpu_kernels::read_f32(dev, &out.buffer, w * h * 3)
-        });
+        }));
         if let Some(data) = done {
             lin.data = data;
             return;
         }
     }
+    let _step = pools::compute_path::on_processor(pools::Stage::SigmaNoise, None);
     let _t = pools::gpu_timing::Span::start("preview noise reduction (processor)");
     stage.p.run(&mut lin.data, w, h);
 }

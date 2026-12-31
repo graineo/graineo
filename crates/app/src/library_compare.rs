@@ -61,19 +61,27 @@ impl LibraryView {
         self.index.get(b).and_then(|&i| self.rows[i].capture.clone()).unwrap_or_default()
     }
 
-    /// Photos of a series for the comparison, in capture order (a camera JPEG folded into its RAW is no photo of its
+    /// Sort key of the capture order: the time, then the fraction of its second.
+    pub(super) fn moment_of(&self, b: &i64) -> (String, Option<u32>) {
+        (self.capture_of(b), self.index.get(b).and_then(|&i| self.rows[i].capture_detail.nanos))
+    }
+
+    /// Photos of a series for the comparison, in the user's own order, else in capture order (a camera JPEG folded into its RAW is no photo of its
     /// own: its rating follows the RAW).
     pub fn compare_series_images(&self, stack: i64) -> Option<(Vec<i64>, i64)> {
-        let s = self.series.stacks.iter().find(|s| s.id == stack)?;
-        let mut v = s.images.clone();
-        v.retain(|b| self.index.contains_key(b) && !self.folded_jpeg(*b));
-        v.sort_by_key(|b| self.capture_of(b));
+        let k = self.series.stacks.iter().position(|s| s.id == stack)?;
+        let s = &self.series.stacks[k];
+        let mut v = self.series_members(k);
+        v.retain(|b| !self.folded_jpeg(*b));
+        if !s.ordered {
+            v.sort_by_key(|b| self.moment_of(b));
+        }
         Some((v, s.top()))
     }
 
     /// Images in capture order.
     pub fn compare_sorted(&self, mut images: Vec<i64>) -> Vec<i64> {
-        images.sort_by_key(|b| (self.capture_of(b), *b));
+        images.sort_by_key(|b| (self.moment_of(b), *b));
         images.dedup();
         images
     }
@@ -463,7 +471,6 @@ impl LibraryView {
             actions.push(Action::Rated(new));
         }
         self.compare_set_cover(best);
-        actions.push(Action::Status(crate::tr("Als bestes Foto gewählt").into()));
     }
 
     /// Make `best` the cover of the stack `id` as part of the rating step made at `rated` (`None`: a step of its

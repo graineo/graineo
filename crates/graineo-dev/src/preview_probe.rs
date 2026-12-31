@@ -68,7 +68,7 @@ pub fn run(file: &str, out: &str, flags: &[String]) -> Result<()> {
         eprintln!("wide preview: magenta {}, nan {}", magenta(&rgb), w.data.iter().filter(|v| v.is_nan()).count());
         save(&format!("{out}-wide.png"), w.width, w.height, rgb)?;
     }
-    let full = session.render_full(&s);
+    let full = session.render_full(&s).expect("exact base");
     let rgb = full.to_rgb8();
     eprintln!("full {}×{}: magenta {}", full.width, full.height, magenta(&rgb));
     save(&format!("{out}-full.png"), full.width, full.height, rgb)?;

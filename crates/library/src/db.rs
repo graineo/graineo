@@ -64,7 +64,10 @@ fn main_thread() -> bool {
 /// never given twice, `crate::id_sequence`): both tables rebuilt, ids unchanged (backup before, migration window).
 /// 24: tables `foreign_origin`, `foreign_label`, `foreign_label_map`, `foreign_state` (photos and labels from other programs,
 /// `crate::foreign_store`). Only adds tables: versions with schema 23 may still open it, no backup, no migration window.
-pub const VERSION: i32 = 24;
+/// 25: table `collection_kept` (the places of photos that left the library, kept in their collections,
+/// `crate::collection_keep`). Only adds a table: versions with schema 23 or 24 may still open it (they drop the photos
+/// of a removed folder from its collections as before), no backup, no migration window.
+pub const VERSION: i32 = 25;
 /// The last schema step that changes data (a backup first, the migration window): later steps only add tables.
 const LAST_DATA_MIGRATION: i32 = 23;
 /// Oldest schema version that may open this library safely (stored in `info.schema_compatible`). 23: older
@@ -177,6 +180,16 @@ CREATE TABLE IF NOT EXISTS place (
     country_code TEXT,                        -- ISO 3166-1 alpha-2
     name         TEXT                         -- "City, Region, Country" as shown and searched
 );
+-- fraction of the second and time zone of the capture time as the file names them (`crate::capture_detail`); added
+-- without a version step: older versions ignore the table. A row means "looked at". The values count only while `time` is
+-- the camera time of the file (`capture_time_original`, else `capture_time`).
+CREATE TABLE IF NOT EXISTS capture_detail (
+    file       INTEGER PRIMARY KEY REFERENCES file(id) ON DELETE CASCADE,
+    state      INTEGER NOT NULL DEFAULT 1,  -- 1 = looked at, -1 = file not readable (tried again later)
+    time       TEXT,                        -- camera time the values belong to, 'YYYY-MM-DDThh:mm:ss'
+    nanos      INTEGER,                     -- fraction of the second in nanoseconds
+    utc_offset INTEGER                      -- time zone in minutes east of UTC
+);
 CREATE TABLE IF NOT EXISTS keyword (
     id      INTEGER PRIMARY KEY,
     name    TEXT NOT NULL,
@@ -266,6 +279,24 @@ CREATE TABLE IF NOT EXISTS collection_aside (
     PRIMARY KEY (collection, image),
     FOREIGN KEY (collection, image) REFERENCES collection_image(collection, image) ON DELETE CASCADE
 ) WITHOUT ROWID;                         -- the position stays in collection_image: the place "Zurücklegen" returns to
+-- the place of a photo that left the library, kept in its collection until the same photo is in the library again
+-- (schema 25, `crate::collection_keep`, the one writer): position on the axis of collection_image.position (so the
+-- chapter follows from it), "set aside", and what the photo is recognised by
+CREATE TABLE IF NOT EXISTS collection_kept (
+    id           INTEGER PRIMARY KEY,
+    collection   INTEGER NOT NULL REFERENCES collection(id) ON DELETE CASCADE,
+    position     REAL NOT NULL,
+    aside        INTEGER NOT NULL DEFAULT 0,
+    copy         TEXT,                   -- name of the virtual copy, NULL = the original
+    name         TEXT NOT NULL,          -- file name with extension
+    size         INTEGER,                -- bytes
+    partial_hash TEXT,                   -- as file.partial_hash
+    sha256       TEXT,                   -- as file.sha256 (only carried along, for collection files)
+    capture_time TEXT,                   -- as file.capture_time
+    since        INTEGER                 -- unix time the place was kept
+);
+CREATE INDEX IF NOT EXISTS collection_kept_c ON collection_kept(collection);
+CREATE INDEX IF NOT EXISTS collection_kept_size ON collection_kept(size);
 CREATE TABLE IF NOT EXISTS collection_own_sequence (
     collection INTEGER PRIMARY KEY REFERENCES collection(id) ON DELETE CASCADE,
     since      INTEGER NOT NULL          -- Unix seconds of the first ordering in graineo (Lightroom keeps off)
@@ -527,7 +558,7 @@ CREATE TABLE IF NOT EXISTS stack_image (
     image    INTEGER PRIMARY KEY REFERENCES image(id) ON DELETE CASCADE,
     stack    INTEGER NOT NULL REFERENCES stack(id) ON DELETE CASCADE,
     position INTEGER NOT NULL,             -- order in the stack (capture time by default)
-    pinned   INTEGER NOT NULL DEFAULT 0    -- 1 = placed by the user: regrouping never moves it
+    pinned   INTEGER NOT NULL DEFAULT 0    -- 1 = put in by the user: regrouping never moves it; 2 = also at this place (own order)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS stack_image_stack ON stack_image(stack, position);
 -- photos the user split apart: never grouped together again (a < b)
@@ -671,6 +702,8 @@ pub struct Row {
     pub camera: Option<String>,
     /// 'YYYY-MM-DDThh:mm:ss'
     pub capture: Option<String>,
+    /// fraction of the second and time zone of `capture` ([`crate::capture_detail`]; no zone beside a corrected time)
+    pub capture_detail: crate::capture_detail::CaptureDetail,
     pub run: Option<i64>,
     pub size: Option<i64>,
     pub mtime: Option<i64>,
@@ -749,6 +782,8 @@ pub struct Collection {
     pub position: Option<i64>,
     /// mirrors Apple Photos (the set "Apple Fotos" and its albums, `crate::apple_photos`)
     pub apple: bool,
+    /// places kept for photos that left the library (`crate::collection_keep`)
+    pub missing: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -1431,17 +1466,18 @@ impl Db {
     /// photo apps), images without a date at the end, then by file name.
     pub fn rows(&self) -> Result<Vec<Row>> {
         let mut geo = crate::geo::Reader::new(&self.conn)?;
-        let mut st = self.conn.prepare(
+        let (detail, join) = crate::capture_detail::sql(&self.conn);
+        let mut st = self.conn.prepare(&format!(
             "SELECT b.id, d.id, d.folder, d.name, d.format, b.copy, b.stars, b.flag, b.label, d.status,
                     d.camera, d.capture_time, b.run, d.size, d.mtime, d.width, d.height, d.orientation,
                     d.lens, d.aperture, d.focal_length, d.iso, d.time, k.quality,
                     max(coalesce(b.changed, 0), coalesce(b.keywords_changed, 0), coalesce(b.lr_touch, 0)), l.started,
-                    d.lr_id IS NOT NULL, p.name, p.country, p.region, p.city, p.country_code
+                    d.lr_id IS NOT NULL, p.name, p.country, p.region, p.city, p.country_code, {detail}
              FROM image b JOIN file d ON d.id = b.file
              LEFT JOIN ai k ON k.file = d.id AND k.source = 'imported' LEFT JOIN run l ON l.id = b.run
-             LEFT JOIN place p ON p.file = d.id
-             WHERE d.status <> 4",
-        )?;
+             LEFT JOIN place p ON p.file = d.id {join}
+             WHERE d.status <> 4"
+        ))?;
         let rows = st.query_map([], |r| {
             let gps = |i: usize| r.get_ref(i).map(|v| v.as_str().unwrap_or(""));
             Ok(Row {
@@ -1478,14 +1514,15 @@ impl Db {
                 jpeg_for: None,
                 place: r.get(27)?,
                 geo: geo.of(r.get(0)?, r.get(1)?, [gps(28)?, gps(29)?, gps(30)?, "", gps(31)?]),
+                capture_detail: crate::capture_detail::of_row(r, 32)?,
             })
         })?;
         let mut v: Vec<Row> = rows.collect::<Result<_>>()?;
         // sorted here instead of `ORDER BY`: SQLite sorted the wide rows in a temporary B-tree that spilled to disk
-        // (0.5–0.7 s instead of 0.1 s for 71 000 photos). Same order: without a date at the end, then capture time, name,
-        // original before its virtual copies (byte order, like SQLite's BINARY collation).
+        // (0.5–0.7 s instead of 0.1 s for 71 000 photos). Same order: without a date at the end, then capture time
+        // (its fraction of the second), name, original before its virtual copies (byte order, like SQLite's BINARY collation).
         v.sort_by(|a, b| {
-            a.capture.is_none().cmp(&b.capture.is_none()).then_with(|| a.capture.cmp(&b.capture)).then_with(|| a.name.cmp(&b.name)).then_with(|| a.copy.cmp(&b.copy))
+            a.cmp_capture(b).then_with(|| a.name.cmp(&b.name)).then_with(|| a.copy.cmp(&b.copy))
         });
         mark_pairs(&mut v);
         crate::geo::share_in_pairs(&mut v);
@@ -1523,10 +1560,13 @@ impl Db {
              SELECT s.id, s.name, s.parent, s.kind,
                     (SELECT count(*) FROM collection_image sb JOIN image b ON b.id = sb.image JOIN file d ON d.id = b.file
                      WHERE sb.collection = s.id AND d.status <> 4 AND d.folder NOT IN hidden),
-                    s.search, s.translatable, coalesce(s.rules, '') LIKE '%finddupes2%', o.position, coalesce(s.rules, '') = ?1
+                    s.search, s.translatable, coalesce(s.rules, '') LIKE '%finddupes2%', o.position, coalesce(s.rules, '') = ?1,
+                    {missing}
              FROM collection s LEFT JOIN collection_order o ON o.collection = s.id AND o.parent IS s.parent
              ORDER BY s.name COLLATE NOCASE",
-            hidden = shown.hidden_folders_sql()
+            hidden = shown.hidden_folders_sql(),
+            // a library opened read only from an older version (backup view) has no such table
+            missing = if crate::collection_keep::has_table(&self.conn) { "(SELECT count(*) FROM collection_kept k WHERE k.collection = s.id)" } else { "0" }
         );
         let mut st = self.conn.prepare(&sql)?;
         let rows = st.query_map([crate::apple_photos::COLLECTION_MARKER], |r| {
@@ -1541,6 +1581,7 @@ impl Db {
                 duplicates: r.get(7)?,
                 position: r.get(8)?,
                 apple: r.get(9)?,
+                missing: r.get::<_, i64>(10)? as usize,
             })
         })?;
         rows.collect()

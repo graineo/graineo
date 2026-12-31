@@ -100,6 +100,11 @@ pub(super) struct Layout {
     pos_of: HashMap<usize, usize>,
     /// the cell rows alone (for ↑/↓ and the rubber band)
     geo: Vec<RowGeo>,
+    /// the days' head rows: top and day (grid_sticky.rs)
+    heads: Vec<(f32, usize)>,
+    /// per day the shown cells that can be imported and the size of the shown files
+    selectable: Vec<Vec<usize>>,
+    bytes: Vec<u64>,
     total: f32,
 }
 
@@ -124,12 +129,14 @@ fn layout(imp: &mut Import, columns: usize) -> Arc<Layout> {
     let per_day: Vec<Vec<usize>> = imp.days.iter().map(|d| d.cells.iter().copied().filter(|&ci| imp.cell_visible(ci)).collect()).collect();
     let mut rows: Vec<Row> = Vec::new();
     let mut geo: Vec<RowGeo> = Vec::new();
+    let mut heads = Vec::new();
     let mut y = 0.0;
     let mut first = 0;
     for (d, cells) in per_day.iter().enumerate() {
         if cells.is_empty() {
             continue;
         }
+        heads.push((y, d));
         rows.push(Row { y, h: HEAD_H, kind: RowKind::Head(d) });
         y += HEAD_H;
         for from in (0..cells.len()).step_by(columns) {
@@ -140,11 +147,13 @@ fn layout(imp: &mut Import, columns: usize) -> Arc<Layout> {
         }
         first += cells.len();
     }
+    let selectable = per_day.iter().map(|cells| cells.iter().copied().filter(|&ci| imp.selectable(ci)).collect()).collect();
+    let bytes = per_day.iter().map(|cells| cells.iter().flat_map(|&ci| imp.filter.files(&imp.cand, &imp.cells[ci].members)).map(|i| imp.cand[i].size).sum()).collect();
     let order: Vec<usize> = per_day.iter().flatten().copied().collect();
     let pos_of = order.iter().enumerate().map(|(p, &ci)| (ci, p)).collect();
     // a focus that is not shown any more (filter) moves on to a shown cell
     imp.cursor.retarget(&order);
-    let l = Arc::new(Layout { key, per_day, rows, order, pos_of, geo, total: y + 4.0 });
+    let l = Arc::new(Layout { key, per_day, rows, order, pos_of, geo, heads, selectable, bytes, total: y + 4.0 });
     imp.layout = Some(l.clone());
     if engine::env::var_os("GRAINEO_IMPORT_TRACE").is_some() {
         eprintln!("import-grid layout built: {} cells in {:.2} ms", l.order.len(), built.elapsed().as_secs_f64() * 1000.0);
@@ -365,6 +374,7 @@ fn keys(ui: &egui::Ui, imp: &mut Import, l: &Layout) -> Option<usize> {
         && !egui::Popup::is_any_open(ctx)
         && ctx.memory(|m| m.top_modal_layer()) == Some(ui.layer_id())
         && imp.subfolder_editor.is_none()
+        && imp.names.editor.is_none()
         && !imp.cameras_sheet
         && imp.order.is_none();
     if !free {
@@ -494,21 +504,25 @@ pub(super) fn show(ui: &mut egui::Ui, imp: &mut Import, height: f32) {
             // below the cells: the rubber band starts anywhere (the cells only click)
             let bg = ui.interact(egui::Rect::from_min_size(origin, egui::vec2(room, l.total)), ui.scope_id().with("imp-band"), egui::Sense::drag());
             band(ui, imp, &l, &bg, origin, cell_w, cell_h);
-            // the focus moved by key: bring its row into view
+            // the focus moved by key: bring its row into view, below the day's heading that stays at the top
             if let (true, Some(pos)) = (follow, imp.cursor.focus_pos(&l.order)) {
                 let r = l.geo.partition_point(|r| r.first + r.count <= pos).min(l.geo.len().saturating_sub(1));
                 if let Some(row) = l.geo.get(r) {
                     let col = pos - row.first;
                     let rect = egui::Rect::from_min_size(origin + egui::vec2(col as f32 * cell_w, row.top), egui::vec2(cell_w, cell_h)).expand2(egui::vec2(0.0, 4.0));
+                    let rect = rect.with_min_y(rect.top() - HEAD_H);
                     ui.scroll_to_rect(rect, None);
                 }
             }
             let mods = ui.input(|i| i.modifiers);
+            let stuck = crate::grid_sticky::pick(l.heads.len(), |i| l.heads[i].0, HEAD_H, viewport.min.y).map(|s| (l.heads[s.index].1, s.shift));
             for row in l.rows.iter().filter(|r| r.y + r.h >= viewport.min.y && r.y <= viewport.max.y) {
                 match row.kind {
+                    // drawn at the top of the view below
+                    RowKind::Head(d) if stuck.is_some_and(|s| s.0 == d) => {}
                     RowKind::Head(d) => {
                         let rect = egui::Rect::from_min_size(origin + egui::vec2(0.0, row.y), egui::vec2(room, HEAD_H));
-                        if day_head(ui, imp, d, &l.per_day[d], rect) {
+                        if day_head(ui, imp, d, &l, rect) {
                             day_toggle = Some(d);
                         }
                     }
@@ -532,6 +546,13 @@ pub(super) fn show(ui: &mut egui::Ui, imp: &mut Import, height: f32) {
                                 click = Some((l.pos_of[&ci], mods.command, mods.shift));
                             }
                         }
+                    }
+                }
+            }
+            if let Some((d, shift)) = stuck {
+                if let Some(rect) = crate::grid_sticky::ground(ui, "import-raster", origin.y + viewport.min.y, HEAD_H, room, shift, lr::PANEL_DARK()) {
+                    if day_head(ui, imp, d, &l, rect) {
+                        day_toggle = Some(d);
                     }
                 }
             }
@@ -579,15 +600,15 @@ pub(super) fn show(ui: &mut egui::Ui, imp: &mut Import, height: f32) {
 }
 
 /// Head row of a day: own check (all / none / partly), weekday and date, number and size. Returns: check clicked.
-fn day_head(ui: &mut egui::Ui, imp: &Import, d: usize, cells: &[usize], rect: egui::Rect) -> bool {
+fn day_head(ui: &mut egui::Ui, imp: &Import, d: usize, l: &Layout, rect: egui::Rect) -> bool {
+    let cells = &l.per_day[d];
     let resp = ui.interact(rect, ui.scope_id().with(("imp-tag", d)), egui::Sense::click());
     let p = ui.painter();
-    let selectable: Vec<usize> = cells.iter().copied().filter(|&ci| imp.selectable(ci)).collect();
+    let selectable = &l.selectable[d];
     let on = selectable.iter().filter(|&&ci| imp.cells[ci].on).count();
     let check = egui::Rect::from_min_size(rect.left_center() + egui::vec2(4.0, -7.5), egui::vec2(15.0, 15.0));
     paint_check(p, check, resp.hovered(), on, selectable.len());
-    let bytes: u64 = cells.iter().flat_map(|&ci| imp.filter.files(&imp.cand, &imp.cells[ci].members)).map(|i| imp.cand[i].size).sum();
-    let t = format!("{} · {} · {}", day_label(&imp.days[d].tag).to_uppercase(), dialog::count(cells.len(), crate::tr("Foto"), crate::tr("Fotos")), dialog::size(bytes));
+    let t = format!("{} · {} · {}", day_label(&imp.days[d].tag).to_uppercase(), dialog::count(cells.len(), crate::tr("Foto"), crate::tr("Fotos")), dialog::size(l.bytes[d]));
     p.text(check.right_center() + egui::vec2(8.0, 0.0), egui::Align2::LEFT_CENTER, t, lr::semibold(11.5), lr::TEXT());
     p.hline(rect.x_range(), rect.bottom() - 1.0, egui::Stroke::new(1.0, crate::lr::gray(0x26)));
     lr::hover_tip(ui, &resp, "Alle Fotos dieses Tages an- oder abwählen");

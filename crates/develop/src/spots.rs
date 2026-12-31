@@ -350,6 +350,7 @@ pub fn apply(img: &mut Rgb16, s: &Settings) {
     if w < 8 || h < 8 {
         return;
     }
+    let _step = on_processor();
     let lut = linear_lut();
     let mut lin: Vec<f32> = img.data.par_iter().map(|&v| lut[v as usize]).collect();
     if apply_linear(&mut lin, w, h, s) {
@@ -368,12 +369,19 @@ pub fn apply_encoded(data: &mut [f32], w: usize, h: usize, s: &Settings) {
     if !active(s) || w < 8 || h < 8 || data.len() != w * h * 3 {
         return;
     }
+    let _step = on_processor();
     let dec = |v: f32| if v.abs() <= 0.04045 { v / 12.92 } else { v.signum() * ((v.abs() + 0.055) / 1.055).powf(2.4) };
     let enc = |v: f32| if v.abs() <= 0.0031308 { v * 12.92 } else { v.signum() * (1.055 * v.abs().powf(1.0 / 2.4) - 0.055) };
     let mut lin: Vec<f32> = data.par_iter().map(|&v| dec(v)).collect();
     if apply_linear(&mut lin, w, h, s) {
         data.par_iter_mut().zip(lin.par_iter()).for_each(|(o, &v)| *o = enc(v));
     }
+}
+
+/// The retouching in the list of computing steps: refused by the card ([`crate::spots_card`]), or never offered to it.
+fn on_processor() -> pools::compute_path::Step {
+    use pools::compute_path::{on_processor, refusal, Cause};
+    on_processor(pools::Stage::Retouch, Some(refusal(pools::Stage::Retouch).unwrap_or(Cause::Planned("picture held by the processor"))))
 }
 
 /// Spots, removals and red eyes on linear RGB; `true` if anything changed.

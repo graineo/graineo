@@ -13,14 +13,15 @@
 //! - RAF: EXIF of the embedded JPEG; MRW: the TIFF block `TTW`; RW2: the embedded JPEG fills what IFD0 lacks
 //!
 //! Field meanings follow what `imageio::properties` returns on the Mac: model and make as text (trimmed), capture
-//! time from DateTimeOriginal, else the TIFF DateTime, as 'YYYY-MM-DDThh:mm:ss' (local camera time, no time
-//! zone), numbers only when positive, ISO the first value of ISOSpeedRatings.
+//! time from DateTimeOriginal, else the TIFF DateTime, as 'YYYY-MM-DDThh:mm:ss' (local camera time; fraction of the
+//! second and time zone beside it, `capture_detail`), numbers only when positive, ISO the first value of ISOSpeedRatings.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
+use crate::capture_detail::{resolve, CaptureDetail, Stamp};
 use crate::image::{exif_date, Properties};
 
 mod makernote;
@@ -55,8 +56,8 @@ pub struct Header {
     pub xp_keywords: Vec<String>,
     /// EXIF RecommendedExposureIndex / ISOSpeed (LONG): the ISO when ISOSpeedRatings is missing or saturated (65535)
     iso_long: Option<i64>,
-    /// EXIF DateTimeDigitized (see `exif_done`)
-    digitized: Option<String>,
+    /// EXIF DateTimeOriginal, DateTimeDigitized and DateTime with their SubSecTime and OffsetTime tags
+    stamps: [Stamp; 3],
     /// EXIF ExposureProgram (1 manual, 2 program, 3 aperture priority, 4 shutter priority …)
     pub exposure_program: Option<u16>,
     /// Descriptive texts and further shooting data for the Info panel (`meta_read`)
@@ -436,7 +437,6 @@ fn positive(v: Option<f64>) -> Option<f64> {
 struct Ifd0 {
     exif: Option<u32>,
     gps: Option<u32>,
-    date_time: Option<String>,
     /// DNG CameraSerialNumber (0xC62F)
     dng_serial: Option<String>,
     /// Photoshop image resources (TIFF tag 0x8649): the IPTC block of TIFFs written without tag 0x83BB
@@ -472,7 +472,7 @@ fn tiff_into(t: &Tiff, ifd: u32, own_size: bool, h: &mut Header) -> bool {
             0x010F => p.maker = p.maker.take().or_else(|| t.text(e)),
             0x0110 => p.camera = p.camera.take().or_else(|| t.text(e)),
             0x0112 => p.orientation = p.orientation.or(t.uint(e).filter(|o| (1..=8).contains(o))),
-            0x0132 => z.date_time = t.text(e),
+            0x0132 => h.stamps[DATE_TIME].time = t.text(e).as_deref().and_then(exif_date).or(h.stamps[DATE_TIME].time.take()),
             0x8769 => z.exif = t.offset(e),
             0x8825 => z.gps = t.offset(e),
             0x002E if e.ty == 7 => z.rw2_jpeg = Some(t.u32_of(&e.field)),
@@ -522,11 +522,10 @@ fn tiff_into(t: &Tiff, ifd: u32, own_size: bool, h: &mut Header) -> bool {
         h.gps = h.gps.or_else(|| gps_ifd(t, g));
     }
     if h.props.capture.is_none() {
-        h.props.capture = z.date_time.as_deref().and_then(exif_date);
+        h.props.capture = h.stamps[DATE_TIME].time.clone();
     }
-    if h.props.capture.is_none() {
-        h.props.capture = z.xmp.as_deref().and_then(xmp_date);
-    }
+    detail_from_stamps(h);
+    capture_from_xmp(h, z.xmp.as_deref());
     if h.xmp.is_none() {
         h.xmp = z.xmp;
     }
@@ -543,16 +542,38 @@ fn tiff_into(t: &Tiff, ifd: u32, own_size: bool, h: &mut Header) -> bool {
 
 /// Capture time from an XMP packet (files without EXIF date, e.g. TIFF written by image editors): EXIF
 /// DateTimeOriginal, else photoshop:DateCreated, else xmp:CreateDate; as attribute or element.
-fn xmp_date(x: &[u8]) -> Option<String> {
+fn xmp_date(x: &[u8]) -> Option<(String, CaptureDetail)> {
     let x = std::str::from_utf8(x).ok()?;
     ["exif:DateTimeOriginal", "photoshop:DateCreated", "xmp:CreateDate"].iter().find_map(|key| {
         let at = x.find(key)? + key.len();
         let rest = x[at..].trim_start_matches(|c: char| c == '=' || c == '"' || c == '\'' || c == '>' || c.is_whitespace());
-        let v = rest.get(..19)?;
+        let v = rest.get(..19).filter(|v| v.is_ascii())?;
         // "2017-01-12T19:32:52" (XMP) → EXIF form for the shared check
         let exif = format!("{}:{}:{} {}", &v[0..4], &v[5..7], &v[8..10], &v[11..19]);
-        (v.as_bytes()[4] == b'-' && v.as_bytes()[10] == b'T').then(|| exif_date(&exif)).flatten()
+        let time = (v.as_bytes()[4] == b'-' && v.as_bytes()[10] == b'T').then(|| exif_date(&exif)).flatten()?;
+        let tail = &rest[19..];
+        let tail = &tail[..tail.find(['"', '\'', '<']).unwrap_or(0)];
+        Some((time, CaptureDetail::from_iso_tail(tail.trim_end())))
     })
+}
+
+/// A file without EXIF date: capture time, fraction and zone from its XMP packet ([`xmp_date`]).
+fn capture_from_xmp(h: &mut Header, xmp: Option<&[u8]>) {
+    if h.props.capture.is_none() {
+        if let Some((time, detail)) = xmp.and_then(xmp_date) {
+            (h.props.capture, h.props.capture_detail) = (Some(time), detail);
+        }
+    }
+}
+
+/// Places in [`Header::stamps`], best source of the capture time first.
+const ORIGINAL: usize = 0;
+const DIGITIZED: usize = 1;
+const DATE_TIME: usize = 2;
+
+/// Fraction and zone of the capture time from the EXIF tags read so far; what is known stays.
+fn detail_from_stamps(h: &mut Header) {
+    h.props.capture_detail = h.props.capture_detail.or(resolve(h.props.capture.as_deref(), &h.stamps));
 }
 
 /// One entry of the EXIF IFD (or of IFD0 of a TIFF/EP file) into `h`. Fields already set stay.
@@ -564,8 +585,20 @@ fn exif_entry(t: &Tiff, e: Entry, h: &mut Header, maker_note: &mut Option<Entry>
         // 65535 says "see SensitivityType": the real value is in one of the LONG tags below
         0x8827 => p.iso = p.iso.or(positive(t.number(&e)).filter(|v| *v < 65535.0).map(|v| v.round() as i64)),
         0x8832 | 0x8833 => h.iso_long = h.iso_long.or(positive(t.number(&e)).map(|v| v.round() as i64)),
-        0x9003 => p.capture = p.capture.take().or_else(|| t.text(&e).as_deref().and_then(exif_date)),
-        0x9004 => h.digitized = h.digitized.take().or_else(|| t.text(&e).as_deref().and_then(exif_date)),
+        0x9003 => {
+            let time = t.text(&e).as_deref().and_then(exif_date);
+            p.capture = p.capture.take().or_else(|| time.clone());
+            h.stamps[ORIGINAL].time = h.stamps[ORIGINAL].time.take().or(time);
+        }
+        0x9004 => h.stamps[DIGITIZED].time = h.stamps[DIGITIZED].time.take().or_else(|| t.text(&e).as_deref().and_then(exif_date)),
+        0x9010..=0x9012 => {
+            let d = &mut h.stamps[[DATE_TIME, ORIGINAL, DIGITIZED][usize::from(e.tag - 0x9010)]].detail;
+            *d = d.or(CaptureDetail::from_exif(None, t.text(&e).as_deref()));
+        }
+        0x9290..=0x9292 => {
+            let d = &mut h.stamps[[DATE_TIME, ORIGINAL, DIGITIZED][usize::from(e.tag - 0x9290)]].detail;
+            *d = d.or(CaptureDetail::from_exif(t.text(&e).as_deref(), None));
+        }
         0x9204 => h.exposure_bias = h.exposure_bias.or(t.number(&e).filter(|v| v.is_finite())),
         0x920A => p.focal = p.focal.or(positive(t.number(&e))),
         0xA405 => h.focal_length_35mm = h.focal_length_35mm.or(t.uint(&e).filter(|v| *v > 0)),
@@ -594,8 +627,9 @@ fn exif_done(t: &Tiff, maker_note: Option<Entry>, h: &mut Header) {
     h.props.iso = h.props.iso.or(h.iso_long.filter(|v| *v > 0));
     // DateTimeDigitized stands in for a missing DateTimeOriginal (before the TIFF DateTime, which editors change)
     if h.props.capture.is_none() {
-        h.props.capture = h.digitized.clone();
+        h.props.capture = h.stamps[DIGITIZED].time.clone();
     }
+    detail_from_stamps(h);
     let Some(e) = maker_note else { return };
     let found = makernote::read(t, &e, h.props.maker.as_deref().unwrap_or(""));
     if h.props.lens.is_none() {
@@ -696,6 +730,17 @@ pub fn read_jpeg_bytes(b: &[u8]) -> Option<Header> {
     (found || h.xmp.is_some() || h.iptc.is_some()).then_some(h)
 }
 
+/// EXIF orientation (1 to 8) from the first bytes of a photo: JPEG and RAW files built like a TIFF (NEF, CR2, ARW, DNG …).
+pub fn orientation_of_head(b: &[u8]) -> Option<u32> {
+    let h = if b.len() >= 4 && is_tiff(b) {
+        let mut h = Header::default();
+        exif_block(b, &mut h).then_some(h)?
+    } else {
+        read_jpeg_bytes(b)?
+    };
+    h.props.orientation
+}
+
 /// The IPTC-IIM block of a JPEG APP13 segment ("Photoshop 3.0", image resource 0x0404).
 fn iptc_of_app13(seg: &[u8]) -> Option<Vec<u8>> {
     iptc_of_resources(seg.strip_prefix(b"Photoshop 3.0\0")?)
@@ -775,9 +820,7 @@ fn jpeg(src: &Src, at: u64, h: &mut Header) -> bool {
         }
         pos += 2 + len;
     }
-    if h.props.capture.is_none() {
-        h.props.capture = xmp.as_deref().and_then(xmp_date);
-    }
+    capture_from_xmp(h, xmp.as_deref());
     if h.xmp.is_none() {
         h.xmp = xmp;
     }
@@ -821,9 +864,9 @@ fn png(src: &Src, h: &mut Header) -> bool {
         }
         pos += 12 + len;
     }
-    if h.props.capture.is_none() {
-        h.props.capture = h.xmp.as_deref().and_then(xmp_date);
-    }
+    let xmp = h.xmp.take();
+    capture_from_xmp(h, xmp.as_deref());
+    h.xmp = xmp;
     h.props.width.is_some()
 }
 
@@ -1432,8 +1475,10 @@ pub mod tests {
 
     #[test]
     fn capture_time_from_xmp() {
-        assert_eq!(xmp_date(br#"<rdf:Description photoshop:DateCreated="2017-01-12T19:32:52" xmp:CreateDate="2018-01-01T00:00:00">"#).as_deref(), Some("2017-01-12T19:32:52"));
-        assert_eq!(xmp_date(b"<exif:DateTimeOriginal>2020-02-03T04:05:06.12+01:00</exif:DateTimeOriginal>").as_deref(), Some("2020-02-03T04:05:06"));
+        assert_eq!(xmp_date(br#"<rdf:Description photoshop:DateCreated="2017-01-12T19:32:52" xmp:CreateDate="2018-01-01T00:00:00">"#), Some(("2017-01-12T19:32:52".into(), CaptureDetail::default())));
+        assert_eq!(xmp_date(b"<exif:DateTimeOriginal>2020-02-03T04:05:06.12+01:00</exif:DateTimeOriginal>"), Some(("2020-02-03T04:05:06".into(), CaptureDetail { nanos: Some(120_000_000), utc_offset: Some(60) })));
+        assert_eq!(xmp_date(br#"exif:DateTimeOriginal="2020-02-03T04:05:06Z" xmp:Rating="1""#).unwrap().1, CaptureDetail { nanos: None, utc_offset: Some(0) });
+        assert_eq!(xmp_date("exif:DateTimeOriginal=\"2020-02-03T04:05:0ü\"".as_bytes()), None);
         assert_eq!(xmp_date(br#"xmp:CreateDate="2017""#), None);
     }
 
@@ -1730,6 +1775,29 @@ pub mod tests {
         assert_eq!(exif_date("2024:02:30 25:00:00"), None);
         assert_eq!(exif_date("2024:12:31 23:59:60").as_deref(), Some("2024-12-31T23:59:60"), "leap second as written");
         assert_eq!(exif_date("2003.07.04 10:20:30"), None);
+    }
+
+    /// SubSecTime and OffsetTime of the date tag the capture time comes from; another date tag fills in only where it
+    /// names the same second; blank and broken values count as missing.
+    #[test]
+    fn fraction_and_zone_of_the_capture_time() {
+        let t = TiffBuilder::new(true);
+        let detail = |ifd0: Vec<Field>, exif: Vec<Field>| {
+            let p = header_of(&t.build(ifd0, exif, vec![])).props;
+            assert_eq!(p.capture.as_deref(), Some("2024-05-11T14:03:22"));
+            (p.capture_detail.nanos, p.capture_detail.utc_offset)
+        };
+        let shot = "2024:05:11 14:03:22";
+        assert_eq!(detail(vec![], vec![t.ascii(0x9003, shot), t.ascii(0x9011, "+02:00"), t.ascii(0x9291, "37")]), (Some(370_000_000), Some(120)));
+        assert_eq!(detail(vec![], vec![t.ascii(0x9003, shot), t.ascii(0x9011, "   "), t.ascii(0x9291, "   ")]), (None, None));
+        assert_eq!(detail(vec![], vec![t.ascii(0x9003, shot), t.ascii(0x9011, "+25:99"), t.ascii(0x9291, "5")]), (Some(500_000_000), None));
+        assert_eq!(detail(vec![], vec![t.ascii(0x9003, shot), t.ascii(0x9011, "Z")]), (None, Some(0)));
+        // only DateTime has a zone (some phones): the same moment, so it holds; after an edit it does not
+        assert_eq!(detail(vec![t.ascii(0x0132, shot)], vec![t.ascii(0x9003, shot), t.ascii(0x9010, "-05:00")]), (None, Some(-300)));
+        assert_eq!(detail(vec![t.ascii(0x0132, "2024:06:01 08:00:00")], vec![t.ascii(0x9003, shot), t.ascii(0x9010, "-05:00"), t.ascii(0x9290, "11")]), (None, None));
+        // the capture time from DateTimeDigitized or DateTime brings its own companions
+        assert_eq!(detail(vec![], vec![t.ascii(0x9004, shot), t.ascii(0x9012, "+01:00"), t.ascii(0x9291, "99"), t.ascii(0x9292, "12")]), (Some(120_000_000), Some(60)));
+        assert_eq!(detail(vec![t.ascii(0x0132, shot)], vec![t.ascii(0x9010, "+09:00"), t.ascii(0x9290, "7")]), (Some(700_000_000), Some(540)));
     }
 
     #[test]

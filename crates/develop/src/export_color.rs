@@ -1,7 +1,6 @@
 //! Profiled JPEG/TIFF writers. Samples must already be encoded in the declared space.
 //! Standard sRGB delegates to the old writers byte for byte.
 use super::*;
-use crate::Session;
 use graineo_color::Space;
 pub fn write_jpeg(img: &Rgb16, path: &Path, quality: u8, space: Space) -> std::io::Result<()> {
     if space==Space::Srgb{return super::write_jpeg(img,path,quality)}
@@ -38,39 +37,3 @@ pub fn write_tiff16(img: &Rgb16, path: &Path, space: Space) -> std::io::Result<(
     tiffw::write(std::io::BufWriter::new(sysdirs::vfs::File::create(path)?), tags, &bytes)
 }
 
-
-/// Export in an RGB output colour space. sRGB takes the existing path unchanged; Display P3, Adobe RGB
-/// and ProPhoto are rendered directly into the target space (extended sRGB values from the render stage,
-/// converted linearly, clipped only at the end), so colours outside sRGB are kept. The film simulation
-/// and Classic cameras (output defined in sRGB) are converted from the finished sRGB image.
-pub fn export(session:&mut Session,s:&Settings,format:Format,engine:Engine,path:&Path,space:Space,opts:&Options)->std::io::Result<bool>{
- if space==Space::Srgb||!format.is_finished_image(){
-  if !matches!(format,Format::Dng|Format::DngProfiles)||space==Space::Srgb{return super::export_with_opts(session,s,format,engine,path,opts)}
-  return Err(std::io::Error::other("DNG retains its camera profile; RGB output profiles apply only to JPEG/TIFF/PNG"))
- }
- let (img,spp)=render(session,s,engine,space)?;
- super::write_finished(&img,path,format,space,opts)?;
- Ok(spp)
-}
-
-/// The developed image in `space` (crop, rotation, border and output size of `s` applied) – the rendering of
-/// [`export`] for RGB spaces, shared with printing. Returns whether Sigma's exact base was used.
-pub fn render(session:&mut Session,s:&Settings,engine:Engine,space:Space)->std::io::Result<(Rgb16,bool)>{
- let spp=super::engine_for(session,s,engine)==Engine::Spp&&Session::uses_spp(s);
- let img=match session.render_full_wide(s,spp).map_err(std::io::Error::other)?{
-  Some(wide)=>{
-   use rayon::prelude::*;
-   let linear:Vec<f32>=wide.data.par_iter().map(|&v|if v.is_finite(){graineo_color::srgb_decode(v)}else{0.0}).collect();
-   let img=Rgb16{width:wide.width,height:wide.height,data:graineo_color::encode_rgb16(&linear,space).map_err(std::io::Error::other)?};
-   // without film the border is neutral (paper/black); the profile does not change neutrals
-   super::finish_output(crate::film::apply_border(crate::geometry::apply(img,s,session.cal.orientation),&s.film),s,space)?
-  }
-  None=>{
-   let img=if spp{session.render_full_cropped(s)}else{crate::geometry::apply(session.render_full_own(s),s,session.cal.orientation)};
-   let mut img=super::finish_output(crate::film::apply_border(img,&s.film),s,Space::Srgb)?;
-   img.data=graineo_color::transcode_srgb16(&img.data,space).map_err(std::io::Error::other)?;
-   img
-  }
- };
- Ok((img,spp))
-}

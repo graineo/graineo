@@ -1,6 +1,7 @@
 //! Markesteijn demosaicing (3 passes, X-Trans) on the GPU – the strip-wise host code for `gpu_xtrans.wgsl`.
 //! The CPU version (`raw::markesteijn`) remains the reference and fallback.
 
+use pools::compute_path;
 use super::*;
 
 /// Margin around each strip (≥ 17, the total inset of the CPU version with 3 passes)
@@ -114,6 +115,10 @@ pub(super) fn kernels(g: &Gpu, l: &mut Run, mos: &wgpu::Buffer, w: usize, h: usi
 /// Mosaic (normalized, white balanced, highlights reconstructed) → RGB per pixel. `None`: no GPU, buffer too
 /// small or pattern not matching – then the CPU computes it.
 pub fn markesteijn(mosaic: &[f32], w: usize, h: usize, xt: [[u8; 6]; 6]) -> Option<Vec<[f32; 3]>> {
+    compute_path::on_card(pools::Stage::RawDemosaic, || markesteijn_job(mosaic, w, h, xt))
+}
+
+fn markesteijn_job(mosaic: &[f32], w: usize, h: usize, xt: [[u8; 6]; 6]) -> Option<Vec<[f32; 3]>> {
     let g = gpu()?;
     if mosaic.len() != w * h {
         return None;

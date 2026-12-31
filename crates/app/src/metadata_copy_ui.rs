@@ -20,17 +20,32 @@ use library::metadata_copy::{self as mc, Choice, Clip, Draft, Item, KeywordMode,
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU8, Ordering};
 
+#[path = "metadata_templates.rs"]
+pub(crate) mod metadata_templates;
+
 /// The open dialog: what is being put together, the groups unfolded.
 pub(super) struct Open {
     draft: Draft,
     unfolded: BTreeSet<Part>,
     /// a viewed photo whose own file is still being read: its values follow
     waiting: bool,
+    use_for: UseFor,
+}
+
+/// What the chosen fields are for.
+#[derive(PartialEq)]
+enum UseFor {
+    /// the clipboard; a template made from the dialog is offered for these photos
+    Paste(Vec<i64>),
+    /// a new template of the open window "Metadaten-Vorlagen"
+    Template,
 }
 
 #[derive(Default)]
 pub(super) struct State {
     dialog: Option<Open>,
+    /// the window "Metadaten-Vorlagen"
+    templates: Option<metadata_templates::window::Window>,
     clip: Option<Clip>,
     test: TestDone,
     /// pastes handed to the writer and not finished: the writer works in order and may wait for the library (an
@@ -62,16 +77,37 @@ impl State {
         }
     }
 
+    /// The fields of a new template are being chosen: its window waits.
+    fn choosing_for_template(&self) -> bool {
+        self.dialog.as_ref().is_some_and(|o| o.use_for == UseFor::Template)
+    }
+
+    /// Stars copied from a photo that is not among the targets.
+    #[cfg(test)]
+    pub(super) fn test_clip(&mut self, stars: i64) {
+        self.clip = Some(Clip { source: -1, scope: mc::Scope { stars: true, ..Default::default() }, stars: Some(stars), ..Default::default() });
+    }
+
     pub(super) fn has_clip(&self) -> bool {
         self.clip.is_some()
     }
 
-    /// What the clip carries, short ("Stichwörter, ergänzen" / "Titel, Beschreibung, Urheber …").
+    /// What the clip carries, short ("Stichwörter (ergänzen)" / "Titel, Beschreibung, Urheber …").
     pub(super) fn clip_summary(&self) -> Option<String> {
         let c = self.clip.as_ref()?;
-        let names: Vec<&str> = c.scope.summary().into_iter().map(crate::tr).collect();
+        let names = clip_words(c);
         Some(if names.len() > 4 { format!("{} …", names[..4].join(", ")) } else { names.join(", ") })
     }
+}
+
+/// What a clip writes, a word or two each: "Stichwörter (ergänzen)", "Überschrift (leeren)", "Stadt".
+fn clip_words(c: &Clip) -> Vec<String> {
+    let effect = |e| match e {
+        mc::Effect::Add => crate::tr("ergänzen"),
+        mc::Effect::Replace => crate::tr("ersetzen"),
+        mc::Effect::Clear => crate::tr("leeren"),
+    };
+    c.summary().into_iter().map(|(name, e)| e.map_or_else(|| crate::tr(name).to_string(), |e| format!("{} ({})", crate::tr(name), effect(e)))).collect()
 }
 
 /// Request of the ⋮ menu of STICHWÖRTER: 1 keywords (add), 2 keywords (replace).
@@ -144,13 +180,7 @@ fn group_row(ui: &mut egui::Ui, open: &mut Open, part: Part) {
     ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), GROUP_H), egui::Layout::left_to_right(egui::Align::Center), |ui| {
         ui.set_min_height(GROUP_H);
         ui.spacing_mut().item_spacing.x = 0.0;
-        let (rect, caret) = ui.allocate_exact_size(egui::vec2(CARET_W - CARET_GAP, lr::TICK_ROW_H), egui::Sense::click());
-        ui.add_space(CARET_GAP);
-        let unfolded = open.unfolded.contains(&part);
-        let color = if caret.hovered() || caret.has_focus() { lr::TEXT_STRONG() } else { lr::TEXT_DIM() };
-        lr::paint_fold_caret(ui.painter(), rect.left() + 4.0, rect.center().y, lr::FOLD_CARET_SIZE, unfolded, color);
-        lr::hover_tip(ui, &caret, crate::tr(if unfolded { "Zuklappen" } else { "Aufklappen" }));
-        if caret.clicked() && !open.unfolded.remove(&part) {
+        if fold_button(ui, open.unfolded.contains(&part)) && !open.unfolded.remove(&part) {
             open.unfolded.insert(part);
         }
         let row = |ui: &mut egui::Ui, draft: &mut Draft| {
@@ -183,6 +213,17 @@ fn group_row(ui: &mut egui::Ui, open: &mut Open, part: Part) {
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| row(ui, &mut open.draft));
         });
     });
+}
+
+/// The caret before a group; `true`: clicked.
+fn fold_button(ui: &mut egui::Ui, unfolded: bool) -> bool {
+    ui.spacing_mut().item_spacing.x = 0.0;
+    let (rect, caret) = ui.allocate_exact_size(egui::vec2(CARET_W - CARET_GAP, lr::TICK_ROW_H), egui::Sense::click());
+    ui.add_space(CARET_GAP);
+    let color = if caret.hovered() || caret.has_focus() { lr::TEXT_STRONG() } else { lr::TEXT_DIM() };
+    lr::paint_fold_caret(ui.painter(), rect.left() + 4.0, rect.center().y, lr::FOLD_CARET_SIZE, unfolded, color);
+    lr::hover_tip(ui, &caret, crate::tr(if unfolded { "Zuklappen" } else { "Aufklappen" }));
+    caret.clicked()
 }
 
 fn item_rows(ui: &mut egui::Ui, draft: &mut Draft, part: Part) {
@@ -232,14 +273,24 @@ fn indented(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui, f32)) {
 }
 
 impl LibraryView {
-    /// "Metadaten kopieren …" for `image`: the dialog with the remembered choice.
-    pub fn copy_metadata(&mut self, image: i64) -> Option<String> {
+    /// "Metadaten kopieren …" for `image`: the dialog with the remembered choice. `selected`: the photos a template
+    /// made from it would go to.
+    pub fn copy_metadata(&mut self, image: i64, selected: Vec<i64>) -> Option<String> {
+        self.choose_metadata(image, UseFor::Paste(selected))
+    }
+
+    /// The same choice for a new template (`metadata_templates.rs`).
+    fn metadata_for_template(&mut self, image: i64) -> Option<String> {
+        self.choose_metadata(image, UseFor::Template)
+    }
+
+    fn choose_metadata(&mut self, image: i64, use_for: UseFor) -> Option<String> {
         let all = match self.capture_metadata(image, &Scope::everything()) {
             Ok(clip) => clip,
             Err(e) => return Some(crate::trf!("Nicht kopiert: {e}", e = e)),
         };
         let waiting = view_folder_guard::viewed(image) && !self.viewed_file_read(image);
-        self.meta_copy.dialog = Some(Open { draft: Draft::new(all, Choice::load()), unfolded: BTreeSet::new(), waiting });
+        self.meta_copy.dialog = Some(Open { draft: Draft::new(all, Choice::load()), unfolded: BTreeSet::new(), waiting, use_for });
         None
     }
 
@@ -264,6 +315,12 @@ impl LibraryView {
         }
         let n = targets.len();
         let label = crate::trf!("Metadaten in {a} eingefügt", a = crate::dialog::count(n, crate::tr("Foto"), crate::tr("Fotos")));
+        self.write_metadata(clip, targets, label)
+    }
+
+    /// Write `clip` onto `targets` in the background: pasted or from a template. `label` names it when done and for
+    /// ⌘Z. Returns the reason nothing happens.
+    fn write_metadata(&mut self, clip: Clip, targets: Vec<i64>, label: String) -> Option<String> {
         match self.viewed_targets(&targets) {
             Err(why) => return Some(why),
             Ok(Some(sidecars)) => {
@@ -282,7 +339,7 @@ impl LibraryView {
                 Ok(o) => {
                     b.after_metadata_change(&o.rated, actions);
                     let line = if o.changed.is_empty() {
-                        crate::tr("Metadaten eingefügt – nichts geändert").to_string()
+                        crate::tr("Metadaten unverändert").to_string()
                     } else {
                         label.to_string()
                     };
@@ -384,14 +441,25 @@ impl LibraryView {
         let total = open.draft.total();
         let title = crate::trf!("Metadaten kopieren · {a}", a = crate::dialog::count(total, crate::tr("Wert"), crate::tr("Werte")));
         let press = std::mem::take(&mut self.meta_copy.test.press);
-        let answer = crate::dialog::show(
+        let template = open.use_for == UseFor::Template;
+        let title = if template { crate::trf!("Neue Vorlage aus dem Foto · {a}", a = crate::dialog::count(total, crate::tr("Wert"), crate::tr("Werte"))) } else { title };
+        let (answer, save_as) = crate::dialog::show_extra(
             ctx,
             "metadaten-kopieren",
             &title,
             WIDTH,
             |ui| crate::dialog::options(ui, |ui| groups(ui, open)),
-            crate::dialog::Buttons::confirm(crate::tr("Kopieren"), total > 0),
+            crate::dialog::Buttons::confirm(if template { crate::tr("Weiter") } else { crate::tr("Kopieren") }, total > 0),
+            (!template && total > 0).then(|| crate::tr("Als Vorlage sichern …")),
         );
+        if save_as || std::mem::take(&mut self.meta_copy.test.save_as) {
+            if let Some(Open { draft, use_for: UseFor::Paste(selected), .. }) = self.meta_copy.dialog.take() {
+                let clip = draft.clip();
+                self.open_metadata_templates(Some(clip.source), selected);
+                self.add_metadata_template(ctx, &clip);
+            }
+            return;
+        }
         let answer = match press {
             Some(true) if total > 0 => crate::dialog::Answer::Primary,
             Some(false) => crate::dialog::Answer::Cancel,
@@ -402,6 +470,10 @@ impl LibraryView {
             crate::dialog::Answer::Cancel => self.meta_copy.dialog = None,
             crate::dialog::Answer::Primary => {
                 let Some(open) = self.meta_copy.dialog.take() else { return };
+                if template {
+                    self.add_metadata_template(ctx, &open.draft.clip());
+                    return;
+                }
                 open.draft.choice().save();
                 self.meta_copy.clip = Some(open.draft.clip());
             }
@@ -422,7 +494,8 @@ impl crate::App {
     /// ⌥⌘C, menu bar, INFO header.
     pub(crate) fn copy_metadata_command(&mut self) {
         let Some(image) = self.metadata_source() else { return };
-        if let Some(t) = self.lib.copy_metadata(image) {
+        let selected = self.metadata_targets();
+        if let Some(t) = self.lib.copy_metadata(image, selected) {
             self.status = t;
         }
     }
@@ -430,19 +503,23 @@ impl crate::App {
     /// ⌥⌘V, menu bar, INFO header: onto the selection (grid: the selected photos; Develop: the open photo and the
     /// filmstrip selection), as "Einstellungen einfügen".
     pub(crate) fn paste_metadata_command(&mut self) {
-        let targets: Vec<i64> = self.selection().into_iter().filter_map(|i| self.entries.get(i).map(|e| e.image)).collect();
+        if self.in_grid() && self.lib.meta_copy.has_clip() && self.lib.series_ask_scope(crate::library_ui::ScopeKind::PasteMetadata) {
+            return;
+        }
+        let targets = self.metadata_targets();
         if let Some(t) = self.lib.paste_metadata(targets) {
             self.status = t;
         }
     }
 
-    /// The two icon buttons in the header of INFO, laid out right to left like those of BEARBEITEN
-    /// (`edit_footer.rs`): paste, then copy.
+    /// The icon buttons in the header of INFO, laid out right to left like those of BEARBEITEN (`edit_footer.rs`):
+    /// templates, paste, then copy.
     pub(crate) fn metadata_head_buttons(&mut self, ui: &mut egui::Ui) {
         let source = self.metadata_source();
         let can_copy = source.is_some();
         let has_clip = self.lib.meta_copy.has_clip();
         ui.spacing_mut().item_spacing.x = 0.0;
+        self.metadata_template_button(ui);
         let e = lr::ghost_icon_button(ui, lr::Icon::Clipboard, lr::ICON_BUTTON, 15.0, false, has_clip);
         let tip = match self.lib.meta_copy.clip_summary() {
             Some(what) => format!("{} · {what}", lr::with_shortcut("Metadaten einfügen", "paste_metadata")),
@@ -465,7 +542,10 @@ impl crate::App {
 /// `GRAINEO_METADATA_COPY="open@3;unfold=texts@4;part=rights@5;field=city@5;keyword=1@5;copy@6;selectall@7;paste@8;undo@12"`
 /// (own data folder only): opens the dialog for the active photo, folds a group open or shut, ticks a group, a field
 /// (keys of `Part`/`Item`) or the n-th keyword (from 0), presses "Kopieren" (`cancel@s`: "Abbrechen"), selects every
-/// photo shown, pastes and presses ⌘Z; `copyfield=city@s` is "Feld kopieren" of the active photo. Each step once at
+/// photo shown, pastes and presses ⌘Z; `copyfield=city@s` is "Feld kopieren" of the active photo. Templates: `templates@s`
+/// opens their window for the selection (`menu@s`: the button's menu), `saveas@s` presses "Als Vorlage sichern …",
+/// `template=<name>@s` chooses one, `apply@s` presses the gold button, `close@s` "Schließen", `use=<name>@s` puts a
+/// template onto the selection as the menu does, `importtemplate=<name>@s` chooses it in the import window. Each step once at
 /// its second – the same ways as the menu and the keys. What the copy holds goes to the log.
 #[derive(Default)]
 pub(super) struct TestDone {
@@ -473,6 +553,12 @@ pub(super) struct TestDone {
     done: BTreeSet<usize>,
     /// a press for the open dialog: `true` "Kopieren", `false` "Abbrechen"
     press: Option<bool>,
+    /// "Als Vorlage sichern …" of the open dialog
+    save_as: bool,
+    /// the window of the templates: `true` its gold button, `false` "Schließen"
+    template_press: Option<bool>,
+    /// open the menu of the templates in INFO
+    menu: Option<()>,
 }
 
 /// (step, its argument, second)
@@ -502,7 +588,7 @@ impl LibraryView {
                 continue;
             }
             let status = match what.as_str() {
-                "open" => self.active.and_then(|a| self.copy_metadata(a)),
+                "open" => self.active.and_then(|a| self.copy_metadata(a, self.target())),
                 "copy" | "cancel" => {
                     self.meta_copy.test.press = Some(what == "copy");
                     None
@@ -517,6 +603,35 @@ impl LibraryView {
                     None
                 }
                 "copyfield" => self.active.zip(library::meta_fields::by_key(&arg)).map(|(a, id)| self.copy_field(a, id)),
+                "saveas" => {
+                    self.meta_copy.test.save_as = true;
+                    None
+                }
+                "templates" => {
+                    self.open_metadata_templates(self.active, self.target());
+                    None
+                }
+                "menu" => {
+                    self.meta_copy.test.menu = Some(());
+                    None
+                }
+                "apply" | "close" => {
+                    self.meta_copy.test.template_press = Some(what == "apply");
+                    None
+                }
+                "template" => {
+                    if let Some(w) = self.meta_copy.templates.as_mut() {
+                        w.choose_named(&arg);
+                    }
+                    None
+                }
+                "use" | "importtemplate" => metadata_templates::all().iter().find(|t| t.name == arg).and_then(|t| {
+                    if what == "use" {
+                        return self.apply_metadata_template(&t.id, self.target());
+                    }
+                    self.import_choose_metadata(&t.id);
+                    None
+                }),
                 _ => {
                     if let Some(open) = self.meta_copy.dialog.as_mut() {
                         test_tick(open, &what, &arg);
@@ -565,7 +680,7 @@ mod tests {
             stars: Some(4),
             ..Clip::default()
         };
-        Open { draft: Draft::new(source, Choice::of(Part::ALL, KeywordMode::Add)), unfolded: BTreeSet::new(), waiting: false }
+        Open { draft: Draft::new(source, Choice::of(Part::ALL, KeywordMode::Add)), unfolded: BTreeSet::new(), waiting: false, use_for: UseFor::Paste(Vec::new()) }
     }
 
     /// Height of the list and the texts drawn, after `clicks` (points of the list).

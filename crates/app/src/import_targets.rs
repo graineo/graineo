@@ -54,7 +54,7 @@ pub(super) fn refresh(imp: &mut Import, ctx: &egui::Context) {
         .name("import-overview".into())
         .spawn(move || {
             library::preview::low_priority_thread();
-            let at = library::import_steps::Placement { target: &target, by_date, pattern: &pattern, backup: None, camera: None, cameras: &cameras };
+            let at = library::import_steps::Placement { target: &target, by_date, pattern: &pattern, backup: None, camera: None, cameras: &cameras, naming: None };
             if let Some(o) = ov::overview(&files, &at, &|p| p.is_dir(), &stop) {
                 *done.lock().unwrap_or_else(|e| e.into_inner()) = Some((key, o));
                 ctx.request_repaint();

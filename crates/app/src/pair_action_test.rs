@@ -193,6 +193,18 @@ fn pairs_go_whole_when_closed_and_by_halves_when_opened() {
     let _ = a.lib.undo_external();
     until(&mut a, &mut frame, "moved back", &|_| dir.join("G.RAF").exists() && dir.join("G.JPG").exists());
 
+    // 8. "Kopieren nach …" on the same half: the pair is copied together, the originals stay; ⌘Z takes the copies away
+    a.lib.reload();
+    until(&mut a, &mut frame, "G loaded once more", &|a| a.lib.index.contains_key(&shots[6].raw) && a.lib.index.contains_key(&shots[6].jpg));
+    a.lib.set_selection(shots[6].jpg, &[]);
+    *crate::file_dialog::TEST_ANSWER.lock().unwrap() = Some(target.clone());
+    a.lib.menu(Menu::CopyTo, &ctx, &mut acts);
+    until(&mut a, &mut frame, "copied", &|a| target.join("G.RAF").exists() && target.join("G.JPG").exists() && !a.lib.photo_copy.busy() && !a.lib.moves.is_empty());
+    assert!(dir.join("G.RAF").exists() && dir.join("G.JPG").exists());
+    let _ = a.lib.undo_external();
+    until(&mut a, &mut frame, "copies gone", &|_| !target.join("G.RAF").exists() && !target.join("G.JPG").exists());
+    assert!(dir.join("G.RAF").exists() && dir.join("G.JPG").exists());
+
     crate::delete::TEST_CONFIRM.store(false, Ordering::SeqCst);
     *crate::delete::TEST_TRASH.lock().unwrap() = None;
     let _ = sysdirs::vfs::remove_dir_all(&base);

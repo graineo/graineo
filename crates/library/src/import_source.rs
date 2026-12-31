@@ -3,7 +3,7 @@
 //! report) works as for a card.
 //!
 //! - [`Source`] is what the import needs from such a source: list the files, read a range (partial checksum for
-//!   "already in the library"), download one file, a thumbnail. The camera itself is in the app (ImageCaptureCore);
+//!   "already in the library"), download one file, a thumbnail. The camera itself is in `cameras`;
 //!   [`FolderSource`] serves a folder in the same way and stands in for a camera in the tests (it can be "pulled").
 //! - Copying ([`fetch_verified`]): the camera writes the file into a hidden folder of the target; it is then read back
 //!   past the system's file cache (SHA-256), its first and last 64 KB are compared with the camera's, and only then does
@@ -64,6 +64,10 @@ pub enum CamState {
     Locked,
     /// pulled, switched off or asleep
     Gone,
+    /// another program holds the camera
+    Busy,
+    /// the user account may not open the device (Linux)
+    Denied,
     /// connected, but the camera only offers storages without photos (e.g. an info storage with licence texts
     /// instead of the memory card); the descriptions of its storages
     InfoOnly(String),

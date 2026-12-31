@@ -133,11 +133,11 @@ fn region_equals_crop_of_whole_image() {
         let size = session.size();
         let name = path.file_name().unwrap().to_string_lossy().to_string();
         for (label, s) in cases() {
-            let full = develop::look_gpu::cpu_only(|| session.render_full(&s));
+            let full = develop::look_gpu::cpu_only(|| session.render_full(&s).expect("exact base"));
             assert_eq!([full.width, full.height], size);
             let margin = develop::region::margin(&s, size);
             for r in regions(size) {
-                let crop = develop::look_gpu::cpu_only(|| session.render_region(&s, r));
+                let crop = develop::look_gpu::cpu_only(|| session.render_region(&s, r).expect("exact base"));
                 let (d, at) = worst(&full, &crop, r);
                 eprintln!("{name}\t{label}\t{r:?}\tmargin {margin}\tmax {d} codes\t(at {at} px from the crop edge)");
                 if d > tolerance(label) {
@@ -196,12 +196,12 @@ fn drag_timing() {
         let mut s = Settings { process: develop::process::CURRENT, ..Settings::default() };
         set(&mut s, 0.3);
         // warm up: base, statistics, caches
-        session.render_full(&s);
-        session.render_region(&s, r);
+        session.render_full(&s).expect("exact base");
+        session.render_region(&s, r).expect("exact base");
         let t = Instant::now();
         for k in 0..10 {
             set(&mut s, 0.3 + 0.05 * k as f32);
-            session.render_region(&s, r);
+            session.render_region(&s, r).expect("exact base");
         }
         eprintln!("drag {label}: {:.0} ms per step, margin {} px", t.elapsed().as_secs_f64() * 100.0, develop::region::margin(&s, size));
     }

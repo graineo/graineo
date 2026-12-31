@@ -1,4 +1,4 @@
-//! Merged photos (HDR from an exposure bracket) as development documents.
+//! Merged photos (HDR from an exposure bracket, focus stacks) as development documents.
 //!
 //! A merged photo is a library file without a file on disk (`library::merge`). Its pixels are the result of
 //! [`hdr`] – linear, white-balanced camera RGB of the reference frame – kept in the app cache (`<cache>/merge/`,
@@ -17,7 +17,11 @@
 //!
 //! The photo being worked on ([`set_live`]) keeps its loaded frames and the base in memory, so that a change of the
 //! big switches (reference, motion, alignment) merges again without reading the RAWs, and an area is pasted at once.
+//!
+//! A focus stack uses the same cache, jobs and documents; what is computed for it is in [`crate::focus_merged`]
+//! (one level only: its frames are too many to keep, its base is its result).
 
+use photo_meta::merge::FOCUS;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
@@ -45,6 +49,9 @@ pub struct MergedSource {
     /// algorithm version of the recipe (`hdr::ALGO_VERSION` when it was created): a merge recomputed later is computed
     /// as its version did (per-layer exposure factors only from `hdr::LAYER_FACTORS_FROM`)
     pub algo: u32,
+    /// a focus stack with these settings (`settings` then holds nothing but defaults)
+    #[serde(default)]
+    pub focus: Option<focus::Settings>,
 }
 
 impl MergedSource {
@@ -56,7 +63,18 @@ impl MergedSource {
 
     /// A source built by hand (a merge just created: the settings are the ones just stored).
     pub fn new(file: i64, sources: Vec<PathBuf>, settings: hdr::Settings, key: String, base_key: String) -> Self {
-        MergedSource { file, sources, settings, key, base_key, unreadable: None, algo: hdr::ALGO_VERSION }
+        MergedSource { file, sources, settings, key, base_key, unreadable: None, algo: hdr::ALGO_VERSION, focus: None }
+    }
+
+    /// [`Self::new`] for a focus stack; `base_key`: key of the stack without its corrections (`key` if it has none).
+    pub fn new_focus(file: i64, sources: Vec<PathBuf>, settings: focus::Settings, key: String, base_key: String) -> Self {
+        let base_key = if settings.corrections.is_empty() { key.clone() } else { base_key };
+        MergedSource { file, sources, settings: Default::default(), base_key, key, unreadable: None, algo: focus::ALGO_VERSION, focus: Some(settings) }
+    }
+
+    /// The focus stack the corrections of this one lie on, with the settings `base`.
+    pub(crate) fn beneath(&self, base: focus::Settings) -> Self {
+        MergedSource { key: self.base_key.clone(), focus: Some(base), ..self.clone() }
     }
 
     /// Sources that cannot be read now.
@@ -95,30 +113,45 @@ pub fn parse_settings(stored: &str) -> Result<hdr::Settings, String> {
     Ok(settings)
 }
 
+/// The settings of a stored focus stack, as [`parse_settings`] reads those of a bracket.
+pub fn parse_focus(stored: &str) -> Result<focus::Settings, String> {
+    serde_json::from_str(stored).map_err(|e| format!("{UNREADABLE}: {e}"))
+}
+
 /// [`parse_settings`] for a stored recipe of the kind `kind`. A kind this version does not know (a newer version made
-/// it, e.g. a focus stack) is as unreadable as unknown settings: computed as a bracket it would give a wrong picture,
+/// it) is as unreadable as unknown settings: computed as a bracket it would give a wrong picture,
 /// and storing its settings would destroy the recipe.
 pub fn recipe_settings(kind: &str, stored: &str) -> Result<hdr::Settings, String> {
-    if kind != "hdr" {
+    if kind != photo_meta::merge::HDR {
         return Err(format!("{UNREADABLE}: kind {kind}"));
     }
     parse_settings(stored)
 }
 
-fn usable(sources: &[PathBuf], settings: Result<hdr::Settings, String>) -> (hdr::Settings, Option<String>) {
+/// Does the stored text read as settings of a merge of this kind?
+pub fn check_settings(kind: &str, stored: &str) -> Result<(), String> {
+    if kind == FOCUS { parse_focus(stored).map(|_| ()) } else { recipe_settings(kind, stored).map(|_| ()) }
+}
+
+fn usable<S: Default>(sources: &[PathBuf], settings: Result<S, String>) -> (S, Option<String>) {
     match settings {
         Ok(s) if sources.len() >= hdr::MIN_FRAMES => (s, None),
         Ok(s) => (s, Some(format!("{UNREADABLE}: {} sources", sources.len()))),
-        Err(e) => (hdr::Settings::default(), Some(e)),
+        Err(e) => (S::default(), Some(e)),
     }
 }
 
 /// The merged photo at `path` (a library file without a file on disk), if it is one.
 pub fn lookup(path: &Path) -> Option<MergedSource> {
     let (r, sources, key) = crate::host::get().merge_recipe_for_path(path)?;
+    if r.kind == FOCUS {
+        let (settings, unreadable) = usable(&sources, parse_focus(&r.settings));
+        let base_key = focus_base_key(r.file, &settings)?;
+        return Some(MergedSource { unreadable, algo: r.algo, ..MergedSource::new_focus(r.file, sources, settings, key, base_key) });
+    }
     let (settings, unreadable) = usable(&sources, recipe_settings(&r.kind, &r.settings));
     let base_key = crate::host::get().merge_keys_for(r.file, &[&json(&settings.base())])?.pop()?;
-    Some(MergedSource { file: r.file, sources, settings, key, base_key, unreadable, algo: r.algo })
+    Some(MergedSource { file: r.file, sources, settings, key, base_key, unreadable, algo: r.algo, focus: None })
 }
 
 /// The merged file `file` with other settings than stored (a change being tried, an area hidden for a comparison):
@@ -130,7 +163,25 @@ pub fn source_for(file: i64, settings: &hdr::Settings) -> Option<MergedSource> {
     let mut keys = crate::host::get().merge_keys_for(file, &[&shown, &json(&settings.base())])?;
     let base_key = keys.pop()?;
     let key = keys.pop()?;
-    Some(MergedSource { file, sources, settings: settings.clone(), key, base_key, unreadable, algo: r.algo })
+    Some(MergedSource { file, sources, settings: settings.clone(), key, base_key, unreadable, algo: r.algo, focus: None })
+}
+
+/// [`source_for`] for a focus stack.
+pub fn focus_source_for(file: i64, settings: &focus::Settings) -> Option<MergedSource> {
+    let (r, sources) = crate::host::get().merge_recipe_of_file(file)?;
+    let (stored, unreadable) = usable(&sources, parse_focus(&r.settings));
+    let shown = if unreadable.is_none() && stored == *settings { r.settings.clone() } else { serde_json::to_string(settings).ok()? };
+    let key = crate::host::get().merge_keys_for(file, &[&shown])?.pop()?;
+    let base_key = focus_base_key(file, settings)?;
+    Some(MergedSource { unreadable, algo: r.algo, ..MergedSource::new_focus(file, sources, settings.clone(), key, base_key) })
+}
+
+/// Key of the stack beneath the corrections (empty without any: the result itself is it).
+fn focus_base_key(file: i64, settings: &focus::Settings) -> Option<String> {
+    if settings.corrections.is_empty() {
+        return Some(String::new());
+    }
+    crate::host::get().merge_keys_for(file, &[&serde_json::to_string(&settings.base()).ok()?])?.pop()
 }
 
 /// Folder of the computed merges in the app cache.
@@ -144,6 +195,10 @@ fn full_path(key: &str) -> PathBuf {
 
 fn preview_path(key: &str) -> PathBuf {
     cache_dir().join(format!("{key}-preview.hdrc"))
+}
+
+pub(crate) fn depth_path(key: &str) -> PathBuf {
+    cache_dir().join(format!("{key}-depth.hdrc"))
 }
 
 fn meta_path(key: &str) -> PathBuf {
@@ -192,7 +247,7 @@ pub fn keep_camera(src: &MergedSource) {
         Some(d) => d,
         None => {
             let Ok(Some(doc)) = crate::RawDoc::open(&reference, &|| true) else { return };
-            if doc.apple.is_some() || doc.finished {
+            if doc.apple.is_some() || doc.finished && src.focus.is_none() {
                 return;
             }
             let d = doc.camera_data();
@@ -219,6 +274,17 @@ pub struct Meta {
     /// key of the merge without areas this result was made from
     #[serde(default)]
     pub base: Option<String>,
+    /// what was found out about a focus stack
+    #[serde(default)]
+    pub focus: Option<focus::Report>,
+}
+
+impl Meta {
+    /// Size of the result when it is not the whole picture of the reference (a focus stack cut to what all frames
+    /// show).
+    pub fn size(&self) -> Option<[usize; 2]> {
+        self.focus.as_ref().filter(|f| f.area[2] > 0 && f.area[3] > 0).map(|f| [f.area[2], f.area[3]])
+    }
 }
 
 /// Stored facts about the merge without areas.
@@ -273,7 +339,7 @@ fn key_lock(key: &str) -> Arc<Mutex<()>> {
 static BESIDE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// Run `f` beside the work (the result does not wait for the disk).
-fn beside(f: impl FnOnce() + Send + 'static) {
+pub(crate) fn beside(f: impl FnOnce() + Send + 'static) {
     struct Done;
     impl Drop for Done {
         fn drop(&mut self) {
@@ -313,6 +379,7 @@ struct Live {
     preview: Arc<hdr::Merged>,
     frames: Vec<Arc<hdr::Merged>>,
     motion: Option<Arc<Vec<f32>>>,
+    origin: Option<Arc<hdr::origin::Origin>>,
     full: Option<Arc<hdr::Merged>>,
 }
 
@@ -331,6 +398,10 @@ pub fn set_memory_limit(bytes: u64) {
     KEEP_LIMIT.store(bytes, Ordering::Relaxed);
 }
 
+pub(crate) fn memory_limit() -> u64 {
+    KEEP_LIMIT.load(Ordering::Relaxed)
+}
+
 fn frame_bytes(f: &hdr::frames::Frame) -> u64 {
     (f.mosaic.len() * 4 + f.planar.as_ref().map_or(0, |p| p.len() * 12) + (f.g.p.len() + f.mx.p.len()) * 4) as u64
 }
@@ -342,7 +413,7 @@ pub fn live_bytes() -> u64 {
         let px = |m: &hdr::Merged| (m.px.len() * 12) as u64;
         px(&l.preview) + l.frames.iter().map(|f| px(f)).sum::<u64>() + l.full.as_ref().map_or(0, |f| px(f))
     });
-    frames + base
+    frames + base + crate::focus_survey::bytes() + crate::focus_corrected::bytes()
 }
 
 static WARMING: AtomicI64 = AtomicI64::new(-1);
@@ -350,7 +421,7 @@ static WARMING: AtomicI64 = AtomicI64::new(-1);
 /// Load the frames of the live photo ahead (the tool is open: the first change then merges without reading the RAWs).
 /// Quiet, once per photo; nothing happens when they are in memory already.
 pub fn warm(src: &MergedSource) {
-    if !is_live(src.file) || src.missing().len() > 0 {
+    if src.focus.is_some() || !is_live(src.file) || src.missing().len() > 0 {
         return;
     }
     if WARMING.swap(src.file, Ordering::Relaxed) == src.file {
@@ -371,6 +442,7 @@ pub fn set_live(file: Option<i64>) {
     let f = file.unwrap_or(-1);
     let before = LIVE_FILE.swap(f, Ordering::Relaxed);
     if before != f {
+        go_on();
         if before >= 0 {
             // the photo is left: only the states of its stored recipe stay in the cache
             beside(move || {
@@ -379,12 +451,14 @@ pub fn set_live(file: Option<i64>) {
         }
         *LIVE.lock().unwrap_or_else(|e| e.into_inner()) = None;
         FRAMES.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        crate::focus_survey::live(f);
+        crate::focus_corrected::release();
         *WARPS.lock().unwrap_or_else(|e| e.into_inner()) = None;
         WARMING.store(-1, Ordering::Relaxed);
     }
 }
 
-fn is_live(file: i64) -> bool {
+pub(crate) fn is_live(file: i64) -> bool {
     LIVE_FILE.load(Ordering::Relaxed) == file
 }
 
@@ -435,7 +509,7 @@ fn load_frames(paths: &[PathBuf], keep: bool, ctl: &hdr::Control) -> Result<Vec<
 }
 
 /// One frame of a merge: a mosaic RAW, or a Foveon X3F through its linear layers ([`crate::foveon_frames`]).
-fn load_frame(path: &Path) -> Result<hdr::frames::Frame, hdr::Error> {
+pub(crate) fn load_frame(path: &Path) -> Result<hdr::frames::Frame, hdr::Error> {
     if crate::foveon_frames::is_foveon(path) {
         crate::foveon_frames::frame(path)
     } else {
@@ -460,6 +534,7 @@ fn plane(m: &hdr::Merged) -> Vec<f32> {
 /// `hdr::LAYER_FACTORS_FROM` with one exposure factor per frame, so an existing merge does not change its colours when its
 /// cache is rebuilt.
 fn keep_version(plan: &mut hdr::Plan, src: &MergedSource) {
+    plan.algo = src.algo;
     if src.algo < hdr::LAYER_FACTORS_FROM && plan.layer.is_some() {
         eprintln!("hdr layer factors not used: the merge was made with algorithm version {}", src.algo);
         plan.drop_layer_factors();
@@ -482,7 +557,7 @@ fn base_parts(src: &MergedSource, cancel: &AtomicBool, progress: &(dyn Fn(Phase,
     if let Some((m, pv, frames)) = stored {
         if live {
             let motion = m.motion.then(|| hdr::store::read(&base_path(&src.base_key, "-motion.hdrc")).ok()).flatten().map(|p| Arc::new(plane(&p)));
-            *LIVE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Live { base_key: src.base_key.clone(), meta: m.clone(), preview: pv.clone(), frames: frames.clone(), motion, full: None });
+            *LIVE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Live { base_key: src.base_key.clone(), meta: m.clone(), preview: pv.clone(), frames: frames.clone(), motion, origin: read_origin(&src.base_key), full: None });
         }
         return Ok((m, pv, frames, None));
     }
@@ -505,7 +580,8 @@ fn base_parts(src: &MergedSource, cancel: &AtomicBool, progress: &(dyn Fn(Phase,
     }
     let pp = |f: f32| progress(Phase::Preview, f);
     let ctl = hdr::Control { cancel, progress: &pp };
-    let mut pv = hdr::profile("preview", || hdr::merge::preview(&plan, PREVIEW_EDGE, &ctl)).map_err(|e| e.to_string())?;
+    let mut origin = hdr::origin::Origin::default();
+    let mut pv = hdr::profile("preview", || hdr::merge::preview_with(&plan, PREVIEW_EDGE, &ctl, Some(&mut origin))).map_err(|e| e.to_string())?;
     // (as it is stored: results made from this base are the same whether it comes from memory or from the cache)
     hdr::store::quantize(&mut pv);
     let frames: Vec<Arc<hdr::Merged>> = hdr::profile("preview-frames", || hdr::merge::preview_frames(&plan, PREVIEW_EDGE, &ctl))
@@ -524,8 +600,9 @@ fn base_parts(src: &MergedSource, cancel: &AtomicBool, progress: &(dyn Fn(Phase,
     let meta = BaseMeta { summary: plan.summary(), headroom: plan.headroom(), algo: src.algo.min(hdr::ALGO_VERSION), pattern: plan.frames[plan.reference].pattern, geometry: plan.geometry(), motion: motion.is_some(), preview: [pv.w, pv.h] };
     let pv = Arc::new(pv);
     let motion = motion.map(Arc::new);
+    let origin = Arc::new(origin);
     if live {
-        *LIVE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Live { base_key: src.base_key.clone(), meta: meta.clone(), preview: pv.clone(), frames: frames.clone(), motion: motion.clone(), full: None });
+        *LIVE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Live { base_key: src.base_key.clone(), meta: meta.clone(), preview: pv.clone(), frames: frames.clone(), motion: motion.clone(), origin: Some(origin.clone()), full: None });
     }
     // stored beside the work (the result does not wait for the disk)
     {
@@ -535,6 +612,7 @@ fn base_parts(src: &MergedSource, cancel: &AtomicBool, progress: &(dyn Fn(Phase,
             for (i, f) in frames.iter().enumerate() {
                 let _ = hdr::store::write(&base_path(&key, &format!("-frame{i}.hdrc")), f);
             }
+            let _ = hdr::store::write(&base_path(&key, "-origin.hdrc"), &origin.to_merged(pv.noise));
             if let Some(m) = &motion {
                 let _ = hdr::store::write(&base_path(&key, "-motion.hdrc"), &hdr::Merged { px: m.iter().map(|v| [*v; 3]).collect(), w: pv.w, h: pv.h, noise: pv.noise });
             }
@@ -568,15 +646,7 @@ fn base_full(src: &MergedSource, plan: Option<hdr::Plan>, cancel: &AtomicBool, p
             };
             let pf = |f: f32| progress(Phase::Full, f);
             let ctl = hdr::Control { cancel, progress: &pf };
-            // X-Trans: Markesteijn on the GPU where available (as for single photos); the CPU stays the fallback
-            let gpu = pools::exec::stage(pools::Stage::RawDemosaic) && crate::gpu::gpu().is_some();
-            let hook = move |m: &[f32], w: usize, h: usize, pat: [[u8; 6]; 6], sensor: raw::Sensor| -> Option<Vec<[f32; 3]>> {
-                if gpu && sensor == raw::Sensor::XTrans {
-                    crate::gpu::xtrans::markesteijn(m, w, h, pat)
-                } else {
-                    None
-                }
-            };
+            let hook = demosaic_hook();
             let mut m = hdr::merge::full_with(&mut plan, &ctl, Some(&hook)).map_err(|e| e.to_string())?;
             hdr::store::quantize(&mut m);
             let m = Arc::new(m);
@@ -598,8 +668,15 @@ fn base_full(src: &MergedSource, plan: Option<hdr::Plan>, cancel: &AtomicBool, p
     Ok(full)
 }
 
+/// X-Trans: Markesteijn on the GPU where available (as for single photos); the CPU stays the fallback.
+#[allow(clippy::type_complexity)]
+pub(crate) fn demosaic_hook() -> impl Fn(&[f32], usize, usize, [[u8; 6]; 6], raw::Sensor) -> Option<Vec<[f32; 3]>> + Sync {
+    let gpu = pools::exec::stage(pools::Stage::RawDemosaic) && crate::gpu::gpu().is_some();
+    move |m, w, h, pat, sensor| if gpu && sensor == raw::Sensor::XTrans { crate::gpu::xtrans::markesteijn(m, w, h, pat) } else { None }
+}
+
 /// The result shown from a base image: the areas pasted, fused for "Fusion".
-fn finish(base: &hdr::Merged, settings: &hdr::Settings, patch: &mut dyn FnMut(usize, [usize; 4]) -> Option<Vec<[f32; 3]>>, cancel: &AtomicBool) -> Result<hdr::Merged, String> {
+fn finish(base: &hdr::Merged, settings: &hdr::Settings, patch: &mut dyn FnMut(&hdr::regions::Area, [usize; 4]) -> Option<Vec<[f32; 3]>>, cancel: &AtomicBool) -> Result<hdr::Merged, String> {
     let mut px = base.px.clone();
     hdr::regions::apply(&mut px, base.w, base.h, &settings.regions, &[], patch);
     let m = hdr::Merged { px, w: base.w, h: base.h, noise: base.noise };
@@ -614,15 +691,25 @@ fn finish(base: &hdr::Merged, settings: &hdr::Settings, patch: &mut dyn FnMut(us
     }
 }
 
+/// The pixels of an area for `rect`: those of its one frame, or merged from its frames; `one` gives a single frame.
+fn place_of(a: &hdr::regions::Area, rect: [usize; 4], geo: &hdr::regions::Geometry, one: &mut dyn FnMut(usize) -> Option<Vec<[f32; 3]>>) -> Option<Vec<[f32; 3]>> {
+    match a.frames().as_slice() {
+        [f] => one(*f),
+        all => {
+            let parts: Option<Vec<_>> = all.iter().map(|f| Some((*f, one(*f)?))).collect();
+            Some(hdr::regions::together(&parts?, rect[2], geo))
+        }
+    }
+}
+
 /// Preview of the result for these settings from the base (areas from the aligned frames, fusion).
 fn finish_preview(meta: &BaseMeta, base: &hdr::Merged, frames: &[Arc<hdr::Merged>], settings: &hdr::Settings, cancel: &AtomicBool) -> Result<hdr::Merged, String> {
-    let _ = meta;
-    finish(base, settings, &mut |f, rect| frames.get(f).map(|m| hdr::regions::cut(&m.px, m.w, rect)), cancel)
+    finish(base, settings, &mut |a, rect| place_of(a, rect, &meta.geometry, &mut |f| frames.get(f).map(|m| hdr::regions::cut(&m.px, m.w, rect))), cancel)
 }
 
 fn result_meta(b: &BaseMeta, base_key: &str, settings: &hdr::Settings) -> Meta {
     let headroom = if settings.output == hdr::fusion::Output::Fusion { 1.0 } else { b.headroom };
-    Meta { summary: b.summary.clone(), headroom, algo: b.algo, pattern: b.pattern, base: Some(base_key.to_string()) }
+    Meta { summary: b.summary.clone(), headroom, algo: b.algo, pattern: b.pattern, base: Some(base_key.to_string()), focus: None }
 }
 
 /// Start of the error of a merge that needs a source file that is not there (the names follow).
@@ -630,18 +717,18 @@ pub const MISSING: &str = "Quelle fehlt: ";
 /// Start of the error of a merge that needs a source file that is there and cannot be read (the names follow).
 pub const UNREADABLE_SOURCE: &str = "Quelle nicht lesbar: ";
 
-fn names(paths: &[PathBuf]) -> String {
+pub(crate) fn names(paths: &[PathBuf]) -> String {
     paths.iter().map(|p| p.file_name().unwrap_or_default().to_string_lossy()).collect::<Vec<_>>().join(", ")
 }
 
-/// The source files the areas of `src` take their pixels from at full resolution: the frame of every area, and the
+/// The source files the areas of `src` take their pixels from at full resolution: the frames of every area, and the
 /// reference (it fills what a frame does not cover) when an area takes another frame.
 fn area_sources(src: &MergedSource) -> Vec<PathBuf> {
     let n = src.sources.len();
     let reference = reference_index(src.settings.reference, || read_base_meta(&src.base_key).map(|m| m.summary.reference), n);
     let mut frames: Vec<usize> = Vec::new();
-    for a in src.settings.regions.iter().filter(|a| !a.is_empty() && a.frame < n) {
-        for f in [a.frame, reference] {
+    for a in src.settings.regions.iter().filter(|a| !a.is_empty()) {
+        for f in a.frames().into_iter().filter(|f| *f < n).chain([reference]) {
             if !frames.contains(&f) {
                 frames.push(f);
             }
@@ -663,7 +750,7 @@ pub fn compute_with(src: &MergedSource, cancel: &AtomicBool, progress: &(dyn Fn(
         return Err(e.clone());
     }
     if src.sources.len() < hdr::MIN_FRAMES {
-        return Err(hdr::Error::TooFewFrames(src.sources.len()).to_string());
+        return Err(hdr::Error::TooFewFrames { n: src.sources.len(), min: hdr::MIN_FRAMES }.to_string());
     }
     let lock = key_lock(&src.key);
     let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -677,6 +764,12 @@ pub fn compute_with(src: &MergedSource, cancel: &AtomicBool, progress: &(dyn Fn(
             return Ok(m);
         }
         let _ = sysdirs::vfs::remove_file(full_path(&src.key));
+    }
+    if let Some(settings) = src.focus.as_ref().filter(|s| !s.corrections.is_empty()) {
+        return crate::focus_corrected::compute(src, settings, cancel, progress, on_preview, on_full);
+    }
+    if let Some(settings) = &src.focus {
+        return crate::focus_merged::compute(src, settings, cancel, progress, on_preview, on_full);
     }
     // Areas take their pixels from the RAW files at full resolution: with one of them gone the result could only be
     // stored without that area (the preview, made from cached frames, would show it). Nothing is computed then.
@@ -694,10 +787,7 @@ pub fn compute_with(src: &MergedSource, cancel: &AtomicBool, progress: &(dyn Fn(
     let pv = hdr::profile("finish-preview", || finish_preview(&bm, &bpv, &frames, &src.settings, cancel))?;
     check()?;
     on_preview(&pv, &meta);
-    trace(|| format!("job writes preview of {}", src.key));
-    sysdirs::vfs::write(meta_path(&src.key), serde_json::to_vec_pretty(&meta).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    hdr::store::write(&preview_path(&src.key), &pv).map_err(|e| e.to_string())?;
-    touch();
+    store_preview(src, &pv, &meta)?;
     drop(pv);
     let full = base_full(src, plan, cancel, progress)?;
     drop(bg);
@@ -717,17 +807,19 @@ pub fn compute_with(src: &MergedSource, cancel: &AtomicBool, progress: &(dyn Fn(
         // frames an area needs that could not be read: the result is not stored without them
         let mut unreadable: Vec<usize> = Vec::new();
         let finished = {
-            let mut patch = |f: usize, rect: [usize; 4]| -> Option<Vec<[f32; 3]>> {
-                let Some(fr) = loaded.entry(f).or_insert_with(|| load(f)).clone() else {
-                    if !unreadable.contains(&f) {
-                        unreadable.push(f);
-                    }
-                    return None;
-                };
-                let mut px = hdr::regions::full_patch(&fr, &geo, f, rect);
-                // where the frame does not cover the area the reference shows, as in the preview (before, the full
+            let mut patch = |a: &hdr::regions::Area, rect: [usize; 4]| -> Option<Vec<[f32; 3]>> {
+                let mut px = place_of(a, rect, &geo, &mut |f| {
+                    let Some(fr) = loaded.entry(f).or_insert_with(|| load(f)).clone() else {
+                        if !unreadable.contains(&f) {
+                            unreadable.push(f);
+                        }
+                        return None;
+                    };
+                    Some(hdr::regions::full_patch(&fr, &geo, f, rect))
+                })?;
+                // where no frame covers the area the reference shows, as in the preview (before, the full
                 // resolution kept the merge there: the two differed)
-                if f != geo.reference && px.iter().any(|p| !(p[0].is_finite() && p[1].is_finite() && p[2].is_finite())) {
+                if a.frames() != [geo.reference] && px.iter().any(|p| !(p[0].is_finite() && p[1].is_finite() && p[2].is_finite())) {
                     let r = geo.reference;
                     match loaded.entry(r).or_insert_with(|| load(r)).clone() {
                         Some(rf) => {
@@ -750,7 +842,28 @@ pub fn compute_with(src: &MergedSource, cancel: &AtomicBool, progress: &(dyn Fn(
     };
     check()?;
     on_full(&full, &meta);
-    hdr::store::write(&full_path(&src.key), &full).map_err(|e| e.to_string())?;
+    store_full(src, &full, &|_| true)?;
+    Ok(meta)
+}
+
+/// Compute the focus stack beneath corrections as part of the job of the corrected one.
+pub(crate) fn compute_beneath(src: &MergedSource, cancel: &AtomicBool, progress: &(dyn Fn(Phase, f32) + Sync), on_preview: &mut dyn FnMut(&hdr::Merged, &Meta)) -> Result<Meta, String> {
+    compute_with(src, cancel, progress, on_preview, &mut |_, _| {})
+}
+
+/// Store the preview of a result and what is known about it.
+pub(crate) fn store_preview(src: &MergedSource, pv: &hdr::Merged, meta: &Meta) -> Result<(), String> {
+    trace(|| format!("job writes preview of {}", src.key));
+    sysdirs::vfs::write(meta_path(&src.key), serde_json::to_vec_pretty(meta).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    hdr::store::write(&preview_path(&src.key), pv).map_err(|e| e.to_string())?;
+    touch();
+    Ok(())
+}
+
+/// Store the full resolution of a result, the last step of its computation, and tidy up behind it.
+/// `goes_on`: asked while the file is written (told how much of it is, 0 … 1); after a no nothing is stored.
+pub(crate) fn store_full(src: &MergedSource, full: &hdr::Merged, goes_on: &dyn Fn(f32) -> bool) -> Result<(), String> {
+    hdr::store::write_while(&full_path(&src.key), full, goes_on).map_err(|e| if goes_on(0.0) { e.to_string() } else { hdr::Error::Cancelled.to_string() })?;
     touch();
     // older states of this photo go (see [`tidy`]); beside the work, never an error. A photo that was left while
     // this was computed keeps only the states of its stored recipe (the tidying on leaving it waited for this job).
@@ -759,7 +872,7 @@ pub fn compute_with(src: &MergedSource, cancel: &AtomicBool, progress: &(dyn Fn(
     // is mine" took a follow-up job for the own one and could remove the files that one was writing.)
     keep_camera(src);
     tidy_as(src.file, !is_live(src.file), OWN_JOB.with(|j| j.get()));
-    Ok(meta)
+    Ok(())
 }
 
 /// The aligned frames of a merge at preview size (memory or cache), for looking at one exposure and for choosing the
@@ -791,6 +904,37 @@ pub fn motion(base_key: &str) -> Option<(Arc<Vec<f32>>, usize, usize)> {
     Some((Arc::new(plane(&p)), m.preview[0], m.preview[1]))
 }
 
+fn read_origin(base_key: &str) -> Option<Arc<hdr::origin::Origin>> {
+    let m = hdr::store::read(&base_path(base_key, "-origin.hdrc")).ok()?;
+    Some(Arc::new(hdr::origin::Origin::from_merged(&m)))
+}
+
+/// The frame each pixel of the preview of a merge comes from (memory or cache). A merge made before this was kept is
+/// looked at once more: the same analysis and preview, only the map is new. `None`: a source is not there.
+pub fn origin(src: &MergedSource) -> Option<Arc<hdr::origin::Origin>> {
+    let of_live = |l: &Live| (l.base_key == src.base_key).then(|| l.origin.clone()).flatten();
+    if let Some(o) = LIVE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(of_live).or_else(|| read_origin(&src.base_key)) {
+        return Some(o);
+    }
+    let meta = read_base_meta(&src.base_key)?;
+    let no = AtomicBool::new(false);
+    let ctl = hdr::Control { cancel: &no, progress: &|_| {} };
+    let fs = load_frames(&src.sources, is_live(src.file), &ctl).ok()?;
+    let mut plan = hdr::plan_from_frames(fs, &src.settings.base(), &ctl).ok()?;
+    keep_version(&mut plan, src);
+    let mut o = hdr::origin::Origin::default();
+    let pv = hdr::merge::preview_with(&plan, PREVIEW_EDGE, &ctl, Some(&mut o)).ok()?;
+    if [o.w, o.h] != meta.preview {
+        return None;
+    }
+    let _ = hdr::store::write(&base_path(&src.base_key, "-origin.hdrc"), &o.to_merged(pv.noise));
+    let o = Arc::new(o);
+    if let Some(l) = LIVE.lock().unwrap_or_else(|e| e.into_inner()).as_mut().filter(|l| l.base_key == src.base_key) {
+        l.origin = Some(o.clone());
+    }
+    Some(o)
+}
+
 // ─────────────────────────────────────────────── keeping the cache small
 
 /// States of a merged photo kept while it is worked on, beside the stored one: results (a change taken back shows at
@@ -817,7 +961,9 @@ pub fn of_base(src: &MergedSource, base_key: &str) -> Option<MergedSource> {
     Some(MergedSource { sources, base_key: base_key.to_string(), ..src.clone() })
 }
 
-fn used(src: &MergedSource) {
+/// The state of `src` is worked with: computed, or opened as an earlier session left it (without that the first change
+/// after opening a photo would take away the very result undo goes back to).
+pub(crate) fn used(src: &MergedSource) {
     {
         let mut g = BASE_SOURCES.lock().unwrap_or_else(|e| e.into_inner());
         g.retain(|(k, _)| *k != src.base_key);
@@ -906,6 +1052,11 @@ fn sources_reachable(file: i64) -> bool {
 /// then nothing of the photo is removed.
 fn stored_keys(file: i64) -> Option<Vec<String>> {
     let (r, _) = crate::host::get().merge_recipe_of_file(file)?;
+    if r.kind == FOCUS {
+        // (without corrections the stack beneath is the result itself)
+        let base = serde_json::to_string(&parse_focus(&r.settings).ok()?.base()).ok()?;
+        return crate::host::get().merge_keys_for(file, &[&r.settings, &base, crate::focus_survey::KEY, crate::focus_frames::KEY_TEXT]);
+    }
     let settings = recipe_settings(&r.kind, &r.settings).ok()?;
     crate::host::get().merge_keys_for(file, &[&r.settings, &json(&settings.base())])
 }
@@ -963,20 +1114,22 @@ fn tidy_as(file: i64, strict: bool, own: Option<u64>) -> u64 {
 }
 
 /// Tidy the whole cache once (after the start, in the background): every merged photo keeps only the states of its
-/// stored recipe; files of photos that are no longer in the library, files without a photo in their name (written
-/// before the keys named it) and temporary files left behind by interrupted writers go. Does nothing when the library
+/// stored recipe and those used in this session ([`tidy`]); files of photos that are no longer in the library, files
+/// without a photo in their name (written before the keys named it) and temporary files left behind by interrupted writers go. Does nothing when the library
 /// cannot be read. Returns the bytes freed.
 pub fn sweep() -> u64 {
     if other_library() {
         return 0;
     }
+    let dir = cache_dir();
+    // (the files first: a photo merged between the two lists would have files and not be known)
+    let files = inventory(&dir);
     let Some(all) = crate::host::get().merge_all_virtual() else { return 0 };
     let known: std::collections::HashSet<i64> = all.iter().map(|(f, _)| *f).collect();
-    let dir = cache_dir();
     // temporary files of writers that were interrupted (also those of a stored key, which nothing below removes);
     // only old ones, so that no writer at work is hit
     let mut freed = hdr::store::remove_stale_tmp(&dir, hdr::store::STALE_TMP_AGE);
-    for (path, key, bytes, _) in inventory(&dir) {
+    for (path, key, bytes, _) in files {
         let orphan = match &key {
             Some((f, _)) => !known.contains(f),
             None => path.extension().is_some_and(|e| e == "hdrc" || e == "json" || e == "tmp"),
@@ -986,7 +1139,7 @@ pub fn sweep() -> u64 {
         }
     }
     for (file, _) in &all {
-        freed += tidy(*file, true);
+        freed += tidy(*file, false);
     }
     freed
 }
@@ -1012,7 +1165,7 @@ pub fn trimmable() -> Vec<(PathBuf, u64, sysdirs::clock::SystemTime)> {
         .filter(|(path, key, _, _)| match key {
             Some((f, _)) if busy.contains(f) || *f == live => false,
             Some((f, _)) => match reachable.get(f) {
-                Some(ok) => *ok && path.extension().is_some_and(|e| e == "hdrc") && !path.to_string_lossy().ends_with("-preview.hdrc"),
+                Some(ok) => *ok && (path.extension().is_some_and(|e| e == "hdrc") || crate::focus_frames::is_picture(path)) && !["-preview.hdrc", "-depth.hdrc"].iter().any(|e| path.to_string_lossy().ends_with(e)),
                 None => true,
             },
             None => false,
@@ -1078,17 +1231,22 @@ pub fn full_result_path(key: &str) -> PathBuf {
 /// Remove the cached result of a merge (undo of creating it), with its base.
 pub fn forget(key: &str) {
     touch();
-    if let Some(b) = read_meta(key).and_then(|m| m.base) {
+    let meta = read_meta(key);
+    if let Some(b) = meta.as_ref().filter(|m| m.focus.is_some()).and_then(|m| m.base.clone()).filter(|b| b != key) {
+        // the stack beneath corrections is a result like any other
+        forget(&b);
+    }
+    if let Some(b) = meta.and_then(|m| m.base) {
         if let Some(m) = read_base_meta(&b) {
             for i in 0..m.summary.ev.len() {
                 let _ = sysdirs::vfs::remove_file(base_path(&b, &format!("-frame{i}.hdrc")));
             }
         }
-        for part in [".hdrc", "-preview.hdrc", "-motion.hdrc", ".json"] {
+        for part in [".hdrc", "-preview.hdrc", "-motion.hdrc", "-origin.hdrc", ".json"] {
             let _ = sysdirs::vfs::remove_file(base_path(&b, part));
         }
     }
-    for p in [full_path(key), preview_path(key), meta_path(key)] {
+    for p in [full_path(key), preview_path(key), meta_path(key), depth_path(key)] {
         let _ = sysdirs::vfs::remove_file(p);
     }
 }
@@ -1105,26 +1263,81 @@ pub struct Status {
     pub fraction: f32,
     pub started: sysdirs::clock::Instant,
     pub cancel: Arc<AtomicBool>,
+    /// it stands still ([`hold`])
+    pub held: bool,
+    /// share of the time the analysis and the preview take
+    pub shares: [f32; 2],
 }
 
+/// Shares of the analysis and the preview; the full resolution takes the rest. (Those of a focus stack depend on what is
+/// known of it: [`crate::focus_merged::shares`].)
+const HDR_SHARES: [f32; 2] = [0.15, 0.05];
+
 impl Status {
-    /// Overall fraction (analysis 15 %, preview 5 %, full resolution 80 %).
     pub fn overall(&self) -> f32 {
+        let [a, p] = self.shares;
         match self.phase {
-            Phase::Analyze => 0.15 * self.fraction,
-            Phase::Preview => 0.15 + 0.05 * self.fraction,
-            Phase::Full => 0.2 + 0.8 * self.fraction,
+            Phase::Analyze => a * self.fraction,
+            Phase::Preview => a + p * self.fraction,
+            Phase::Full => a + p + (1.0 - a - p) * self.fraction,
         }
     }
 
     /// Remaining seconds, extrapolated from the elapsed time (after the first 5 %).
     pub fn remaining_secs(&self) -> Option<f32> {
         let f = self.overall();
-        (f > 0.05).then(|| self.started.elapsed().as_secs_f32() * (1.0 - f) / f)
+        (f > 0.05 && !self.held).then(|| self.started.elapsed().as_secs_f32() * (1.0 - f) / f)
     }
 }
 
 static JOBS: Mutex<Vec<Status>> = Mutex::new(Vec::new());
+
+/// The photo whose merge the user holds (−1: none). There is one at most, the one on screen.
+static HELD: AtomicI64 = AtomicI64::new(-1);
+
+/// Hold the running merge of `file`: it stands still at its next step, with all it has, until [`go_on`]. It goes on by
+/// itself when the photo is left ([`set_live`]).
+pub fn hold(file: i64) {
+    HELD.store(file, Ordering::SeqCst);
+    GENERATION.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Does the user hold the merge of `file`?
+pub(crate) fn is_held(file: i64) -> bool {
+    HELD.load(Ordering::SeqCst) == file
+}
+
+/// Whatever is held goes on.
+pub fn go_on() {
+    if HELD.swap(-1, Ordering::SeqCst) >= 0 {
+        GENERATION.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// Job `id` of `file` waits here while the user holds it. Cancelled it goes on as well, to its end. (Called between two
+/// steps, where neither the graphics card nor a file is held.)
+fn wait_held(id: u64, file: i64, cancel: &AtomicBool) {
+    let held = || is_held(file) && !cancel.load(Ordering::SeqCst);
+    if !held() {
+        return;
+    }
+    let t = sysdirs::clock::Instant::now();
+    let note = |on: bool| {
+        if let Some(j) = JOBS.lock().unwrap_or_else(|e| e.into_inner()).iter_mut().find(|j| j.id == id) {
+            j.held = on;
+            if !on {
+                // (the time to go is judged by the time it computed)
+                j.started += t.elapsed();
+            }
+        }
+        GENERATION.fetch_add(1, Ordering::Relaxed);
+    };
+    note(true);
+    while held() {
+        sysdirs::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    note(false);
+}
 
 /// Pixels of a merge result delivered for the open photo, until its new document is built: (file, key, preview, full
 /// resolution). One result per file: a newer one replaces what was left of an older one.
@@ -1277,20 +1490,27 @@ pub fn run_job_with(src: &MergedSource, name: &str, on_preview: &mut dyn FnMut(&
 /// had not started yet) stops as well.
 pub fn run_job_flag(src: &MergedSource, name: &str, cancel: Arc<AtomicBool>, on_preview: &mut dyn FnMut(&hdr::Merged, &Meta), on_full: &mut dyn FnMut(&hdr::Merged, &Meta)) -> Result<Meta, String> {
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+    let shares = src.focus.as_ref().map_or(HDR_SHARES, |s| crate::focus_merged::shares(src, s));
     let gate = cache_gate();
-    JOBS.lock().unwrap_or_else(|e| e.into_inner()).push(Status { id, file: src.file, name: name.to_string(), phase: Phase::Analyze, fraction: 0.0, started: sysdirs::clock::Instant::now(), cancel: cancel.clone() });
+    JOBS.lock().unwrap_or_else(|e| e.into_inner()).push(Status { id, file: src.file, name: name.to_string(), phase: Phase::Analyze, fraction: 0.0, started: sysdirs::clock::Instant::now(), cancel: cancel.clone(), held: false, shares });
     drop(gate);
     GENERATION.fetch_add(1, Ordering::Relaxed);
     // the job leaves the list whatever happens to the computation (a panic must not leave it "running" for ever)
-    struct Listed(u64);
+    struct Listed(u64, i64);
     impl Drop for Listed {
         fn drop(&mut self) {
             JOBS.lock().unwrap_or_else(|e| e.into_inner()).retain(|j| j.id != self.0);
+            // (what is computed next is not held)
+            if is_held(self.1) {
+                go_on();
+            }
             GENERATION.fetch_add(1, Ordering::Relaxed);
         }
     }
-    let listed = Listed(id);
+    let listed = Listed(id, src.file);
+    let (file, stopped) = (src.file, cancel.clone());
     let progress = move |phase: Phase, f: f32| {
+        wait_held(id, file, &stopped);
         let mut g = JOBS.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(j) = g.iter_mut().find(|j| j.id == id) {
             let step = (j.overall() * 100.0) as u32;
@@ -1342,7 +1562,7 @@ pub fn render_preview(reference: &Path, pv: &hdr::Merged, meta: &Meta) -> Result
 /// [`render_preview`] with the develop settings of the merged photo.
 pub fn render_preview_with(reference: &Path, pv: &hdr::Merged, meta: &Meta, s: &develop::Settings) -> Result<develop::Rgb16, String> {
     let mut doc = crate::RawDoc::open(reference, &|| true)?.ok_or("abgebrochen")?;
-    if doc.apple.is_some() || doc.finished {
+    if doc.apple.is_some() || doc.finished && meta.focus.is_none() {
         return Err("HDR: Referenzbild nicht als Mosaik lesbar".into());
     }
     let profile = profile(meta, &doc.info, pv.noise, pv.w, doc.full_size[0]);
@@ -1474,11 +1694,14 @@ mod tests {
             assert!(e.starts_with(UNREADABLE), "{bad}: {e}");
         }
         assert!(recipe_settings("hdr", "{}").is_ok());
-        assert!(recipe_settings("focus", "{}").unwrap_err().starts_with(UNREADABLE), "a merge of a newer version is not a bracket");
+        for kind in ["focus", "of a newer version"] {
+            assert!(recipe_settings(kind, "{}").unwrap_err().starts_with(UNREADABLE), "{kind} is not a bracket");
+        }
+        assert!(check_settings("focus", "{}").is_ok() && check_settings("of a newer version", "{}").is_err());
         let paths = vec![PathBuf::from("/nowhere/a.CR2"), PathBuf::from("/nowhere/b.CR2")];
         let (settings, why) = usable(&paths, parse_settings("{"));
         assert!(why.is_some());
-        let src = MergedSource { file: 1, sources: paths, settings, key: "f1-0000000000000000".into(), base_key: "f1-0000000000000001".into(), unreadable: why, algo: hdr::ALGO_VERSION };
+        let src = MergedSource { file: 1, sources: paths, settings, key: "f1-0000000000000000".into(), base_key: "f1-0000000000000001".into(), unreadable: why, algo: hdr::ALGO_VERSION, focus: None };
         let cancel = AtomicBool::new(false);
         let e = compute(&src, &cancel, &|_, _| {}, &mut |_, _| {}).unwrap_err();
         assert!(e.starts_with(UNREADABLE), "{e}");
@@ -1491,9 +1714,9 @@ mod tests {
         let noise = raw::noise::NoiseModel { a: [1e-4; 3], b: [1e-7; 3] };
         let base = hdr::Merged { px: vec![[0.2; 3]; w * h], w, h, noise };
         let frames = vec![Arc::new(hdr::Merged { px: vec![[0.2; 3]; w * h], w, h, noise }), Arc::new(hdr::Merged { px: vec![[0.5; 3]; w * h], w, h, noise })];
-        let geo = hdr::regions::Geometry { reference: 0, warps: vec![Default::default(); 2], k: vec![1.0, 1.0], layer: None, wb: [1.0; 3], crop: [0, 0, w, h], w, h };
+        let geo = hdr::regions::Geometry { reference: 0, warps: vec![Default::default(); 2], k: vec![1.0, 1.0], layer: None, wb: [1.0; 3], crop: [0, 0, w, h], w, h, shots: Vec::new() };
         let meta = BaseMeta { summary: hdr::Summary { reference: 0, ev: vec![0.0, 0.0], shift: vec![0.0, 0.0], warnings: Vec::new() }, headroom: 1.0, algo: 2, pattern: [[1; 6]; 6], geometry: geo, motion: false, preview: [w, h] };
-        let area = hdr::regions::Area { frame: 1, strokes: vec![hdr::regions::AreaStroke { erase: false, radius: 0.1, points: vec![[0.5, 0.5]] }] };
+        let area = hdr::regions::Area::of(1, vec![hdr::regions::AreaStroke { erase: false, radius: 0.1, points: vec![[0.5, 0.5]] }]);
         let s = hdr::Settings { regions: vec![area], ..Default::default() };
         let cancel = AtomicBool::new(false);
         let t = sysdirs::clock::Instant::now();
@@ -1501,6 +1724,11 @@ mod tests {
         assert!(t.elapsed().as_millis() < 500);
         assert!((pv.px[25 * w + 50][1] - 0.5).abs() < 1e-4);
         assert_eq!(pv.px[0][1], 0.2);
+        // from both frames: between them; which pixels of the frames are read is told by the recipe
+        let mut both = s.clone();
+        both.regions[0].set_frames(&[1, 0]);
+        let v = finish_preview(&meta, &base, &frames, &both, &cancel).unwrap().px[25 * w + 50][1];
+        assert!(v > 0.21 && v < 0.49, "{v}");
         // without areas: the base itself
         let pv = finish_preview(&meta, &base, &frames, &hdr::Settings::default(), &cancel).unwrap();
         assert!(pv.px.iter().all(|p| p[1] == 0.2));

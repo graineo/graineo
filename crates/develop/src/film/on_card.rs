@@ -14,10 +14,7 @@ use pools::{GpuDevice, GpuFormat, GpuImage};
 
 use super::*;
 
-/// Film chains of more pixels hold the card until they are done (the next job in turn must not queue behind them unseen).
-const HOLD_PIXELS: usize = 9_000_000;
-
-struct Pipes {
+pub(super) struct Pipes {
     layout: wgpu::BindGroupLayout,
     finish: wgpu::ComputePipeline,
     /// bound when there is no output without film
@@ -25,6 +22,10 @@ struct Pipes {
 }
 
 static PIPES: pools::GpuPath<Pipes> = pools::GpuPath::new("film on the card");
+
+pub(super) fn pipes() -> Option<&'static Pipes> {
+    PIPES.get(Pipes::new)
+}
 
 impl Pipes {
     fn new(dev: &'static GpuDevice) -> Result<Pipes, pools::NoDevice> {
@@ -57,19 +58,28 @@ struct Params {
     tune2: [f32; 4],
 }
 
-/// May the film of these settings run on an image on the card?
-pub fn possible(fs: &FilmSettings) -> bool {
+/// May the film of these settings run on an image of `pixels` on the card? Asked before the output stage computes the
+/// scene: what is refused only later (too large for the card, shaders of [`finish`] still being built) would compute it
+/// twice.
+pub fn possible(fs: &FilmSettings, pixels: usize) -> bool {
     // the grain balance (Sigma) smooths the colour noise on the processor first
-    fs.is_active() && fs.sensor_noise.is_none() && use_gpu()
+    fs.is_active()
+        && fs.sensor_noise.is_none()
+        && pixels > TINY_ON_CPU
+        && use_gpu()
+        && gpu().is_some_and(|g| pixels <= g.max_pixels())
+        && pools::gpu_job_fits(pixels)
+        && pipes().is_some()
 }
 
 /// The film chain on the scene-linear image `scene` on the card (three floats per pixel, overwritten): sRGB-encoded floats
-/// before [`finish`]. As [`super::develop`]; `None`: the card cannot.
+/// before [`finish`]. As [`super::develop`]; `None`: the card cannot. Done when it returns: only then do the turn, the
+/// booked memory and the end of the program ([`pools::ending`]) know that the card is free again.
 pub fn develop(scene: GpuImage, fs: &FilmSettings, geo: Geo) -> Option<GpuImage> {
-    if !possible(fs) || scene.format != GpuFormat::F32 || scene.channels != 3 {
+    let (w, h) = (scene.width as usize, scene.height as usize);
+    if !possible(fs, w * h) || scene.format != GpuFormat::F32 || scene.channels != 3 {
         return None;
     }
-    let (w, h) = (scene.width as usize, scene.height as usize);
     let dev = pools::shared_gpu().ok()?;
     let (pipe, _) = prepared(fs, geo, w, h, correction(fs).ok()?).ok()?;
     let purpose = pools::card::purpose();
@@ -78,15 +88,15 @@ pub fn develop(scene: GpuImage, fs: &FilmSettings, geo: Geo) -> Option<GpuImage>
         run_on_gpu(purpose, w * h, |g| {
             let size = ImageBuf { width: w as u32, height: h as u32, data: Vec::new() };
             let (done, out) = spektrafilm_gpu::wgpu_backend::on_card(scene.buffer.clone(), || pipe.process_resident_borrowed(&size, g).is_some());
-            if w * h > HOLD_PIXELS {
-                let _ = dev.device.poll(wgpu::PollType::wait_indefinitely());
-            }
+            // an empty submission behind the steps of the chain
+            let end = dev.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("film end") }).finish();
+            pools::gpu_queue::submit_and_wait(&dev.device, &dev.queue, end, pools::gpu_stage::PATIENCE, "film").ok()?;
             out.filter(|_| done)
         })
         .flatten()
     })?;
     if timing() {
-        eprintln!("film: image {w}×{h} on the card, submitted in {:.1?}", t.elapsed());
+        eprintln!("film: image {w}×{h} on the card in {:.1?}", t.elapsed());
     }
     let booking = dev.ledger.book_anyway(pools::gpu_ledger::Class::Work, buffer.size());
     Some(GpuImage { buffer, width: w as u32, height: h as u32, channels: 3, format: GpuFormat::F32, key: 0, booking: Some(Arc::new(booking)) })
@@ -96,7 +106,7 @@ pub fn develop(scene: GpuImage, fs: &FilmSettings, geo: Geo) -> Option<GpuImage>
 /// `amount` of the film. Result: 16-bit sRGB for the look chain.
 pub fn finish(film: &GpuImage, fs: &FilmSettings, base: Option<(&GpuImage, f32)>) -> Option<GpuImage> {
     let dev = pools::shared_gpu().ok()?;
-    let p = PIPES.get(Pipes::new)?;
+    let p = pipes()?;
     if base.is_some_and(|(b, _)| b.format != GpuFormat::U16 || (b.width, b.height) != (film.width, film.height)) {
         return None;
     }
@@ -154,7 +164,7 @@ mod tests {
     #[test]
     fn staying_on_the_card_changes_nothing() {
         let film = |stock: &str| FilmSettings { active: true, stock: stock.into(), ..FilmSettings::default() };
-        if data_dir().is_none() || !possible(&film("kodak_portra_400")) {
+        if data_dir().is_none() || !possible(&film("kodak_portra_400"), 1 << 20) {
             eprintln!("no film data or no card, skipped");
             return;
         }
@@ -168,7 +178,7 @@ mod tests {
             })
             .collect();
         let geo = Geo::full(w, h);
-        let scene = Linear { mono: false, haze: None, toneq: None, fog: None, width: w, height: h, data, detail: None };
+        let scene = Linear { mono: false, haze: None, toneq: None, fog: None, highlights: None, width: w, height: h, data, detail: None };
         let base = Rgb16 { width: w, height: h, data: (0..w * h * 3).map(|i| (i * 7 % 65536) as u16).collect() };
         let on_card = GpuImage::new(dev, w as u32, h as u32, 3, GpuFormat::U16, 0).unwrap();
         let mut words = vec![0u32; base.data.len().div_ceil(2)];

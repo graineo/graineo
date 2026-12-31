@@ -177,13 +177,13 @@ const COLOR_FEATHER: f32 = 0.06;
 const COLOR_SCALE: f32 = 0.3;
 
 /// Start values of the brush for new strokes: radius, hardness, flow, density.
-const BRUSH: [f32; 4] = [0.04, 0.6, 0.2, 1.0];
+pub(crate) const BRUSH: [f32; 4] = [0.04, 0.6, 0.2, 1.0];
 
 /// Start value of the tolerance of the auto mask (Oklab distance where a stroke stops acting).
 const AUTO_TOLERANCE: f32 = 0.15;
 
 /// A stroke not drawn yet (placeholder point outside the photo) with the brush settings `b`.
-fn new_stroke(b: [f32; 4]) -> Mask {
+pub(crate) fn new_stroke(b: [f32; 4]) -> Mask {
     Mask::Brush { points: vec![[-2.0, -2.0]], radius: b[0], hardness: b[1], flow: b[2], density: b[3], auto: None }
 }
 
@@ -1898,17 +1898,8 @@ pub fn overlay(
     let pointer = resp.interact_pointer_pos().filter(|p| rect.contains(*p) && ui.clip_rect().contains(*p));
     if acting && tool == PartTool::Brush {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Default);
-        // , . size, ⇧, ⇧. hardness of the next strokes
-        let mut keyed = brush_keys(ui.ctx(), s.brush.unwrap_or(BRUSH));
-        // ⇧ + wheel size, ⌃⇧ / ⌘⇧ + wheel hardness, while the pointer is over the photo (brush_wheel.rs)
-        if ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| rect.contains(p) && ui.clip_rect().contains(p)) {
-            let c = crate::brush_wheel::arm(ui.ctx());
-            if !c.is_none() {
-                let mut rest = HARDNESS_REST.lock().unwrap_or_else(|e| e.into_inner());
-                keyed = Some(wheel_brush(keyed.unwrap_or(s.brush.unwrap_or(BRUSH)), c, &mut rest));
-            }
-        }
-        if let Some(b) = keyed {
+        let over = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| rect.contains(p) && ui.clip_rect().contains(p));
+        if let Some(b) = brush_input(ui.ctx(), s.brush.unwrap_or(BRUSH), over) {
             s.brush = Some(b);
             if let Some(leaf) = mask_parts::part_mut(&mut layer.mask, s.part).map(mask_parts::last_leaf) {
                 if matches!(leaf, Mask::Brush { points, .. } if mask_parts::fresh(points)) {
@@ -2150,7 +2141,7 @@ pub fn overlay(
 /// The brush ring at `pos`: the outer ring at `radius` (screen points) is the size, the inner ring at `radius ×
 /// hardness` the start of the soft edge (left out when it would lie on the outer one); light rings with a dark rim, so
 /// that they show on light and dark parts of the photo. `erase`: a "−" in the middle (⌥ erases).
-fn brush_ring(painter: &egui::Painter, pos: egui::Pos2, radius: f32, hardness: f32, erase: bool) {
+pub(crate) fn brush_ring(painter: &egui::Painter, pos: egui::Pos2, radius: f32, hardness: f32, erase: bool) {
     let ring = |r: f32, alpha: u8| {
         painter.circle_stroke(pos, r, egui::Stroke::new(2.5, Color32::from_black_alpha(alpha / 2)));
         painter.circle_stroke(pos, r, egui::Stroke::new(1.0, crate::lr::overlay(alpha)));
@@ -2209,10 +2200,24 @@ fn brush_keys(ctx: &Context, b: [f32; 4]) -> Option<[f32; 4]> {
     (n != b).then_some(n)
 }
 
+/// The brush `b` changed by hand: , . size, ⇧, ⇧. hardness of the next strokes; with the pointer over the photo ⇧ + wheel
+/// size, ⌃⇧ / ⌘⇧ + wheel hardness (brush_wheel.rs).
+pub(crate) fn brush_input(ctx: &Context, b: [f32; 4], over_photo: bool) -> Option<[f32; 4]> {
+    let mut changed = brush_keys(ctx, b);
+    if over_photo {
+        let c = crate::brush_wheel::arm(ctx);
+        if !c.is_none() {
+            let mut rest = HARDNESS_REST.lock().unwrap_or_else(|e| e.into_inner());
+            changed = Some(wheel_brush(changed.unwrap_or(b), c, &mut rest));
+        }
+    }
+    changed
+}
+
 /// The erasing part of a mask: brush strokes that take away from what the mask shows. The last part when it already is
 /// one (a brush part subtracted, or added to a mask inverted as a whole), otherwise a new one at the end. Returns its
 /// index (`None`: the mask tree would get too large).
-fn eraser_part(mask: &mut Mask, brush: [f32; 4]) -> Option<usize> {
+pub(crate) fn eraser_part(mask: &mut Mask, brush: [f32; 4]) -> Option<usize> {
     use crate::mask_parts;
     let mut parts = mask_parts::split(mask);
     // in a mask inverted as a whole, adding takes away from what it shows
@@ -2234,7 +2239,7 @@ fn eraser_part(mask: &mut Mask, brush: [f32; 4]) -> Option<usize> {
 /// when it is one already, otherwise a new one (`Add`, `Subtract` in a mask inverted as a whole). The parts are applied
 /// in order, so the latest of painting and erasing wins, as on a fresh area. When the tree would get too large, the
 /// selected part (as before).
-fn paint_part(mask: &mut Mask, selected: usize, brush: [f32; 4]) -> Option<usize> {
+pub(crate) fn paint_part(mask: &mut Mask, selected: usize, brush: [f32; 4]) -> Option<usize> {
     use crate::mask_parts;
     let mut parts = mask_parts::split(mask);
     let n = parts.parts.len();
@@ -2256,7 +2261,7 @@ fn paint_part(mask: &mut Mask, selected: usize, brush: [f32; 4]) -> Option<usize
 
 /// The last point painted in brush part `part`, the settings of its stroke (as a stroke not drawn yet, to compare
 /// with [`new_stroke`]) and whether it has an auto mask; `None` before the first stroke.
-fn last_point(part: &mut Mask) -> Option<([f32; 2], Mask, bool)> {
+pub(crate) fn last_point(part: &mut Mask) -> Option<([f32; 2], Mask, bool)> {
     match crate::mask_parts::last_leaf(part) {
         Mask::Brush { points, radius, hardness, flow, density, auto } if !crate::mask_parts::fresh(points) => {
             Some((*points.last()?, new_stroke([*radius, *hardness, *flow, *density]), auto.is_some()))

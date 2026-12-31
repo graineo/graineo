@@ -356,13 +356,15 @@ pub fn copy_from(src: &Connection, dst: &Connection, ids: &HashSet<String>) -> R
     Ok(n)
 }
 
-/// All raster names the library refers to: develop settings and history steps of every photo and virtual copy.
+/// All raster names the library refers to: develop settings and history steps of every photo and virtual copy, and the
+/// recipes of merged photos (few, always all of them).
 /// One pass over each table (`since`: only rows changed at or after this time).
 fn referenced_in(conn: &Connection, since: Option<i64>, out: &mut HashSet<String>) -> R<()> {
     let t = since.unwrap_or(i64::MIN);
     for sql in [
         "SELECT settings FROM develop_state WHERE instr(settings, 'sha256:') > 0 AND coalesce(settings_time, ?1) >= ?1",
         "SELECT patch FROM develop_step WHERE instr(patch, 'sha256:') > 0 AND time >= ?1",
+        "SELECT settings FROM merge WHERE instr(settings, 'sha256:') > 0 AND ?1 = ?1",
     ] {
         let mut st = conn.prepare(sql).map_err(f)?;
         let mut rows = st.query([t]).map_err(f)?;
@@ -568,6 +570,11 @@ mod tests {
         let in_preset = put_in(&db.conn, &sample(7), &lib("in.jpg")).unwrap();
         // a library photo's raster nothing names: removed
         let orphan = put_in(&db.conn, &sample(8), &lib("in.jpg")).unwrap();
+        // … and one only the recipe of a merged photo names: kept
+        let in_recipe = put_in(&db.conn, &sample(10), &lib("in.jpg")).unwrap();
+        db.conn
+            .execute("INSERT INTO merge (file, kind, sources, settings, algo, state, created) SELECT min(id), 'focus', '[]', ?1, 1, 'virtual', 0 FROM file", [format!(r#"{{"corrections":[{{"within":{{"raster":"{in_recipe}"}}}}]}}"#)])
+            .unwrap();
         db.conn.execute("UPDATE mask_raster SET last_used = ?1", [now - KEEP_UNUSED_SECS - 10]).unwrap();
         let presets = d.join("presets.json");
         std::fs::write(&presets, format!(r#"[{{"name":"p","settings":{{"local":{{"raster":"{in_preset}"}}}}}}]"#)).unwrap();
@@ -580,7 +587,7 @@ mod tests {
         assert_eq!(sweep(&db, now, 100, &[presets, d.join("missing.json")]).unwrap(), 1);
         assert!(get_in(&db.conn, &orphan).is_none());
         assert!(get_rgb_in(&db.conn, &folder_patch).is_some(), "photo outside the library");
-        for id in [&legacy_outside, &legacy_same_name, &no_basis, &in_preset] {
+        for id in [&legacy_outside, &legacy_same_name, &no_basis, &in_preset, &in_recipe] {
             assert!(get_in(&db.conn, id).is_some(), "{id} kept");
         }
         // years later: still there

@@ -707,7 +707,7 @@ pub fn show(ctx: &egui::Context) {
         }
         w.inner = Some(s);
     }
-    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && !ctx.egui_wants_keyboard_input() {
+    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && !ctx.egui_wants_keyboard_input() && !crate::escape_guard::widget_took(ctx) {
         open = false;
     }
     let action = w.action.take();

@@ -139,7 +139,8 @@ impl SceneNet {
                 }
             }
             if let Some(m) = &card.model {
-                match m.run(img) {
+                let mut failed = None;
+                match pools::compute_path::on_card(pools::Stage::SceneClasses, || m.run(img).map_err(|e| failed = Some(e)).ok()).ok_or(failed) {
                     Ok(v) => return Ok((v, true)),
                     Err(e) => {
                         eprintln!("scene classes: the graphics card failed, the processor computes from now on: {e:?}");
@@ -150,6 +151,7 @@ impl SceneNet {
             }
         }
         drop(card);
+        let _step = pools::compute_path::on_processor(pools::Stage::SceneClasses, None);
         let s = self.cpu.run(img)?;
         Ok((cpu_sums(&s), false))
     }

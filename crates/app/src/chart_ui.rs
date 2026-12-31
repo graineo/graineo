@@ -134,7 +134,6 @@ impl App {
             // the correction is part of the calibration: switched on with it
             s.bypass.calibration = false;
             engine::log(&format!("colour chart: applied, mean ΔE00 {:.2} → {:.2}", fit.mean_before(), fit.mean_after()));
-            self.status = crate::trf!("Farbtafel übernommen: ΔE00 Ø {a} → {b}", a = format!("{:.1}", fit.mean_before()), b = format!("{:.1}", fit.mean_after())).to_string();
             if as_default {
                 if let (Some(camera), Some(cur)) = (camera, self.current.as_ref()) {
                     crate::camera_defaults::open_set(&camera, &self.entries[index].settings, &cur.loaded);

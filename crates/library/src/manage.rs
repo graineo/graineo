@@ -47,6 +47,9 @@ pub struct Snapshot {
     excluded: Vec<(i64, String)>,
     /// Lightroom files remembered as removed (⌘Z forgets them again)
     lr_removed: Vec<i64>,
+    /// the removal takes photos out of the library whose files stay: their places in collections are kept
+    /// (`crate::collection_keep`)
+    keep_places: bool,
     /// renames/moves: (table, id, column, old value)
     pub(crate) changed: Vec<(String, i64, String, Value)>,
     /// rows the change added (merging keywords, own order of collections): ⌘Z deletes them again
@@ -270,6 +273,10 @@ pub(crate) fn remove_rows_in(tx: &Connection, table: &str, column: &str, values:
     let mut c = Collector { conn: tx, fks: foreign_keys(tx)?, seen: HashMap::new(), snap: Snapshot::default() };
     c.collect(table, column, values)?;
     let taken = c.snap;
+    if snap.keep_places {
+        let kept = crate::collection_keep::keep(tx, &taken)?;
+        snap.add_rows("collection_kept", &["id"], kept.into_iter().map(|i| vec![Value::Integer(i)]).collect(), Vec::new());
+    }
     for n in &taken.nulled {
         tx.execute(&format!("UPDATE {} SET {} = NULL WHERE {} = ?1", quote(&n.table), quote(&n.column), quote(&n.key_column)), [&n.key]).map_err(f)?;
     }
@@ -589,7 +596,8 @@ pub fn folder_loss(db: &Db, root: i64, rel: &str) -> R<Loss> {
 /// remembered as excluded so the sync does not take it in again; a root folder simply goes (the sync only
 /// looks at the root folders of the library).
 pub fn remove_folder(db: &Db, root: i64, rel: &str) -> R<Snapshot> {
-    let mut snap = Snapshot::default();
+    crate::collection_keep::checksums_before_removal(db, FOLDER_FILES, &[&root, &rel])?;
+    let mut snap = Snapshot { keep_places: true, ..Snapshot::default() };
     lr_removed_of(&db.conn, &format!("SELECT d.lr_id FROM file d WHERE d.lr_id IS NOT NULL AND d.id IN ({FOLDER_FILES})"), &[&root, &rel], &mut snap)?;
     if rel.is_empty() {
         // a root folder lying inside another one (Lightroom, or one the merge left as it was): remembered as excluded
@@ -627,11 +635,16 @@ fn lr_removed_of(conn: &Connection, sql: &str, p: &[&dyn rusqlite::ToSql], snap:
 // ───────────────────────────────────────────── Photos
 
 /// Remove photos from the library (files untouched). Originals go with their file (including virtual copies),
-/// a virtual copy alone only as itself. The files are remembered as excluded (sync).
+/// a virtual copy alone only as itself. The files are remembered as excluded (sync). The places of the photos in
+/// collections are kept (`crate::collection_keep`): they come back with the photos.
 pub fn remove_photos(db: &Db, images: &[i64]) -> R<Snapshot> {
+    remove_photos_keeping(db, images, true)
+}
+
+fn remove_photos_keeping(db: &Db, images: &[i64], keep_places: bool) -> R<Snapshot> {
     let mut files: Vec<Value> = Vec::new();
     let mut copies: Vec<Value> = Vec::new();
-    let mut snap = Snapshot::default();
+    let mut snap = Snapshot { keep_places, ..Snapshot::default() };
     for &b in images {
         let row: Option<(i64, Option<String>)> = db.conn.query_row("SELECT file, copy FROM image WHERE id = ?1", [b], |r| Ok((r.get(0)?, r.get(1)?))).optional().map_err(f)?;
         match row {
@@ -653,20 +666,26 @@ pub fn remove_photos(db: &Db, images: &[i64]) -> R<Snapshot> {
             None => {}
         }
     }
+    if keep_places && !files.is_empty() {
+        let list = files.iter().filter_map(|v| if let Value::Integer(i) = v { Some(i.to_string()) } else { None }).collect::<Vec<_>>().join(",");
+        crate::collection_keep::checksums_before_removal(db, &format!("SELECT id FROM file WHERE id IN ({list})"), &[])?;
+    }
     let mut snap = remove_rows(&db.conn, "file", "id", &files, snap)?;
     if !copies.is_empty() {
-        let more = remove_rows(&db.conn, "image", "id", &copies, Snapshot::default())?;
+        let more = remove_rows(&db.conn, "image", "id", &copies, Snapshot { keep_places, ..Snapshot::default() })?;
         snap.tables.extend(more.tables);
         snap.nulled.extend(more.nulled);
+        snap.added.extend(more.added);
     }
     Ok(snap)
 }
 
 /// Photos whose files went into the Trash (cleaning up duplicates): like [`remove_photos`], but the files are not
 /// remembered as excluded – put back from the Trash, the sync takes them in again. ⌘Z ([`undo`]) brings the entries
-/// back with all their data (until the file is back, the photo shows as missing).
+/// back with all their data (until the file is back, the photo shows as missing). No places are kept in collections:
+/// the photo that stays has taken them over.
 pub fn remove_trashed_photos(db: &Db, images: &[i64]) -> R<Snapshot> {
-    let mut snap = remove_photos(db, images)?;
+    let mut snap = remove_photos_keeping(db, images, false)?;
     let tx = db.conn.unchecked_transaction().map_err(f)?;
     for (root, rel) in snap.excluded.drain(..) {
         tx.execute("DELETE FROM excluded_path WHERE root = ?1 AND rel = ?2", params![root, rel]).map_err(f)?;
@@ -754,6 +773,25 @@ pub(crate) fn clean_name(name: &str) -> R<String> {
 /// Rename a collection, set or smart collection.
 pub fn rename_collection(db: &Db, id: i64, name: &str) -> R<Snapshot> {
     changed(db, "collection", id, "name", Value::Text(clean_name(name)?))
+}
+
+/// Change a smart collection in one step: name, set, and rule (`search`: `None` = the rule stays untouched, word for word).
+pub fn change_smart(db: &Db, id: i64, name: &str, parent: Option<i64>, search: Option<&str>) -> R<Snapshot> {
+    let name = clean_name(name)?;
+    let (kind, old_name, old_parent): (i64, String, Option<i64>) = db.conn.query_row("SELECT kind, name, parent FROM collection WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(f)?;
+    if kind != SMART {
+        return Err(crate::collection_order::Blocked::Missing.message().into());
+    }
+    // (moving first: it is the only part that can be refused)
+    let mut snap = if parent != old_parent { crate::collection_order::place(db, id, parent, None)? } else { Snapshot::default() };
+    if name != old_name {
+        snap.merge(changed(db, "collection", id, "name", Value::Text(name))?);
+    }
+    if let Some(rule) = search {
+        snap.merge(changed(db, "collection", id, "search", Value::Text(rule.to_string()))?);
+        snap.merge(changed(db, "collection", id, "translatable", Value::Integer(1))?);
+    }
+    Ok(snap)
 }
 
 /// Ids of a collection and everything below it.
@@ -1560,5 +1598,22 @@ mod tests {
         assert_eq!(count(&db, "SELECT count(*) FROM face WHERE person = 35"), 1);
         undo(&db, &s).unwrap();
         assert_eq!(count(&db, "SELECT count(*) FROM face WHERE person = 32"), 1);
+    }
+
+    /// Name, set and rule of a smart collection change together and come back together; an untranslated rule counts as
+    /// translated once it has one.
+    #[test]
+    fn a_smart_collection_changes_in_one_step() {
+        let db = Db::open(std::path::Path::new(":memory:")).unwrap();
+        db.conn.execute_batch("INSERT INTO collection(id, name, kind, translatable) VALUES(1, 'Set', 1, 1), (2, 'Smart', 2, 0), (3, 'Plain', 0, 1)").unwrap();
+        let state = || db.conn.query_row("SELECT name, parent, search, translatable FROM collection WHERE id = 2", [], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, i64>(3)?))).unwrap();
+        let before = state();
+        let snap = change_smart(&db, 2, " Best ", Some(1), Some("rating:5")).unwrap();
+        assert_eq!(state(), ("Best".into(), Some(1), Some("rating:5".into()), 1));
+        change_smart(&db, 2, "Best", Some(1), None).unwrap();
+        assert_eq!(state().2.as_deref(), Some("rating:5"));
+        undo(&db, &snap).unwrap();
+        assert_eq!(state(), before);
+        assert!(change_smart(&db, 3, "x", None, Some("rating:5")).is_err() && change_smart(&db, 2, " ", None, None).is_err());
     }
 }

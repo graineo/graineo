@@ -18,6 +18,8 @@ pub struct Properties {
     pub orientation: Option<u32>,
     /// 'YYYY-MM-DDThh:mm:ss'
     pub capture: Option<String>,
+    /// fraction of the second and time zone of `capture`
+    pub capture_detail: crate::capture_detail::CaptureDetail,
     pub camera: Option<String>,
     /// manufacturer (TIFF Make)
     pub maker: Option<String>,

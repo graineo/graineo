@@ -86,7 +86,9 @@ pub(super) struct ViewExif {
 
 /// Fill the fields of `z` that are still empty from `c`.
 pub(super) fn fill(z: &mut Row, c: &Capture) {
-    z.capture = z.capture.take().or_else(|| c.capture.clone());
+    if z.capture.is_none() {
+        (z.capture, z.capture_detail) = (c.capture.clone(), c.capture_detail);
+    }
     z.camera = z.camera.take().or_else(|| c.camera.clone());
     z.lens = z.lens.take().or_else(|| c.lens.clone());
     z.aperture = z.aperture.or(c.aperture);

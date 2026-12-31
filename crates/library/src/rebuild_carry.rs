@@ -36,6 +36,8 @@ pub struct Carried {
     pub keywords: usize,
     /// collections created or found again
     pub collections: usize,
+    /// series and stacks of the user (cover, order, members) taken over
+    pub stacks: usize,
     /// parts that failed (the rebuild goes on)
     pub errors: Vec<String>,
 }
@@ -44,7 +46,7 @@ impl Carried {
     pub fn json(&self) -> serde_json::Value {
         serde_json::json!({
             "photos": self.photos, "leftBehind": self.left_behind, "ratings": self.ratings, "develop": self.develop,
-            "copies": self.copies, "keywords": self.keywords, "collections": self.collections, "errors": self.errors,
+            "copies": self.copies, "keywords": self.keywords, "collections": self.collections, "stacks": self.stacks, "errors": self.errors,
         })
     }
 }
@@ -118,6 +120,9 @@ pub fn carry_over(src: &Connection, dst: &Connection) -> Carried {
     let r = carry_collections(src, &tx, &images, &mut out);
     if let Err(x) = r {
         out.errors.push(format!("collections: {x}"));
+    }
+    if let Err(x) = carry_stacks(src, &tx, &images, &mut out) {
+        out.errors.push(format!("stacks: {x}"));
     }
     if let Err(x) = tx.commit() {
         out.errors.push(format!("commit: {x}"));
@@ -279,6 +284,55 @@ fn carry_snapshots(src: &Connection, dst: &Connection, files: &HashMap<i64, i64>
     Ok(())
 }
 
+/// Series and stacks the user made or changed, with cover, order and members, and the photos split apart for good. The
+/// automatic ones are found again by the grouping, those of Lightroom come with its catalog; a stack of the catalog the
+/// user changed (`lr_id`) takes the place of the catalog's.
+fn carry_stacks(src: &Connection, dst: &Connection, images: &HashMap<i64, i64>, out: &mut Carried) -> R<()> {
+    if !has_table(src, "stack") || !has_table(src, "stack_image") {
+        return Ok(());
+    }
+    let cols = shared(src, dst, "stack", &["id", "cover", "lr_id"]);
+    let mut st = src.prepare(&format!("SELECT id, cover, lr_id, {} FROM stack WHERE origin = 'user' ORDER BY id", quoted(&cols))).map_err(e)?;
+    let rows: Vec<(i64, Option<i64>, Option<i64>, Vec<Value>)> =
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, row_values(r, 3, cols.len())?))).map_err(e)?.collect::<rusqlite::Result<_>>().map_err(e)?;
+    let mut all = vec!["cover".to_string(), "lr_id".to_string()];
+    all.extend(cols.iter().cloned());
+    let mut members_of = src.prepare("SELECT image, position, pinned FROM stack_image WHERE stack = ?1 ORDER BY position").map_err(e)?;
+    for (old, cover, lr_id, values) in rows {
+        let members: Vec<(i64, i64, i64)> = members_of
+            .query_map([old], |r| Ok((r.get::<_, i64>(0)?, r.get(1)?, r.get(2)?)))
+            .map_err(e)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(e)?
+            .into_iter()
+            .filter_map(|(i, position, pinned)| images.get(&i).map(|&i| (i, position, pinned)))
+            .collect();
+        if members.len() < 2 {
+            continue;
+        }
+        dst.execute("DELETE FROM stack WHERE lr_id = ?1", [lr_id]).map_err(e)?;
+        let mut vals = vec![cover.and_then(|c| images.get(&c)).map_or(Value::Null, |&c| Value::Integer(c)), lr_id.map_or(Value::Null, Value::Integer)];
+        vals.extend(values);
+        dst.execute(&format!("INSERT INTO stack({}) VALUES({})", quoted(&all), vec!["?"; all.len()].join(",")), rusqlite::params_from_iter(vals.iter())).map_err(e)?;
+        let id = dst.last_insert_rowid();
+        for (image, position, pinned) in members {
+            dst.execute("INSERT OR REPLACE INTO stack_image(image, stack, position, pinned) VALUES(?1, ?2, ?3, ?4)", params![image, id, position, pinned]).map_err(e)?;
+        }
+        out.stacks += 1;
+    }
+    if has_table(src, "stack_never") {
+        let mut st = src.prepare("SELECT a, b FROM stack_never").map_err(e)?;
+        let pairs: Vec<(i64, i64)> = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(e)?.collect::<rusqlite::Result<_>>().map_err(e)?;
+        for (a, b) in pairs {
+            if let (Some(&a), Some(&b)) = (images.get(&a), images.get(&b)) {
+                dst.execute("INSERT OR IGNORE INTO stack_never(a, b) VALUES(?1, ?2)", params![a.min(b), a.max(b)]).map_err(e)?;
+            }
+        }
+    }
+    // stacks of the rebuild that lost their photos to one of these
+    crate::series::remove_broken(dst).map(|_| ())
+}
+
 /// Names from the top of a tree table (`keyword`, `collection`) down to `id`.
 fn name_path(c: &Connection, table: &str, id: i64) -> Vec<String> {
     let mut names = Vec::new();
@@ -379,9 +433,25 @@ fn carry_collections(src: &Connection, dst: &Connection, images: &HashMap<i64, i
     if has_table(src, "collection_image") {
         let mut st = src.prepare("SELECT collection, image, position FROM collection_image").map_err(e)?;
         let rows: Vec<(i64, i64, Option<f64>)> = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(e)?.collect::<rusqlite::Result<_>>().map_err(e)?;
-        for (c, i, position) in rows {
-            if let (Some(&c), Some(&i)) = (map.get(&c), images.get(&i)) {
+        let keeping = crate::collection_keep::has_table(dst);
+        for (old_c, old_i, position) in rows {
+            let Some(&c) = map.get(&old_c) else { continue };
+            if let Some(&i) = images.get(&old_i) {
                 dst.execute("INSERT OR REPLACE INTO collection_image(collection, image, position) VALUES(?1, ?2, ?3)", params![c, i, position]).map_err(e)?;
+            } else if keeping && crate::collection_keep::keeps(dst, c).map_err(e)? {
+                // a photo the rebuilt library does not have: its place is kept until it comes in (`crate::collection_keep`)
+                let Some(identity) = crate::collection_keep::identity_of(src, old_i).map_err(e)? else { continue };
+                let aside = has_table(src, "collection_aside")
+                    && src.query_row("SELECT EXISTS (SELECT 1 FROM collection_aside WHERE collection = ?1 AND image = ?2)", params![old_c, old_i], |r| r.get(0)).map_err(e)?;
+                crate::collection_keep::insert(dst, c, position.unwrap_or(0.0), aside, &identity).map_err(e)?;
+            }
+        }
+    }
+    // the places the previous library kept
+    if has_table(src, "collection_kept") && crate::collection_keep::has_table(dst) {
+        for k in crate::collection_keep::places(src, None)? {
+            if let Some(&c) = map.get(&k.collection) {
+                crate::collection_keep::insert(dst, c, k.position, k.aside, &k.identity).map_err(e)?;
             }
         }
     }
@@ -423,4 +493,48 @@ fn carry_collections(src: &Connection, dst: &Connection, images: &HashMap<i64, i
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::Db;
+
+    /// A library with photos a.jpg … f.jpg, their ids from `first` on.
+    fn library(tag: &str, first: i64) -> (std::path::PathBuf, Db) {
+        let p = sysdirs::temp_dir().join(format!("graineo-carry-stacks-{tag}-{}.sqlite", sysdirs::process::id()));
+        let _ = sysdirs::vfs::remove_file(&p);
+        let db = Db::open(&p).unwrap();
+        db.conn.execute_batch("INSERT INTO root_folder(id, path, name, origin) VALUES(1,'/x/','x','own'); INSERT INTO folder(id, root, path) VALUES(1,1,'');").unwrap();
+        for (k, n) in ["a", "b", "c", "d", "e", "f"].iter().enumerate() {
+            let id = first + k as i64;
+            db.conn.execute("INSERT INTO file(id, folder, name, format, capture_time) VALUES(?1, 1, ?2, 'JPG', ?3)", params![id, format!("{n}.jpg"), format!("2024-05-11T1{}:00:0{k}", k / 3)]).unwrap();
+            db.conn.execute("INSERT INTO image(id, file) VALUES(?1, ?1)", [id]).unwrap();
+        }
+        crate::series::regroup(&db, false, &|| false).unwrap();
+        (p, db)
+    }
+
+    #[test]
+    fn series_of_the_user_survive_a_rebuild_with_their_order() {
+        let (p1, old) = library("old", 1);
+        let (p2, new) = library("new", 101);
+        let id = crate::series::stack_of(&old.conn, 1).unwrap().unwrap();
+        crate::series::set_order(&old, id, &[3, 1, 2], 3).unwrap();
+        // photo e taken out of the other series: it is not grouped with d and f again
+        crate::series::take_out(&old, 5).unwrap().unwrap();
+        let c = carry_over(&old.conn, &new.conn);
+        assert_eq!((c.stacks, c.errors), (2, Vec::<String>::new()));
+        let get = |image: i64| crate::series::stack_of(&new.conn, image).unwrap().map(|s| crate::series::get(&new.conn, s).unwrap().unwrap());
+        let s = get(101).unwrap();
+        assert_eq!((s.images.clone(), s.top(), s.ordered, s.origin.as_str()), (vec![103, 101, 102], 103, true, "user"));
+        crate::series::regroup(&new, true, &|| false).unwrap();
+        assert_eq!(get(101).unwrap().images, [103, 101, 102]);
+        assert_eq!(get(104).unwrap().images, [104, 106]);
+        assert!(get(105).is_none());
+        assert_eq!(new.conn.query_row("SELECT count(*) FROM stack", [], |r| r.get::<_, i64>(0)).unwrap(), 2, "the automatic ones of the rebuild made room");
+        drop((old, new));
+        let _ = sysdirs::vfs::remove_file(&p1);
+        let _ = sysdirs::vfs::remove_file(&p2);
+    }
 }

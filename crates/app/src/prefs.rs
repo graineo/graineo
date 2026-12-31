@@ -1917,7 +1917,7 @@ fn develop_section(ui: &mut egui::Ui) {
             let auto = crate::graphics_api::current_backend().map_or(String::new(), |b| format!(" ({})", crate::trf!("jetzt {api}", api = crate::tr(crate::graphics_api::label_now(b)))));
             row(ui, crate::tr("Grafikschnittstelle"), Some(crate::tr("Wirkt beim nächsten Start, mit Rückfrage und Rückkehr nach 15 s ohne Antwort. Ohne Grafikkarte zeichnet und rechnet graineo nur auf dem Prozessor: langsamer, aber unabhängig vom Grafiktreiber. ⇧ beim Start halten setzt auf Automatisch zurück")), |ui| {
                 let now = crate::graphics_api::setting();
-                let shown = format!("{}{}", crate::tr(crate::graphics_api::label(&now)), if now == "auto" { auto.as_str() } else { "" });
+                let shown = format!("{}{}", crate::tr(crate::graphics_api::label(&now)), if now == "auto" { auto } else if crate::graphics_missing::missing() == Some(now.as_str()) { format!(" ({})", crate::tr("nicht vorhanden")) } else { String::new() });
                 crate::lr::combo("prefs-graphics-api").selected_text(shown).width(230.0).show_ui(ui, |ui| {
                     for &(key, name) in crate::graphics_api::choices() {
                         if ui.selectable_label(now == key, crate::tr(name)).clicked() && now != key {

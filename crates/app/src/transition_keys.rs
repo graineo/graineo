@@ -8,6 +8,14 @@
 
 use eframe::egui;
 
+/// The main window (from the creation context).
+pub(crate) fn set_window(cc: &eframe::CreationContext) {
+    #[cfg(target_os = "macos")]
+    mac::set_window(cc);
+    #[cfg(not(target_os = "macos"))]
+    let _ = cc;
+}
+
 /// Call from the raw input hook: adds the keys caught since the last frame.
 pub(crate) fn input(ctx: &egui::Context, raw: &mut egui::RawInput) {
     #[cfg(target_os = "macos")]
@@ -40,6 +48,19 @@ mod mac {
     static ANIMATING_SINCE: Mutex<Option<Instant>> = Mutex::new(None);
     static CAUGHT: Mutex<Vec<(egui::Key, egui::Modifiers)>> = Mutex::new(Vec::new());
     static CTX: OnceLock<egui::Context> = OnceLock::new();
+    /// Address of the main window's NSWindow (compared only).
+    static MAIN_WINDOW: OnceLock<usize> = OnceLock::new();
+
+    pub(super) fn set_window(cc: &eframe::CreationContext) {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        let Ok(handle) = cc.window_handle() else { return };
+        let RawWindowHandle::AppKit(h) = handle.as_raw() else { return };
+        // SAFETY: a valid NSView from winit, on the main thread
+        let window: *mut AnyObject = unsafe { msg_send![h.ns_view.cast::<AnyObject>().as_ptr(), window] };
+        if !window.is_null() {
+            let _ = MAIN_WINDOW.set(window as usize);
+        }
+    }
 
     fn animating() -> bool {
         ANIMATING_SINCE.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|t| t.elapsed() < LONGEST)
@@ -91,7 +112,12 @@ mod mac {
             ("NSWindowDidExitFullScreenNotification", false),
         ] {
             let name = NSString::from_str(name);
-            let block = block2::RcBlock::new(move |_note: NonNull<AnyObject>| {
+            let block = block2::RcBlock::new(move |note: NonNull<AnyObject>| {
+                // the second window's own change of full screen is none of the full preview's
+                let window: *mut AnyObject = unsafe { msg_send![note.as_ptr(), object] };
+                if crate::second_window::is_open() && MAIN_WINDOW.get().is_some_and(|m| *m != window as usize) {
+                    return;
+                }
                 *ANIMATING_SINCE.lock().unwrap_or_else(|e| e.into_inner()) = starts.then(Instant::now);
             });
             let _observer: *mut AnyObject = msg_send![center, addObserverForName: &*name, object: std::ptr::null::<AnyObject>(), queue: std::ptr::null::<AnyObject>(), usingBlock: &*block];

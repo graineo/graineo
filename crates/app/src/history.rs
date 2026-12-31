@@ -196,6 +196,10 @@ impl Hint {
     pub fn white_balance_picker() -> Self {
         Hint { kind: kind::SLIDER, label: json!({ "k": "wb_picker" }) }
     }
+    /// One setting switched for several photos (`field`: its key, `name`: its German name for a field without one).
+    pub fn switched(field: &str, name: &str) -> Self {
+        Hint { kind: kind::SLIDER, label: json!({ "f": [field], "g": [name] }) }
+    }
     /// "Bildberechnung aktualisieren" ([`develop::process`]).
     pub fn process() -> Self {
         Hint { kind: kind::RESET, label: json!({ "k": "process" }) }
@@ -1156,7 +1160,7 @@ const FIELDS: &[(&str, &str, bool)] = &[
     ("film.stock", "Film", false),
     ("film.paper", "Papier", false),
     ("film.exposure", "Filmbelichtung", true),
-    ("film.print_exposure", "Abzughelligkeit", true),
+    ("film.print_exposure", "Abzugbelichtung", true),
     ("film.grain", "Korn", false),
     ("film.grain_size", "Korngröße", false),
     ("film.halation", "Lichthof", false),
@@ -1468,6 +1472,25 @@ fn fields_name(l: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The print slider has one name everywhere: in the history, the Film Lab, the test strip and all languages.
+    #[test]
+    fn the_print_exposure_has_one_name() {
+        const NAME: &str = "Abzugbelichtung";
+        assert_eq!(FIELDS.iter().find(|f| f.0 == "film.print_exposure").map(|f| f.1), Some(NAME));
+        for source in [include_str!("darkroom_panel.rs"), include_str!("darkroom_strip.rs"), include_str!("help.rs")] {
+            assert!(source.contains(NAME));
+        }
+        for (table, name) in [
+            (include_str!("../locales/en-ui.tsv"), "Print Exposure"),
+            (include_str!("../locales/fr-ui.tsv"), "Exposition du tirage"),
+            (include_str!("../locales/es-ui.tsv"), "Exposición de la copia"),
+            (include_str!("../locales/ja-ui.tsv"), "プリントの露光"),
+        ] {
+            assert!(table.lines().any(|l| l.split_once('\t') == Some((NAME, name))), "{name}");
+            assert!(!table.contains("Abzughelligkeit") && !table.contains("Abzugshelligkeit"), "{name}");
+        }
+    }
 
     /// Kelvin is absolute: no sign, with unit, in chips and step names; relative values keep their sign.
     #[test]

@@ -130,6 +130,45 @@ fn file_library_and_previews_agree_after_a_write() {
     assert_eq!(std::fs::metadata(&p).unwrap().modified().unwrap(), meta.modified().unwrap());
 }
 
+/// A JPEG whose packet is spread over several descriptions (exiftool) is written like any other; one whose blocks are
+/// cut off or contradict each other stays byte for byte as it is.
+#[test]
+fn packets_in_several_blocks() {
+    use crate::embed_fields::tests::{doubtful_blocks, spread_packet};
+    let with_packet = |xmp: &str| {
+        let mut p = b"http://ns.adobe.com/xap/1.0/\0".to_vec();
+        p.extend_from_slice(xmp.as_bytes());
+        let mut seg = vec![0xFF, 0xE1];
+        seg.extend_from_slice(&((p.len() + 2) as u16).to_be_bytes());
+        seg.extend(p);
+        let mut v = jpeg_bytes(64, 48, true);
+        let exif = v.windows(4).position(|w| w == b"Exif").unwrap() - 4;
+        let end = exif + 2 + u16::from_be_bytes([v[exif + 2], v[exif + 3]]) as usize;
+        v.splice(end..end, seg);
+        v
+    };
+    let l = lib("blocks");
+    let (file, p) = l.add("spread.jpg", &with_packet(spread_packet()));
+    let before = std::fs::read(&p).unwrap();
+    l.rate(file, 4);
+    l.keyword(file, "Orte|Rom", false, false);
+    assert_eq!(write(&l, file), Ok(Outcome::Written));
+    let after = std::fs::read(&p).unwrap();
+    assert_eq!(photo_meta::jpeg_embed::image_key(&before).unwrap(), photo_meta::jpeg_embed::image_key(&after).unwrap());
+    let xmp = embedded(&p).xmp.unwrap();
+    let v = crate::xmp::read_text(&xmp).unwrap();
+    assert_eq!(v.stars, 4);
+    assert!(xmp.contains("sea") && xmp.contains("Rom") && xmp.contains("foo:Mark='a > b'") && xmp.contains("<foo:A>1</foo:A>") && xmp.contains("Cam"), "{xmp}");
+    assert_eq!(write(&l, file), Ok(Outcome::Unchanged));
+    for (i, (case, packet)) in doubtful_blocks().into_iter().enumerate() {
+        let (file, p) = l.add(&format!("odd{i}.jpg"), &with_packet(&packet));
+        let before = std::fs::read(&p).unwrap();
+        l.rate(file, 4);
+        assert_eq!(write(&l, file), Err(refuse("ungewöhnlich")), "{case}");
+        assert_eq!(std::fs::read(&p).unwrap(), before, "{case}");
+    }
+}
+
 #[test]
 fn reject_people_and_marked_keywords_are_not_written() {
     let l = lib("nots");

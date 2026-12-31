@@ -72,6 +72,11 @@ fn state(db: &Db, images: &[i64]) -> Vec<String> {
         .collect()
 }
 
+/// The words of [`Clip::summary`] with what happens to the value.
+fn words(c: &Clip) -> Vec<String> {
+    c.summary().into_iter().map(|(name, e)| e.map_or_else(|| name.to_string(), |e| format!("{name} {e:?}"))).collect()
+}
+
 #[test]
 fn parts_come_from_the_catalogue() {
     // every editable field belongs to exactly one part; the parts named in the request hold their fields
@@ -287,15 +292,15 @@ fn section_blocks() {
     db.conn.execute("UPDATE image SET stars = 4 WHERE id = 20", []).unwrap();
     let clip = capture(db, 20, &Scope::keywords(KeywordMode::Add)).unwrap();
     assert!(clip.texts.is_empty() && clip.stars.is_none());
-    assert_eq!(clip.scope.summary(), vec!["Stichwörter", "ergänzen"]);
+    assert_eq!(words(&clip), vec!["Stichwörter Add"]);
     paste(db, &clip, &[21], false).unwrap();
     assert_eq!(keywords::ids_of(&db.conn, 21).unwrap(), vec![hund]);
     assert_eq!(text_fields::get(&db.conn, 21, FieldId::Title), None);
     // the parts named whole, single fields by name
     let some = Scope { fields: vec![FieldId::Title, FieldId::City], ..Scope::default() };
-    assert_eq!(some.summary(), vec!["Titel", "Stadt"]);
+    assert_eq!(words(&Clip { scope: some, ..Clip::default() }), vec!["Titel", "Stadt"]);
     let all = Scope::of_choice(&choice(&Part::ALL, KeywordMode::Replace));
-    assert_eq!(all.summary(), vec!["Stichwörter", "ersetzen", "Titel und Beschreibung", "Urheber und Rechte", "Kontakt des Urhebers", "Ort", "Bewertung und Etikett"]);
+    assert_eq!(words(&Clip { scope: all, ..Clip::default() }), vec!["Stichwörter Replace", "Titel und Beschreibung", "Urheber und Rechte", "Kontakt des Urhebers", "Ort", "Bewertung und Etikett"]);
 }
 
 /// A part partly chosen: single items, remembered by their catalogue keys; all items are the whole part again, so
@@ -353,7 +358,7 @@ fn a_draft_copies_exactly_what_is_ticked() {
     assert_eq!((d.tick(Part::Location), d.tick(Part::Rating), d.tick(Part::Keywords)), (Tick::Some, Tick::Some, Tick::Some));
     assert_eq!((d.count(Part::Keywords), d.total()), ((1, 2), 3));
     let clip = d.clip();
-    assert_eq!(clip.scope.summary(), vec!["Stichwörter", "ergänzen", "Stadt", "Farbetikett"]);
+    assert_eq!(words(&clip), vec!["Stichwörter Add", "Stadt", "Farbetikett"]);
     let out = paste(db, &clip, &[21, 22], false).unwrap();
     for b in [21, 22] {
         for id in text_fields::editable_fields() {
@@ -371,9 +376,9 @@ fn a_draft_copies_exactly_what_is_ticked() {
     d.toggle_part(Part::Location);
     assert_eq!(d.tick(Part::Location), Tick::On);
     // a whole part with an empty field names only what it carries
-    assert_eq!(d.clip().scope.summary(), vec!["Ortsteil", "Stadt", "Land", "Ländercode", "Farbetikett"]);
+    assert_eq!(words(&d.clip()), vec!["Ortsteil", "Stadt", "Land", "Ländercode", "Farbetikett"]);
     // "Feld kopieren": the caption row is the description
     let one = capture(db, 20, &Scope::field(FieldId::Caption)).unwrap();
     assert_eq!(one.texts, vec![(FieldId::Description, "Q-Description".to_string())]);
-    assert_eq!(one.scope.summary(), vec!["Beschreibung"]);
+    assert_eq!(words(&one), vec!["Beschreibung"]);
 }

@@ -132,7 +132,7 @@ fn file_value(conn: &Connection, image: i64, id: FieldId) -> Option<String> {
 
 /// What emptying `id` of `image` stores: [`Own::Cleared`] where a value has to stay hidden (graineo or the file has
 /// one, or the file is not read yet), else nothing.
-fn emptied(conn: &Connection, image: i64, id: FieldId) -> Own {
+pub(crate) fn emptied(conn: &Connection, image: i64, id: FieldId) -> Own {
     let read = || conn.query_row("SELECT d.text_read = 1 FROM file d JOIN image i ON i.file = d.id WHERE i.id=?1", [image], |r| r.get::<_, bool>(0)).unwrap_or(false);
     if own(conn, image, id) == Own::Unset && file_value(conn, image, id).is_none() && read() { Own::Unset } else { Own::Cleared }
 }

@@ -638,9 +638,10 @@ impl App {
         if engine::env::var_os("GRAINEO_DATA_DIR").is_some() {
             eprintln!("hist auto {a:?}: {}", crate::show_text(&text));
         }
-        // only the short message in the status line: a slider-like action on the photo on screen is no background work,
-        // so it stays out of the activity list ("Erledigt"); the steps of the photo are in the history
-        self.notes.done(crate::show_text(&text), now);
+        // a change is seen on the photo, on the sliders and in its history; only an Auto that found nothing says so
+        if !changed {
+            self.notes.complete(text, now, None);
+        }
     }
 
     /// Tooltip of the automatic setting `a` as the auto row shows it: title and shortcut, the number of photos when

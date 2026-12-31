@@ -519,6 +519,19 @@ pub fn analyse(path: &Path, settings: &Settings, kind: segment::Kind, ticket: Op
     Ok(Analysis { kind, width: mw, height: mh, masks, seconds: (developed, analysed) })
 }
 
+/// The subject of the photo as one raster, in memory and in the library (job threads); `None`: nothing found.
+pub(crate) fn subject_raster(path: &Path, settings: &Settings, ticket: &progress::Ticket) -> Result<Option<String>, String> {
+    let a = analyse(path, settings, segment::Kind::Subject, Some(ticket))?;
+    if a.masks.is_empty() {
+        return Ok(None);
+    }
+    let (width, height) = (a.width, a.height);
+    let data = Arc::new(RasterData::from_weights(width, height, &segment::Instances { width, height, masks: a.masks }.union(&[])));
+    let _user = library::conn::as_user();
+    store_now(&data, path, &serde_json::json!({"rule": "subject", "file": path.file_name().map(|n| n.to_string_lossy().to_string()), "app": env!("CARGO_PKG_VERSION"), "aspect": width as f32 / height as f32}))?;
+    Ok(Some(masks::raster::remember(data)))
+}
+
 fn analysis_for(path: &Path, kind: segment::Kind) -> Option<Arc<Analysis>> {
     LAST.lock().unwrap_or_else(|e| e.into_inner()).iter().rev().find(|(p, a)| p == path && a.kind == kind).map(|e| e.1.clone())
 }

@@ -13,6 +13,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::dialog;
+use crate::library_ui::library_hdr::After;
+use crate::merge_kind::{Kind, Recipe};
 
 /// One photo offered for merging (from the library).
 #[derive(Clone, Debug, PartialEq)]
@@ -29,11 +31,18 @@ pub struct SourceRow {
     pub focal: Option<f64>,
     /// capture time in seconds (for finding brackets)
     pub capture: Option<i64>,
+    /// fraction of that second in nanoseconds, where the file names it (only for the order)
+    pub nanos: Option<u32>,
     pub width: Option<i64>,
     pub height: Option<i64>,
 }
 
 impl SourceRow {
+    /// Sort key of the shooting order; without a capture time at the end.
+    pub(crate) fn moment(&self) -> (i64, Option<u32>) {
+        (self.capture.unwrap_or(i64::MAX), self.nanos)
+    }
+
     /// Exposure value from EXIF (log2 of `t·ISO/N²`), `None` without exposure time.
     pub(crate) fn exif_ev(&self) -> Option<f64> {
         let t = self.time.filter(|t| *t > 0.0)?;
@@ -47,7 +56,7 @@ impl SourceRow {
 #[derive(Clone, Debug)]
 pub struct Request {
     pub rows: Vec<SourceRow>,
-    pub settings: hdr::Settings,
+    pub recipe: Recipe,
     /// the result goes on top of the stack of its reference (otherwise: a photo of its own beside the sources)
     pub stack: bool,
     /// keyword of the result (empty: none)
@@ -71,6 +80,14 @@ pub fn stack_setting() -> bool {
     library::settings::value(KEY_STACK).as_bool().unwrap_or(true)
 }
 
+pub fn set_stack_setting(on: bool) {
+    library::settings::set(KEY_STACK, serde_json::json!(on));
+}
+
+pub fn set_keyword_setting(text: &str) {
+    library::settings::set(KEY_KEYWORD, serde_json::json!(text));
+}
+
 /// Keyword of the result (Settings → Library; empty: none).
 pub fn keyword_setting() -> String {
     library::settings::value(KEY_KEYWORD).as_str().map(str::to_string).unwrap_or_else(|| DEFAULT_KEYWORD.to_string())
@@ -86,8 +103,37 @@ pub fn refusal(rows: &[SourceRow]) -> Option<String> {
     if rows.len() < hdr::MIN_FRAMES {
         return Some(crate::tr("Mindestens zwei Fotos einer Belichtungsreihe wählen.").to_string());
     }
-    if rows.len() > MAX {
-        return Some(crate::trf!("Höchstens {n} Fotos.", n = MAX));
+    if let Some(why) = mismatch(rows, MAX, Kind::Hdr) {
+        return Some(why);
+    }
+    let evs: Vec<f64> = rows.iter().filter_map(|r| r.exif_ev()).collect();
+    if evs.len() == rows.len() && spread(rows) < MIN_SPREAD_EV {
+        return Some(crate::tr("Die Fotos unterscheiden sich kaum in der Belichtung (weniger als 0,5 EV).").to_string());
+    }
+    missing(rows)
+}
+
+/// Spread of the exposures by the shooting data (EV; 0 without them).
+pub(crate) fn spread(rows: &[SourceRow]) -> f64 {
+    let evs: Vec<f64> = rows.iter().filter_map(|r| r.exif_ev()).collect();
+    if evs.is_empty() {
+        return 0.0;
+    }
+    evs.iter().copied().fold(f64::MIN, f64::max) - evs.iter().copied().fold(f64::MAX, f64::min)
+}
+
+fn missing(rows: &[SourceRow]) -> Option<String> {
+    match reach(rows) {
+        Reach::Missing(name) => Some(crate::trf!("{a} ist nicht erreichbar.", a = name)),
+        _ => None,
+    }
+}
+
+/// Why these photos are no frames of one merge: too many, not RAW (a focus stack also takes finished pictures, but not
+/// both together), another camera or size.
+pub(crate) fn mismatch(rows: &[SourceRow], most: usize, kind: Kind) -> Option<String> {
+    if rows.len() > most {
+        return Some(crate::trf!("Höchstens {n} Fotos.", n = most));
     }
     // Foveon single frames (X3F) merge among themselves, never with mosaic RAWs (another sensor, other colour)
     let foveon = rows.iter().filter(|r| r.format == "X3F").count();
@@ -95,7 +141,12 @@ pub fn refusal(rows: &[SourceRow]) -> Option<String> {
         let r = rows.iter().find(|r| r.format == "X3F").unwrap_or(&rows[0]);
         return Some(crate::trf!("{a} ist ein Foveon-Foto (X3F): es lässt sich nur mit anderen X3F-Fotos derselben Kamera zusammenfügen.", a = r.name));
     }
-    if let Some(r) = rows.iter().find(|r| !library::is_raw(&r.format)) {
+    let finished = rows.iter().filter(|r| !library::is_raw(&r.format)).count();
+    let stackable = kind == Kind::Focus && rows.iter().all(|r| library::is_raw(&r.format) || rawdev::finished_frames::is_finished(&r.path));
+    if stackable && finished > 0 && finished < rows.len() {
+        return Some(crate::tr("RAW-Fotos und fertige Bilder (JPEG, TIFF) lassen sich nicht zusammen stapeln.").to_string());
+    }
+    if let Some(r) = rows.iter().find(|r| !stackable && !library::is_raw(&r.format)) {
         return Some(crate::trf!("{a}: nur RAW-Fotos (Bayer, X-Trans oder Foveon).", a = r.name));
     }
     let distinct = |v: Vec<String>| {
@@ -117,17 +168,26 @@ pub fn refusal(rows: &[SourceRow]) -> Option<String> {
     if sizes.len() > 1 {
         return Some(crate::trf!("Die Fotos haben verschiedene Größen: {a}.", a = sizes.join(", ")));
     }
-    let evs: Vec<f64> = rows.iter().filter_map(|r| r.exif_ev()).collect();
-    if evs.len() == rows.len() {
-        let spread = evs.iter().copied().fold(f64::MIN, f64::max) - evs.iter().copied().fold(f64::MAX, f64::min);
-        if spread < MIN_SPREAD_EV {
-            return Some(crate::tr("Die Fotos unterscheiden sich kaum in der Belichtung (weniger als 0,5 EV).").to_string());
-        }
-    }
-    if let Reach::Missing(name) = reach(rows) {
-        return Some(crate::trf!("{a} ist nicht erreichbar.", a = name));
-    }
     None
+}
+
+/// Why these photos cannot become a focus stack (`None`: they can).
+pub(crate) fn focus_refusal(rows: &[SourceRow]) -> Option<String> {
+    if let Some(r) = rows.iter().find(|r| r.format == "X3I") {
+        return Some(crate::trf!("{a} ist eine SFD-Aufnahme: ihre Belichtungen fügt graineo beim Entwickeln selbst zusammen. Das Foto einzeln in Entwickeln öffnen.", a = r.name));
+    }
+    if rows.len() < focus::MIN_FRAMES {
+        return Some(crate::tr("Mindestens zwei Fotos einer Fokusreihe wählen.").to_string());
+    }
+    mismatch(rows, focus::MAX_FRAMES, Kind::Focus).or_else(|| missing(rows))
+}
+
+/// [`refusal`] or [`focus_refusal`].
+pub(crate) fn refusal_of(kind: Kind, rows: &[SourceRow]) -> Option<String> {
+    match kind {
+        Kind::Hdr => refusal(rows),
+        Kind::Focus => focus_refusal(rows),
+    }
 }
 
 /// What is known about the frames' files now. Never waits (a hanging network drive must not freeze the window): the
@@ -162,14 +222,20 @@ const REACH_GIVE_UP: std::time::Duration = std::time::Duration::from_secs(8);
 
 /// A merge asked for while the frames' files are still being checked: taken up in `hdr_step` once they answered.
 enum Parked {
-    Start { rows: Vec<SourceRow>, outside: Option<String> },
-    LeavesOut { rows: Vec<SourceRow>, left: Vec<(i64, String)>, own: Option<i64>, outside: Option<String> },
+    Start { kind: Kind, rows: Vec<SourceRow>, outside: Option<String> },
+    LeavesOut { kind: Kind, rows: Vec<SourceRow>, left: Vec<(i64, String)>, own: Option<i64>, outside: Option<String> },
 }
 
 impl Parked {
     fn rows(&self) -> &[SourceRow] {
         match self {
             Parked::Start { rows, .. } | Parked::LeavesOut { rows, .. } => rows,
+        }
+    }
+
+    fn kind(&self) -> Kind {
+        match self {
+            Parked::Start { kind, .. } | Parked::LeavesOut { kind, .. } => *kind,
         }
     }
 }
@@ -195,9 +261,7 @@ pub(crate) fn test_parked() -> bool {
 pub(crate) fn checking_text() -> Option<String> {
     let g = PARKED.lock().unwrap_or_else(|e| e.into_inner());
     let (p, since) = g.as_ref()?;
-    let n = p.rows().len();
-    let s = since.elapsed().as_secs();
-    Some(if s >= 1 { crate::trf!("HDR: prüfe, ob die {n} Aufnahmen erreichbar sind … {s} s", n = n, s = s) } else { crate::trf!("HDR: prüfe, ob die {n} Aufnahmen erreichbar sind …", n = n) })
+    Some(p.kind().checking(p.rows().len(), since.elapsed().as_secs()))
 }
 
 /// The merge of these photos with the standard settings (no questions beforehand: everything can be changed in the
@@ -208,7 +272,29 @@ pub fn request(mut rows: Vec<SourceRow>) -> Result<Request, String> {
     if let Some(why) = refusal(&rows) {
         return Err(why);
     }
-    Ok(Request { rows, settings: hdr::Settings::new_merge(), stack: stack_setting(), keyword: keyword_setting() })
+    Ok(Request { rows, recipe: Recipe::Hdr(hdr::Settings::new_merge()), stack: stack_setting(), keyword: keyword_setting() })
+}
+
+/// The focus stack of these photos: in the order they were taken (the focus moves on from one to the next).
+pub(crate) fn focus_request(mut rows: Vec<SourceRow>) -> Result<Request, String> {
+    in_order(&mut rows);
+    if let Some(why) = focus_refusal(&rows) {
+        return Err(why);
+    }
+    Ok(Request { rows, recipe: Recipe::Focus(focus::Settings::default()), stack: stack_setting(), keyword: String::new() })
+}
+
+/// By capture time; within the same second by its fraction, else by name (cameras count up, until they start again at
+/// 0001).
+pub(crate) fn in_order(rows: &mut [SourceRow]) {
+    rows.sort_by(|a, b| a.moment().cmp(&b.moment()).then_with(|| a.name.cmp(&b.name)));
+}
+
+pub(crate) fn request_of(kind: Kind, rows: Vec<SourceRow>) -> Result<Request, String> {
+    match kind {
+        Kind::Hdr => request(rows),
+        Kind::Focus => focus_request(rows),
+    }
 }
 
 /// Threads of the merge: all cores in the mode "Genau" (a merge is work the user asked for and ends by itself; the
@@ -277,6 +363,8 @@ pub enum Event {
     /// developed preview of a merged photo for the grid
     /// (`key`: the result it shows)
     Thumbnail { file: i64, key: String, img: image::RgbImage },
+    /// tile of a virtual copy of a merged photo
+    CopyThumbnail { file: i64, image: i64, key: String, img: image::RgbImage },
     /// finished (text for the title bar); `created`: a new merge (not a change of one)
     Done { text: engine::text::Text, file: i64, created: bool },
     /// new pixels of a merged photo (result `key`): the preview first, then the full resolution; the open photo takes
@@ -286,7 +374,8 @@ pub enum Event {
     New { file: i64 },
     /// failed or cancelled; `removed`: the merged photo was taken out of the library again; `ticket`: the number of
     /// the change this job computed (a newer change of the photo is not touched by this end)
-    Failed { text: String, removed: bool, file: i64, ticket: u64 },
+    /// `cancelled`: by the user, of a merge of this kind
+    Failed { text: String, cancelled: Option<Kind>, removed: bool, file: i64, ticket: u64 },
     /// the automatic tone of a merged photo nobody looks at was set in the library (`hdr_auto::tune_unseen`): the
     /// five sliders it set
     Tuned { file: i64, tone: [f32; 5] },
@@ -316,13 +405,15 @@ pub fn activities() -> Vec<(String, f32, crate::activity_row::Row)> {
             // the row: name, percent, time to go; the tooltip says which photo (and which of a series)
             let row = crate::activity_row::Row::new(crate::tr("Zusammenfügen")).percent(j.overall);
             if let Some((k, n)) = crate::hdr_batch::position(j.file) {
-                let tip = crate::trf!("HDR Reihe {k} von {n} · {a}", k = k, n = n, a = j.name);
-                return (crate::trf!("HDR Reihe {k} von {n} · {a} {p} %", k = k, n = n, a = j.name, p = p), j.overall, row.tip(tip));
+                let tip = crate::trf!("Reihe {k} von {n} · {a}", k = k, n = n, a = j.name);
+                return (crate::trf!("Reihe {k} von {n} · {a} {p} %", k = k, n = n, a = j.name, p = p), j.overall, row.tip(tip));
             }
+            let row = if j.held { row.paused() } else { row };
             let rest = j.remaining.map(|r| dialog::duration(std::time::Duration::from_secs_f32(r.max(1.0))));
+            let kind = Kind::of_name(&j.name).short();
             let t = match &rest {
-                Some(r) => crate::trf!("HDR {a} {p} % · noch etwa {t}", a = j.name, p = p, t = r),
-                None => crate::trf!("HDR {a} {p} %", a = j.name, p = p),
+                Some(r) => crate::trf!("{k} {a} {p} % · noch etwa {t}", k = kind, a = j.name, p = p, t = r),
+                None => crate::trf!("{k} {a} {p} %", k = kind, a = j.name, p = p),
             };
             (t, j.overall, row.rest(rest).tip(j.name.clone()))
         })
@@ -343,7 +434,7 @@ pub fn cancel_all() {
         cancel(f);
     }
     for f in OUTPUTS.lock().unwrap_or_else(|e| e.into_inner()).iter() {
-        f.1.store(true, Ordering::SeqCst);
+        f.cancel.store(true, Ordering::SeqCst);
     }
     turn::wake();
 }
@@ -391,6 +482,10 @@ pub(crate) mod turn {
                 MOVED.notify_all();
                 return None;
             }
+            // (a merge the user holds does not hold up others)
+            if g.running {
+                rawdev::merged::go_on();
+            }
             if !g.running && g.waiting.iter().map(|w| w.0).min() == Some(seq) {
                 g.waiting.retain(|w| w.0 != seq);
                 g.running = true;
@@ -403,6 +498,11 @@ pub(crate) mod turn {
     /// Does a job of `file` wait for its turn (another merge is computed first)?
     pub(crate) fn waiting(file: i64) -> bool {
         STATE.lock().unwrap_or_else(|e| e.into_inner()).waiting.iter().any(|w| w.1 == file)
+    }
+
+    /// Does any job wait for its turn?
+    pub(crate) fn any_waiting() -> bool {
+        !STATE.lock().unwrap_or_else(|e| e.into_inner()).waiting.is_empty()
     }
 
     /// Jobs waiting for their turn.
@@ -425,8 +525,15 @@ pub(crate) fn waits(file: i64) -> bool {
     job_alive(file) && turn::waiting(file)
 }
 
-/// Cancel flags of the merges computed for an output now (export, print, full resolution on zooming in): (file, flag).
-static OUTPUTS: Mutex<Vec<(i64, Arc<AtomicBool>)>> = Mutex::new(Vec::new());
+/// A merge an output needs now, computing or waiting for its turn.
+struct Output {
+    file: i64,
+    /// asked for by the user (export, print), not needed by the app itself (the sharp picture, previews)
+    asked: bool,
+    cancel: Arc<AtomicBool>,
+}
+
+static OUTPUTS: Mutex<Vec<Output>> = Mutex::new(Vec::new());
 
 /// The app's entrance for merges that an output needs ([`rawdev::merged::compute_output`]): they take their turn
 /// like every job, run in the merge pool with its memory budget, show in the title bar and can be cancelled there.
@@ -434,15 +541,18 @@ pub(crate) fn install() {
     rawdev::merged::set_output_runner(|src, asked| {
         // "Abbrechen" holds: what the app needs by itself (the sharp picture of the photo shown, previews) does not
         // merge a result the user stopped or that failed – only an output the user asks for does, or "Neu berechnen"
-        if !asked && stopped(src.file, &src.key) {
-            return Err(crate::tr(STOPPED).to_string());
+        // (the merge being cancelled counts before it has ended: what it leaves undone is not taken up behind it)
+        let refused = || !asked && (cancelling(src.file) || stopped(src.file, &src.key));
+        let no = || Err(crate::tr(STOPPED).to_string());
+        if refused() {
+            return no();
         }
         let flag = Arc::new(AtomicBool::new(false));
-        OUTPUTS.lock().unwrap_or_else(|e| e.into_inner()).push((src.file, flag.clone()));
+        OUTPUTS.lock().unwrap_or_else(|e| e.into_inner()).push(Output { file: src.file, asked, cancel: flag.clone() });
         struct Listed(Arc<AtomicBool>);
         impl Drop for Listed {
             fn drop(&mut self) {
-                OUTPUTS.lock().unwrap_or_else(|e| e.into_inner()).retain(|f| !Arc::ptr_eq(&f.1, &self.0));
+                OUTPUTS.lock().unwrap_or_else(|e| e.into_inner()).retain(|f| !Arc::ptr_eq(&f.cancel, &self.0));
             }
         }
         let _listed = Listed(flag.clone());
@@ -451,7 +561,11 @@ pub(crate) fn install() {
             .and_then(|db| library::merge::file_path(&db.conn, src.file))
             .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().to_string()))
             .unwrap_or_default();
-        let Some(turn) = turn::take(src.file, &flag) else { return Err(hdr::Error::Cancelled.to_string()) };
+        let Some(turn) = turn::take(src.file, &flag) else { return if asked { Err(hdr::Error::Cancelled.to_string()) } else { no() } };
+        // cancelled while this waited for its turn
+        if refused() {
+            return no();
+        }
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pool().install(|| rawdev::merged::run_job_flag(src, &name, flag.clone(), &mut |_, _| {}, &mut |_, _| {}))));
         drop(turn);
         let r = r.unwrap_or_else(|_| Err(crate::tr(INTERNAL).to_string()));
@@ -522,7 +636,7 @@ fn take_over(src: &rawdev::merged::MergedSource, ticket: u64) -> Option<Arc<Atom
         old.2.store(true, Ordering::SeqCst);
     }
     f.push((src.file, ticket, flag.clone()));
-    CANCELLING.lock().unwrap_or_else(|e| e.into_inner()).retain(|c| *c != src.file);
+    CANCELLING.lock().unwrap_or_else(|e| e.into_inner()).retain(|c| c.0 != src.file);
     crate::hdr_paint::change_arrived();
     Some(flag)
 }
@@ -538,18 +652,22 @@ pub(crate) fn unwant_change(file: i64, ticket: u64) {
     WANTED.lock().unwrap_or_else(|e| e.into_inner()).retain(|s| !(s.1.file == file && s.0 == ticket));
 }
 
-/// Cancel every job of the merged photo `file` – also one whose thread has not started computing yet.
+/// Cancel every job of the merged photo `file` – also one whose thread has not started computing yet, and what the app
+/// itself wants of the photo behind it. An output the user asked for that still waits (an export) is not meant.
 pub(crate) fn cancel(file: i64) {
-    CANCELLING.lock().unwrap_or_else(|e| e.into_inner()).push(file);
+    CANCELLING.lock().unwrap_or_else(|e| e.into_inner()).push((file, sysdirs::clock::Instant::now()));
     for f in FLAGS.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|f| f.0 == file) {
         f.2.store(true, Ordering::SeqCst);
+    }
+    for o in OUTPUTS.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|o| o.file == file && !o.asked) {
+        o.cancel.store(true, Ordering::SeqCst);
     }
     rawdev::merged::cancel(file);
     turn::wake();
 }
 
 /// Photos whose jobs were cancelled and are still winding down (their thread notices the flag at its next step).
-static CANCELLING: Mutex<Vec<i64>> = Mutex::new(Vec::new());
+static CANCELLING: Mutex<Vec<(i64, sysdirs::clock::Instant)>> = Mutex::new(Vec::new());
 
 /// Was the merge of `file` cancelled and is its job still ending? The panel says so at once instead of the progress
 /// of a job that only goes on until it notices. Forgotten once no job of the photo is alive.
@@ -557,10 +675,13 @@ pub(crate) fn cancelling(file: i64) -> bool {
     let alive = job_alive(file) || crate::merge_jobs::running(file);
     let mut c = CANCELLING.lock().unwrap_or_else(|e| e.into_inner());
     if !alive {
-        c.retain(|f| *f != file);
+        if let Some(k) = c.iter().position(|f| f.0 == file) {
+            engine::log(&format!("hdr: cancelled merge {file} ended after {} ms", c[k].1.elapsed().as_millis()));
+            c.retain(|f| f.0 != file);
+        }
         return false;
     }
-    c.contains(&file)
+    c.iter().any(|f| f.0 == file)
 }
 
 /// Jobs (by the number of their change) that must leave their photo in the library whatever happens to them.
@@ -785,11 +906,11 @@ pub(crate) fn carries_work(file: i64) -> bool {
 }
 
 /// Text of the event for a failed or cancelled merge.
-fn failure_text(e: &str) -> String {
+fn failure_text(kind: Kind, e: &str) -> String {
     if e == hdr::Error::Cancelled.to_string() {
-        crate::tr("HDR abgebrochen").to_string()
+        kind.cancelled().to_string()
     } else {
-        crate::trf!("HDR nicht möglich: {e}", e = reason_text(e))
+        kind.failed(&reason_text(e))
     }
 }
 
@@ -807,7 +928,8 @@ pub(crate) fn reason_text(e: &str) -> String {
         return crate::trf!("{n} Aufnahmen: mindestens {m} nötig", n = n, m = hdr::MIN_FRAMES);
     }
     if let Some(n) = count(" supported").filter(|_| e.contains(" frames: at most ")) {
-        return crate::trf!("{n} Aufnahmen: höchstens {m} möglich", n = n, m = hdr::MAX_FRAMES);
+        let most = e.strip_suffix(" supported").and_then(|h| h.rsplit(' ').next()).unwrap_or_default();
+        return crate::trf!("{n} Aufnahmen: höchstens {m} möglich", n = n, m = most);
     }
     crate::menu::i18n::tr_msg(e).to_string()
 }
@@ -818,7 +940,7 @@ pub(crate) fn job(src: &rawdev::merged::MergedSource, name: &str, undo: Option<&
     let ticket = ticket();
     let flag = Arc::new(AtomicBool::new(false));
     FLAGS.lock().unwrap_or_else(|e| e.into_inner()).push((src.file, ticket, flag.clone()));
-    CANCELLING.lock().unwrap_or_else(|e| e.into_inner()).retain(|c| *c != src.file);
+    CANCELLING.lock().unwrap_or_else(|e| e.into_inner()).retain(|c| c.0 != src.file);
     UNSEEN.lock().unwrap_or_else(|e| e.into_inner()).push(ticket);
     let end = job_as(src, name, undo, update, ticket, flag);
     UNSEEN.lock().unwrap_or_else(|e| e.into_inner()).retain(|t| *t != ticket);
@@ -827,12 +949,8 @@ pub(crate) fn job(src: &rawdev::merged::MergedSource, name: &str, undo: Option<&
         // is rendered – tile and export show what Develop will show
         let tuned = crate::hdr_auto::tune_unseen(src.file);
         let settings = tuned.unwrap_or_else(|| develop_settings(src.file));
-        if let (Some(meta), Some(pv)) = (rawdev::merged::read_meta(&src.key), rawdev::merged::read_preview(&src.key)) {
-            if let Ok(img) = pool().install(|| rawdev::merged::render_preview_with(&src.reference(), &pv, &meta, &settings)) {
-                if let Some(rgb) = image::RgbImage::from_raw(img.width as u32, img.height as u32, img.to_rgb8()) {
-                    push(Event::Thumbnail { file: src.file, key: src.key.clone(), img: rgb });
-                }
-            }
+        if let Some(img) = tile(src, &settings) {
+            push(Event::Thumbnail { file: src.file, key: src.key.clone(), img });
         }
     }
     end
@@ -845,11 +963,37 @@ static UNSEEN: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 /// The develop settings the grid preview of a merged photo is rendered with: the photo's own (the standard
 /// development while it has none).
 fn develop_settings(file: i64) -> crate::Settings {
+    settings_of(file, None)
+}
+
+/// … or of its virtual copy `copy`.
+fn settings_of(file: i64, copy: Option<&str>) -> crate::Settings {
     library::db::Db::standard()
         .ok()
         .and_then(|db| library::merge::file_path(&db.conn, file))
-        .map(|p| crate::raw_app::load_settings(&p, None).0)
+        .map(|p| crate::raw_app::load_settings(&p, copy).0)
         .unwrap_or_default()
+}
+
+/// The stored merge preview developed with `settings`.
+fn tile(src: &rawdev::merged::MergedSource, settings: &crate::Settings) -> Option<image::RgbImage> {
+    let (meta, pv) = (rawdev::merged::read_meta(&src.key)?, rawdev::merged::read_preview(&src.key)?);
+    let img = pool().install(|| rawdev::merged::render_preview_with(&src.reference(), &pv, &meta, settings)).ok()?;
+    image::RgbImage::from_raw(img.width as u32, img.height as u32, img.to_rgb8())
+}
+
+/// The virtual copies of a merged photo show its new result as well, each with its own development.
+fn renew_copies(src: rawdev::merged::MergedSource, copies: Vec<(i64, String)>) {
+    if copies.is_empty() {
+        return;
+    }
+    sysdirs::thread::spawn(move || {
+        for (image, copy) in copies {
+            if let Some(img) = tile(&src, &settings_of(src.file, Some(&copy))) {
+                push(Event::CopyThumbnail { file: src.file, image, key: src.key.clone(), img });
+            }
+        }
+    });
 }
 
 fn job_as(src: &rawdev::merged::MergedSource, name: &str, undo: Option<&library::series::Change>, update: bool, ticket: u64, flag: Arc<AtomicBool>) -> JobEnd {
@@ -871,6 +1015,7 @@ fn job_as(src: &rawdev::merged::MergedSource, name: &str, undo: Option<&library:
                 CREATING.lock().unwrap_or_else(|e| e.into_inner()).retain(|f| *f != self.file);
             }
             FLAGS.lock().unwrap_or_else(|e| e.into_inner()).retain(|f| !(f.0 == self.file && f.1 == self.ticket));
+            crate::hdr_paint::job_ended(self.file);
         }
     }
     let alive = Alive { file, ticket, update };
@@ -939,7 +1084,7 @@ fn job_as(src: &rawdev::merged::MergedSource, name: &str, undo: Option<&library:
     #[cfg(test)]
     if session != test_session() {
         std::mem::forget(alive);
-        gate::leave(gate_id, JobEnd::Failed);
+        gate::leave(gate_id);
         return JobEnd::Failed;
     }
     // decided before the photo stops counting as "being created" (⌘Z looks at both)
@@ -957,12 +1102,12 @@ fn job_as(src: &rawdev::merged::MergedSource, name: &str, undo: Option<&library:
             if !update {
                 // (no longer "being created" before the app hears that it is done: ⌘Z then takes the ordinary way)
                 CREATING.lock().unwrap_or_else(|e| e.into_inner()).retain(|f| *f != file);
-                push(Event::Done { text: engine::text!("HDR fertig · {s} s", s = t.elapsed().as_secs_f32().round().max(1.0) as u32), file, created: !crate::hdr_batch::pending(file) });
+                push(Event::Done { text: Kind::of(src).done(t.elapsed().as_secs_f32().round().max(1.0) as u32), file, created: !crate::hdr_batch::pending(file) });
             }
             JobEnd::Computed
         }
         Err(e) => {
-            let cancelled = e == hdr::Error::Cancelled.to_string();
+            let (cancelled, kind) = (e == hdr::Error::Cancelled.to_string(), Kind::of(src));
             // a new photo that shows its picture already (the preview is there, only the full resolution was stopped)
             // or carries work stays: "cancel" stops a computation, it never takes work away
             let keep = !update && !superseded && ((cancelled && rawdev::merged::preview_cached(&src.key)) || carries_work(file));
@@ -978,12 +1123,12 @@ fn job_as(src: &rawdev::merged::MergedSource, name: &str, undo: Option<&library:
                     if e.starts_with(rawdev::merged::MISSING) {
                         SOURCE_GONE.lock().unwrap_or_else(|e| e.into_inner()).push((file, src.key.clone()));
                     }
-                    push(Event::Failed { text: failure_text(&e), removed: false, file, ticket });
+                    push(Event::Failed { text: failure_text(kind, &e), cancelled: cancelled.then_some(kind), removed: false, file, ticket });
                     JobEnd::Failed
                 }
                 AfterFailure::Discard => {
                     let removed = discard(src, undo);
-                    push(Event::Failed { text: failure_text(&e), removed, file, ticket });
+                    push(Event::Failed { text: failure_text(kind, &e), cancelled: cancelled.then_some(kind), removed, file, ticket });
                     JobEnd::Failed
                 }
             }
@@ -991,7 +1136,7 @@ fn job_as(src: &rawdev::merged::MergedSource, name: &str, undo: Option<&library:
     };
     drop(alive);
     #[cfg(test)]
-    gate::leave(gate_id, end);
+    gate::leave(gate_id);
     end
 }
 
@@ -1017,14 +1162,21 @@ pub(crate) fn test_end_session() {
         j.cancel.store(true, Ordering::SeqCst);
     }
     for f in OUTPUTS.lock().unwrap_or_else(|e| e.into_inner()).iter() {
-        f.1.store(true, Ordering::SeqCst);
+        f.cancel.store(true, Ordering::SeqCst);
     }
     turn::wake();
 }
 
-/// Test: a new session – nothing wanted, nothing being created, no events, no question (no job may be alive).
+/// Test: a new session for everything of the merges that lives beside the app – nothing wanted, nothing being created,
+/// no events, no question, no way to go (no job may be alive).
 #[cfg(test)]
 pub(crate) fn test_new_session() {
+    crate::hdr_live::test_new_session();
+    crate::hdr_auto::test_new_session();
+    crate::hdr_paint::test_new_session();
+    crate::hdr_batch::test_new_session();
+    crate::library_ui::library_hdr::test_new_session();
+    OPEN_AREA.store(false, Ordering::Relaxed);
     EVENTS.lock().unwrap_or_else(|e| e.into_inner()).clear();
     *LAST_ASKED.lock().unwrap_or_else(|e| e.into_inner()) = None;
     WANTED.lock().unwrap_or_else(|e| e.into_inner()).clear();
@@ -1136,8 +1288,6 @@ pub(crate) mod gate {
         on: bool,
         next: u64,
         jobs: Vec<Job>,
-        /// (id, file, key, how it ended) of the jobs that ended, oldest first
-        ended: Vec<(u64, i64, String, super::JobEnd)>,
         started: usize,
         /// the next job that reaches this point panics there (once)
         panic_at: Option<Point>,
@@ -1210,13 +1360,8 @@ pub(crate) mod gate {
         }
     }
 
-    pub(super) fn leave(id: u64, end: super::JobEnd) {
-        with(|s| {
-            if let Some(i) = s.jobs.iter().position(|j| j.id == id) {
-                let j = s.jobs.remove(i);
-                s.ended.push((j.id, j.file, j.key, end));
-            }
-        });
+    pub(super) fn leave(id: u64) {
+        with(|s| s.jobs.retain(|j| j.id != id));
     }
 
     /// The jobs alive, oldest first.
@@ -1227,11 +1372,6 @@ pub(crate) mod gate {
     /// Jobs started since the last [`reset`].
     pub(crate) fn started() -> usize {
         with(|s| s.started)
-    }
-
-    /// The jobs that ended since the last call.
-    pub(crate) fn take_ended() -> Vec<(u64, i64, String, super::JobEnd)> {
-        with(|s| std::mem::take(&mut s.ended))
     }
 
     /// Let job `id` pass the point it waits at (it stops at the next one).
@@ -1294,6 +1434,7 @@ mod tests {
             aperture: Some(8.0),
             focal: None,
             capture: None,
+            nanos: None,
             width: Some(100),
             height: Some(80),
         }
@@ -1316,6 +1457,9 @@ mod tests {
     /// the photo alone and ends as superseded.
     #[test]
     fn job_overtaken_by_a_change_does_not_discard() {
+        // (a new session of the laboratory, `test_new_session`, forgets what is remembered here; and the events taken
+        // below are those of every test)
+        let _app_lock = crate::ui_test::app_lock();
         let file = 4_711_001;
         let first = rawdev::merged::MergedSource::new(file, Vec::new(), hdr::Settings::default(), "f4711001-0000000000000001".into(), "f4711001-00000000000000b1".into());
         let newer = rawdev::merged::MergedSource::new(file, Vec::new(), hdr::Settings::default(), "f4711001-0000000000000002".into(), "f4711001-00000000000000b1".into());
@@ -1412,11 +1556,11 @@ mod tests {
         let mismatch = hdr::Error::Mismatch { path: PathBuf::from("/x/IMG_3.CR2") }.to_string();
         assert_eq!(reason_text(&mismatch), "IMG_3.CR2: andere Kamera oder Sensorgröße");
         assert_eq!(reason_text(&hdr::Error::Turned { path: PathBuf::from("/x/IMG_4.CR2") }.to_string()), "IMG_4.CR2: andere Ausrichtung – Hoch- und Querformat lassen sich nicht zusammenfügen");
-        assert_eq!(reason_text(&hdr::Error::TooFewFrames(1).to_string()), "1 Aufnahmen: mindestens 2 nötig");
-        assert_eq!(reason_text(&hdr::Error::TooManyFrames(12).to_string()), format!("12 Aufnahmen: höchstens {} möglich", hdr::MAX_FRAMES));
+        assert_eq!(reason_text(&hdr::Error::TooFewFrames { n: 1, min: hdr::MIN_FRAMES }.to_string()), "1 Aufnahmen: mindestens 2 nötig");
+        assert_eq!(reason_text(&hdr::Error::TooManyFrames { n: 12, max: hdr::MAX_FRAMES }.to_string()), format!("12 Aufnahmen: höchstens {} möglich", hdr::MAX_FRAMES));
         // German messages of the layers below stay (and go through the dictionary in other languages)
         assert_eq!(reason_text("Quelle fehlt: A.CR2, B.CR2"), "Quelle fehlt: A.CR2, B.CR2");
-        assert!(failure_text(&mismatch).ends_with("andere Kamera oder Sensorgröße"));
+        assert!(failure_text(Kind::Hdr, &mismatch).ends_with("andere Kamera oder Sensorgröße"));
     }
 
     /// The plausibility check before any computation: number, kind, camera and size, exposure spread, reachable.
@@ -1493,8 +1637,9 @@ mod tests {
         };
         let req = request(vec![mk("b.CR2", 0.04), mk("a.CR2", 0.01), mk("c.CR2", 0.16)]).unwrap();
         assert_eq!(req.rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), vec!["a.CR2", "b.CR2", "c.CR2"]);
-        assert_eq!(req.settings, hdr::Settings::new_merge());
-        assert!(req.settings.align && req.settings.ghost == hdr::ghost::Level::Standard && req.settings.output == hdr::fusion::Output::Linear);
+        let Recipe::Hdr(s) = &req.recipe else { panic!("{:?}", req.recipe) };
+        assert_eq!(*s, hdr::Settings::new_merge());
+        assert!(s.align && s.ghost == hdr::ghost::Level::Standard && s.output == hdr::fusion::Output::Linear);
         assert!(request(vec![mk("a.CR2", 0.01)]).is_err());
         sysdirs::vfs::remove_dir_all(dir).ok();
     }
@@ -1505,7 +1650,7 @@ mod tests {
     #[test]
     fn question_answers() {
         use dialog::Answer::*;
-        let req = || Request { rows: vec![row("a", 0.01), row("b", 0.04)], settings: hdr::Settings::default(), stack: true, keyword: String::new() };
+        let req = || Request { rows: vec![row("a", 0.01), row("b", 0.04)], recipe: Recipe::Hdr(hdr::Settings::default()), stack: true, keyword: String::new() };
         let doubt = Question::Doubt { req: req(), why: crate::library_ui::Doubt::Gap(600) };
         assert!(decide(&doubt, Open, false).is_none(), "still asking");
         assert!(matches!(decide(&doubt, Cancel, false), Some(Next::Nothing)), "cancelled: nothing is created");
@@ -1525,7 +1670,7 @@ mod tests {
         assert!(matches!(decide(&left, Cancel, false), Some(Next::Nothing)));
         let sel = Question::Selection { req: req(), outside: "X.CR2".into() };
         assert!(matches!(decide(&sel, Primary, false), Some(Next::Continue { from: Check::Doubt, outside: None, .. })));
-        assert!(matches!(decide(&Question::Refused("x".into()), Cancel, false), Some(Next::Nothing)));
+        assert!(matches!(decide(&Question::Refused(Kind::Hdr, "x".into()), Cancel, false), Some(Next::Nothing)));
         assert!(Check::Exists < Check::Selection && Check::Selection < Check::Doubt && Check::Doubt < Check::Start);
         assert_eq!(crate::library_ui::Doubt::Gap(600).text(), "Zwischen zwei Aufnahmen liegen 10 Minuten.");
     }
@@ -1571,12 +1716,19 @@ static CHECKED: AtomicBool = AtomicBool::new(false);
 /// The tool "Zusammenfügen" should open with the next merged photo shown (set when a merge was started).
 static OPEN_TOOL: AtomicBool = AtomicBool::new(false);
 
+/// "Alle Reihen zusammenfügen …": the merge area opens over the selection.
+static OPEN_AREA: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn open_area_next() {
+    OPEN_AREA.store(true, Ordering::Relaxed);
+}
+
 pub(crate) fn open_tool_next() {
     OPEN_TOOL.store(true, Ordering::Relaxed);
 }
 
 /// Photos the library's context menu asked to merge (taken by the app in the next frame).
-static ASKED: Mutex<Option<Vec<SourceRow>>> = Mutex::new(None);
+static ASKED: Mutex<Option<(Kind, Vec<SourceRow>)>> = Mutex::new(None);
 
 /// The checks before a merge, in this order; each one may ask, the answer goes on with the next one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -1604,7 +1756,7 @@ pub(crate) enum Question {
     /// the photos do not look like one exposure bracket
     Doubt { req: Request, why: crate::library_ui::Doubt },
     /// the merge is not possible: why
-    Refused(String),
+    Refused(Kind, String),
 }
 
 /// What an answer asks the app to do.
@@ -1643,7 +1795,7 @@ pub(crate) fn decide(q: &Question, answer: dialog::Answer, extra: bool) -> Optio
             Question::LeftOut { req, outside, .. } => Next::Continue { req: req.clone(), outside: outside.clone(), from: Check::Exists },
             Question::Selection { req, .. } => Next::Continue { req: req.clone(), outside: None, from: Check::Doubt },
             Question::Doubt { req, .. } => Next::Continue { req: req.clone(), outside: None, from: Check::Start },
-            Question::Refused(_) => Next::Nothing,
+            Question::Refused(..) => Next::Nothing,
         }),
     }
 }
@@ -1655,7 +1807,11 @@ fn names(req: &Request) -> String {
 
 /// Show the question; returns the answer and whether "Trotzdem neues HDR" was clicked.
 fn show_question(ctx: &egui::Context, q: &Question) -> (dialog::Answer, bool) {
-    let title = crate::tr("HDR zusammenfügen");
+    let kind = match q {
+        Question::Exists { req, .. } | Question::LeftOut { req, .. } | Question::Selection { req, .. } | Question::Doubt { req, .. } => req.recipe.kind(),
+        Question::Refused(kind, _) => *kind,
+    };
+    let title = kind.command();
     match q {
         Question::Exists { req, name, part, .. } => dialog::show_extra(
             ctx,
@@ -1663,15 +1819,22 @@ fn show_question(ctx: &egui::Context, q: &Question) -> (dialog::Answer, bool) {
             title,
             dialog::WIDTH,
             |ui| {
-                if *part {
-                    dialog::text(ui, &crate::trf!("Die gewählten Aufnahmen gehören schon zum HDR {a} – ein HDR wird nie selbst zur Quelle.", a = name));
-                } else {
-                    dialog::text(ui, &crate::trf!("Aus diesen Aufnahmen gibt es schon ein HDR: {a}.", a = name));
-                }
+                dialog::text(
+                    ui,
+                    &match (kind, *part) {
+                        (Kind::Hdr, true) => crate::trf!("Die gewählten Aufnahmen gehören schon zum HDR {a} – ein HDR wird nie selbst zur Quelle.", a = name),
+                        (Kind::Hdr, false) => crate::trf!("Aus diesen Aufnahmen gibt es schon ein HDR: {a}.", a = name),
+                        (Kind::Focus, true) => crate::trf!("Die gewählten Aufnahmen gehören schon zu {a}.", a = name),
+                        (Kind::Focus, false) => crate::trf!("Aus diesen Aufnahmen gibt es schon einen Fokus-Stapel: {a}.", a = name),
+                    },
+                );
                 dialog::hint(ui, &names(req));
             },
             dialog::Buttons::confirm(crate::tr("Öffnen"), true),
-            Some(crate::tr("Trotzdem neues HDR")),
+            Some(match kind {
+                Kind::Hdr => crate::tr("Trotzdem neues HDR"),
+                Kind::Focus => crate::tr("Trotzdem neu"),
+            }),
         ),
         Question::Selection { req, outside } => {
             let a = dialog::show(
@@ -1694,10 +1857,23 @@ fn show_question(ctx: &egui::Context, q: &Question) -> (dialog::Answer, bool) {
                 title,
                 dialog::WIDTH,
                 |ui| {
-                    dialog::text(ui, &crate::trf!("Schon zusammengefügt, wird nicht verwendet: {a}. Aus diesen {n} Aufnahmen ein neues HDR zusammenfügen?", a = left, n = req.rows.len()));
+                    let n = req.rows.len();
+                    dialog::text(
+                        ui,
+                        &match kind {
+                            Kind::Hdr => crate::trf!("Schon zusammengefügt, wird nicht verwendet: {a}. Aus diesen {n} Aufnahmen ein neues HDR zusammenfügen?", a = left, n = n),
+                            Kind::Focus => crate::trf!("Schon zusammengefügt, wird nicht verwendet: {a}. Aus diesen {n} Aufnahmen einen Fokus-Stapel zusammenfügen?", a = left, n = n),
+                        },
+                    );
                     dialog::hint(ui, &names(req));
                 },
-                dialog::Buttons::confirm(crate::tr("Neues HDR"), true),
+                dialog::Buttons::confirm(
+                    match kind {
+                        Kind::Hdr => crate::tr("Neues HDR"),
+                        Kind::Focus => crate::tr("Zusammenfügen"),
+                    },
+                    true,
+                ),
             );
             (a, false)
         }
@@ -1708,7 +1884,13 @@ fn show_question(ctx: &egui::Context, q: &Question) -> (dialog::Answer, bool) {
                 title,
                 dialog::WIDTH,
                 |ui| {
-                    dialog::text(ui, crate::tr("Diese Fotos sehen nicht nach einer Belichtungsreihe aus. Trotzdem zusammenfügen?"));
+                    dialog::text(
+                        ui,
+                        match kind {
+                            Kind::Hdr => crate::tr("Diese Fotos sehen nicht nach einer Belichtungsreihe aus. Trotzdem zusammenfügen?"),
+                            Kind::Focus => crate::tr("Diese Fotos sehen nicht nach einer Fokusreihe aus. Trotzdem zusammenfügen?"),
+                        },
+                    );
                     dialog::hint(ui, &why.text());
                     dialog::hint(ui, &names(req));
                 },
@@ -1716,8 +1898,8 @@ fn show_question(ctx: &egui::Context, q: &Question) -> (dialog::Answer, bool) {
             );
             (a, false)
         }
-        Question::Refused(why) => {
-            let a = dialog::show(ctx, "hdr-refused", crate::tr("HDR nicht möglich"), dialog::WIDTH, |ui| dialog::text(ui, why), dialog::Buttons::close());
+        Question::Refused(_, why) => {
+            let a = dialog::show(ctx, "hdr-refused", kind.not_possible(), dialog::WIDTH, |ui| dialog::text(ui, why), dialog::Buttons::close());
             (a, false)
         }
     }
@@ -1736,8 +1918,8 @@ fn debounced() -> bool {
 }
 
 /// "HDR zusammenfügen …" from a place without the app at hand (context menu of the grid, test hook).
-pub(crate) fn ask(rows: Vec<SourceRow>) {
-    *ASKED.lock().unwrap_or_else(|e| e.into_inner()) = Some(rows);
+pub(crate) fn ask(kind: Kind, rows: Vec<SourceRow>) {
+    *ASKED.lock().unwrap_or_else(|e| e.into_inner()) = Some((kind, rows));
 }
 
 impl crate::App {
@@ -1746,8 +1928,13 @@ impl crate::App {
     /// Merges with the standard settings; asks first when an HDR of these frames exists, when the selection does not
     /// hold the photo at hand, or when the photos do not look like one bracket. A refusal says why in a dialog.
     pub(crate) fn open_hdr(&mut self) {
+        self.merge_command(Kind::Hdr);
+    }
+
+    /// "HDR zusammenfügen …" or "Fokus-Stapel …" (see [`Self::open_hdr`]).
+    pub(crate) fn merge_command(&mut self, kind: Kind) {
         let image = if self.in_grid() { None } else { self.current.as_ref().and_then(|c| self.entries.get(c.index)).map(|e| e.image) };
-        match self.lib.hdr_pick(image) {
+        match self.lib.merge_pick(kind, image) {
             crate::library_ui::library_hdr::Pick::Open(image) => {
                 if debounced() {
                     self.open_merge(image);
@@ -1759,11 +1946,11 @@ impl crate::App {
                 self.library_actions(actions);
                 self.status = crate::tr("SFD-Aufnahme").to_string();
             }
-            crate::library_ui::library_hdr::Pick::Merge(rows) => self.start_hdr_with(rows, None),
-            crate::library_ui::library_hdr::Pick::Selection(rows, outside) => self.start_hdr_with(rows, Some(outside)),
+            crate::library_ui::library_hdr::Pick::Merge(rows) => self.start_hdr_with(kind, rows, None),
+            crate::library_ui::library_hdr::Pick::Selection(rows, outside) => self.start_hdr_with(kind, rows, Some(outside)),
             crate::library_ui::library_hdr::Pick::LeavesOut { rows, left, own, outside } => {
                 if debounced() {
-                    self.hdr_leaves_out(rows, left, own, outside);
+                    self.hdr_leaves_out(kind, rows, left, own, outside);
                 }
             }
         }
@@ -1772,13 +1959,13 @@ impl crate::App {
     /// The selection holds merged photos besides ordinary ones (see `Pick::LeavesOut`): never silently left out. A
     /// merged photo whose frames these are is offered to open (like an HDR of exactly these frames); otherwise the
     /// question names the photos left out before merging the others.
-    pub(crate) fn hdr_leaves_out(&mut self, rows: Vec<SourceRow>, left: Vec<(i64, String)>, own: Option<i64>, outside: Option<String>) {
-        let Some(Parked::LeavesOut { rows, left, own, outside }) = park_unless_known(Parked::LeavesOut { rows, left, own, outside }) else { return };
+    pub(crate) fn hdr_leaves_out(&mut self, kind: Kind, rows: Vec<SourceRow>, left: Vec<(i64, String)>, own: Option<i64>, outside: Option<String>) {
+        let Some(Parked::LeavesOut { rows, left, own, outside, .. }) = park_unless_known(Parked::LeavesOut { kind, rows, left, own, outside }) else { return };
         let left_names = left.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>().join(", ");
         let own = own.and_then(|o| left.iter().find(|(b, _)| *b == o).cloned());
-        match request(rows) {
+        match request_of(kind, rows) {
             Ok(req) => {
-                if let Some((image, name)) = self.lib.existing_merge(&req.rows) {
+                if let Some((image, name)) = self.lib.existing_merge(kind, &req.rows) {
                     return ask_question(Question::Exists { req, outside, image, name, part: false });
                 }
                 match own {
@@ -1789,28 +1976,28 @@ impl crate::App {
             // nothing new can be merged: the HDR these frames belong to opens; otherwise why, naming what was left out
             Err(why) => match own {
                 Some((image, _)) => self.open_merge(image),
-                None => ask_question(Question::Refused(format!("{why} {}", crate::trf!("Schon zusammengefügt, nicht als Quelle verwendet: {a}.", a = left_names)))),
+                None => ask_question(Question::Refused(kind, format!("{why} {}", crate::trf!("Schon zusammengefügt, nicht als Quelle verwendet: {a}.", a = left_names)))),
             },
         }
     }
 
     /// Start the merge of these photos (context menu, test hook; see [`request`]).
-    pub(crate) fn start_hdr(&mut self, rows: Vec<SourceRow>) {
-        self.start_hdr_with(rows, None);
+    pub(crate) fn start_hdr(&mut self, kind: Kind, rows: Vec<SourceRow>) {
+        self.start_hdr_with(kind, rows, None);
     }
 
-    fn start_hdr_with(&mut self, rows: Vec<SourceRow>, outside: Option<String>) {
+    fn start_hdr_with(&mut self, kind: Kind, rows: Vec<SourceRow>, outside: Option<String>) {
         if !debounced() {
             return;
         }
-        let Some(Parked::Start { rows, outside }) = park_unless_known(Parked::Start { rows, outside }) else { return };
-        self.hdr_start_checked(rows, outside);
+        let Some(Parked::Start { rows, outside, .. }) = park_unless_known(Parked::Start { kind, rows, outside }) else { return };
+        self.hdr_start_checked(kind, rows, outside);
     }
 
-    fn hdr_start_checked(&mut self, rows: Vec<SourceRow>, outside: Option<String>) {
-        match request(rows) {
+    fn hdr_start_checked(&mut self, kind: Kind, rows: Vec<SourceRow>, outside: Option<String>) {
+        match request_of(kind, rows) {
             Ok(req) => self.hdr_next(req, outside, Check::Exists),
-            Err(why) => ask_question(Question::Refused(why)),
+            Err(why) => ask_question(Question::Refused(kind, why)),
         }
     }
 
@@ -1818,7 +2005,7 @@ impl crate::App {
     /// the merge starts.
     pub(crate) fn hdr_next(&mut self, req: Request, outside: Option<String>, from: Check) {
         if from <= Check::Exists {
-            if let Some((image, name)) = self.lib.existing_merge(&req.rows) {
+            if let Some((image, name)) = self.lib.existing_merge(req.recipe.kind(), &req.rows) {
                 return ask_question(Question::Exists { req, outside, image, name, part: false });
             }
         }
@@ -1829,25 +2016,23 @@ impl crate::App {
         }
         // photos far apart in time or of different subjects: asked first (not refused – it may be meant)
         if from <= Check::Doubt {
-            if let Some(why) = self.lib.hdr_doubt(&req.rows) {
+            if let Some(why) = self.lib.merge_doubt(req.recipe.kind(), &req.rows) {
                 return ask_question(Question::Doubt { req, why });
             }
         }
-        open_tool_next();
-        self.lib.start_merge(req);
+        // a focus stack asked for in the grid is made beside whatever goes on there; a bracket opens as before
+        let after = if self.in_grid() && req.recipe.kind() == Kind::Focus { After::Grid } else { After::Show };
+        if after == After::Show {
+            // (back leads to the grid it was asked for in, not to the photo on the way)
+            self.merge_area.ahead = self.in_grid().then(|| self.merge_back_note());
+            open_tool_next();
+        }
+        self.lib.start_merge(req, after);
     }
 
-    /// Open an existing merged photo in Develop with the tool "Zusammenfügen".
+    /// Open an existing merged photo in the merge area.
     pub(crate) fn open_merge(&mut self, image: i64) {
-        let shown = self.current.as_ref().and_then(|c| self.entries.get(c.index)).map(|e| e.image);
-        if !self.in_grid() && shown == Some(image) {
-            self.tool_open = Some(crate::workspace::ToolTab::Merge);
-            return;
-        }
-        let mut actions = Vec::new();
-        self.lib.show_merge(image, &mut actions);
-        open_tool_next();
-        self.library_actions(actions);
+        self.look_into_merged(image, None);
     }
 
     /// Each frame: what the merge jobs delivered (grid previews, pixels of the open photo, success, failure).
@@ -1860,22 +2045,18 @@ impl crate::App {
         let gave_up = state == Reach::Checking && since.elapsed() >= REACH_GIVE_UP;
         if state == Reach::Checking && !gave_up {
             drop(g);
-            if let Some(t) = checking_text() {
-                self.status = t;
-            }
             ctx.request_repaint_after(std::time::Duration::from_millis(500));
             return;
         }
         let (p, _) = g.take().expect("parked");
         drop(g);
-        self.status.clear();
         if gave_up {
             let name = p.rows().iter().find(|r| crate::path_check::peek(&r.path, crate::path_check::Kind::File).is_none()).map(|r| r.name.clone()).unwrap_or_default();
-            return ask_question(Question::Refused(crate::trf!("{a} antwortet nicht (Netzlaufwerk?). Später noch einmal versuchen.", a = name)));
+            return ask_question(Question::Refused(p.kind(), crate::trf!("{a} antwortet nicht (Netzlaufwerk?). Später noch einmal versuchen.", a = name)));
         }
         match p {
-            Parked::Start { rows, outside } => self.hdr_start_checked(rows, outside),
-            Parked::LeavesOut { rows, left, own, outside } => self.hdr_leaves_out(rows, left, own, outside),
+            Parked::Start { kind, rows, outside } => self.hdr_start_checked(kind, rows, outside),
+            Parked::LeavesOut { kind, rows, left, own, outside } => self.hdr_leaves_out(kind, rows, left, own, outside),
         }
     }
 
@@ -1887,12 +2068,12 @@ impl crate::App {
             self.lib.run_merge_removals();
         }
         let asked = ASKED.lock().unwrap_or_else(|e| e.into_inner()).take();
-        if let Some(rows) = asked {
-            self.start_hdr(rows);
+        if let Some((kind, rows)) = asked {
+            self.start_hdr(kind, rows);
         }
         self.hdr_take_parked(ctx);
-        if let Some(reqs) = crate::hdr_batch::show(ctx) {
-            self.lib.start_merge_batch(reqs);
+        if OPEN_AREA.swap(false, Ordering::Relaxed) && (!self.switch_area(crate::area_nav::Area::Merge) || self.merge_overview_shown()) {
+            self.status = crate::tr("In der Auswahl sind keine Reihen.").to_string();
         }
         let question = QUESTION.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if let Some(q) = question {
@@ -1907,9 +2088,9 @@ impl crate::App {
             }
         }
         // a merge just started: Develop with the tool open, as soon as the new photo is the shown one
-        if OPEN_TOOL.load(Ordering::Relaxed) && self.merge_info().is_some() {
+        if OPEN_TOOL.load(Ordering::Relaxed) && !self.in_grid() && self.merge_info().is_some() && self.active_merged().is_some() {
             OPEN_TOOL.store(false, Ordering::Relaxed);
-            self.tool_open = Some(crate::workspace::ToolTab::Merge);
+            self.switch_area(crate::area_nav::Area::Merge);
         }
         self.merge_update_step(ctx);
         // once per start: merged photos without a stored grid preview get it from the cached merge preview (a few ms
@@ -1924,12 +2105,8 @@ impl crate::App {
                         if !rawdev::merged::preview_cached(&src.key) {
                             continue;
                         }
-                        let (Some(meta), Some(pv)) = (rawdev::merged::read_meta(&src.key), rawdev::merged::read_preview(&src.key)) else { continue };
-                        let settings = develop_settings(file);
-                        if let Ok(img) = pool().install(|| rawdev::merged::render_preview_with(&src.reference(), &pv, &meta, &settings)) {
-                            if let Some(rgb) = image::RgbImage::from_raw(img.width as u32, img.height as u32, img.to_rgb8()) {
-                                push(Event::Thumbnail { file, key: src.key.clone(), img: rgb });
-                            }
+                        if let Some(img) = tile(&src, &develop_settings(file)) {
+                            push(Event::Thumbnail { file, key: src.key.clone(), img });
                         }
                     }
                 });
@@ -1946,7 +2123,13 @@ impl crate::App {
                         library::preview::set_merge_result(file);
                         if let Some(image) = self.lib.image_of_file(file) {
                             self.lib.store_developed(ctx, image, img, None, true, false);
+                            self.lib.copies_of_merged(file).map_or((), |(src, copies)| renew_copies(src, copies));
                         }
+                    }
+                }
+                Event::CopyThumbnail { file, image, key, img } => {
+                    if wanted(file).is_none_or(|w| w.key == key) && self.lib.has_merged_file(file) {
+                        self.lib.store_developed(ctx, image, img, None, true, false);
                     }
                 }
                 Event::Done { text, file, created } => {
@@ -1965,7 +2148,7 @@ impl crate::App {
                         self.history.forget_path(&path);
                     }
                 }
-                Event::Failed { text, removed, file, ticket } => {
+                Event::Failed { text, cancelled, removed, file, ticket } => {
                     crate::hdr_paint::recipe_changed();
                     if removed {
                         self.lib.merge_removed_back(file);
@@ -1974,12 +2157,12 @@ impl crate::App {
                     self.library_actions(a);
                     // (only the result of that job: a newer change of the photo stays wanted)
                     unwant_change(file, ticket);
-                    if text == crate::tr("HDR abgebrochen") {
+                    if let Some(kind) = cancelled {
                         // a new merge cancelled before it showed anything leaves the library again: said so
                         // (as a message that stays a moment: the status line is taken over at once by the photo opening
                         // in its place)
                         if removed {
-                            self.notes.complete("HDR abgebrochen und entfernt (Quellen bleiben)", now, None);
+                            self.notes.complete(kind.cancelled_and_gone(), now, None);
                         } else {
                             self.status = text;
                         }
@@ -2008,7 +2191,7 @@ impl crate::App {
                         self.lib.merge_removed();
                     }
                     if cancelled {
-                        self.status = crate::tr("HDR abgebrochen").to_string();
+                        self.status = crate::tr("Zusammenfügen abgebrochen").to_string();
                     }
                     // a ⌘Z of the batch that waited for its end is carried out now
                     self.lib.merge_batch_ended();

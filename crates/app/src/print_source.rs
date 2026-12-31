@@ -1,10 +1,10 @@
 //! The developed photo a print job makes its cells from, at the size the cells need.
 //!
 //! A photo whose cells are small on paper (a contact sheet: 35 × 43 mm at 300 ppi are about 420 × 500 pixels) is
-//! developed from its preview stage ([`engine::jobs::render_for_output_small`]: the stages of the full development at
+//! developed from its preview stage ([`engine::picture::Size::Fitted`]: the stages of the full development at
 //! the size of the fitted view, a large JPEG decoded at a reduced size) – when that image is at least
 //! [`OVERSAMPLING`] times as large as its largest cell needs. Every other photo (one or a few photos per page, Sigma
-//! photos, heavy crops) is developed in full resolution through the export's rendering, as before. Small developments
+//! photos, heavy crops) is developed in full resolution, with the values of its exported file ([`Output::for_print`]). Small developments
 //! take little memory and run several at a time ([`in_parallel`]); full developments one at a time ([`FullTurn`]).
 //!
 //! `GRAINEO_PRINT_FULL=1` (own data folder): every photo in full resolution, one at a time, as up to 1.12.0
@@ -17,6 +17,8 @@ use print::layout::Layout;
 use print::raster::targets;
 use print::template::Template;
 use print::Image16;
+
+use engine::picture::{Output, Quality, Refused, Size};
 
 use crate::print_job::{JobPhoto, Request};
 
@@ -97,21 +99,31 @@ fn checked(p: &JobPhoto, img: develop::Rgb16) -> Result<Image16, String> {
     Ok(Image16 { width: img.width, height: img.height, data: img.data })
 }
 
-/// The photo developed in full resolution through the export's rendering. Sigma photos take the exact base (from the
-/// disk cache, computed if missing), the same result as the developed photo and the export at best quality; other
-/// cameras and non-RAW files ignore the engine.
+/// The picture of the photo for its cells: exact, in the page's colour space, through the acceptance point of the files.
+/// On an sRGB page it is the picture of the 16-bit sRGB file; on others the one of the file in that space.
+/// Sigma photos take the exact base (from the disk cache, computed if missing).
+fn picture(p: &JobPhoto, t: &Template, size: Size, space: graineo_color::Space, keep_going: &(dyn Fn() -> bool + Sync)) -> Result<Result<Image16, String>, Refused> {
+    let src = match output_source(p, t) {
+        Ok(src) => src,
+        Err(e) => return Ok(Err(e)),
+    };
+    let img = engine::picture::render_output(&src, size, Quality::Exact, Output::for_print(space), keep_going)?.into_rgb16()?;
+    Ok(checked(p, img))
+}
+
+fn refused(p: &JobPhoto, e: Refused) -> String {
+    named(p, crate::show_text(&e.message()))
+}
+
 fn full_size(p: &JobPhoto, t: &Template, space: graineo_color::Space, keep_going: &(dyn Fn() -> bool + Sync)) -> Result<Image16, String> {
-    let src = output_source(p, t)?;
-    let img = engine::jobs::render_for_output(&src, develop::export::Engine::Spp, space, keep_going).map_err(|e| named(p, e))?;
-    checked(p, img)
+    picture(p, t, Size::Full, space, keep_going).map_err(|e| refused(p, e))?
 }
 
 /// The photo developed from its preview stage. `None`: no such way for this photo.
-fn small(p: &JobPhoto, t: &Template, space: graineo_color::Space, keep_going: &dyn Fn() -> bool) -> Result<Option<Image16>, String> {
-    let src = output_source(p, t)?;
-    match engine::jobs::render_for_output_small(&src, space, keep_going).map_err(|e| named(p, e))? {
-        Some(img) => checked(p, img).map(Some),
-        None => Ok(None),
+fn small(p: &JobPhoto, t: &Template, space: graineo_color::Space, keep_going: &(dyn Fn() -> bool + Sync)) -> Result<Option<Image16>, String> {
+    match picture(p, t, Size::Fitted, space, keep_going) {
+        Err(Refused::NoWay(_)) => Ok(None),
+        r => r.map_err(|e| refused(p, e))?.map(Some),
     }
 }
 

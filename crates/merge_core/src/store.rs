@@ -39,17 +39,26 @@ pub fn quantize(m: &mut Merged) {
 /// Write `m` to `path` atomically (temporary file of this writer alone, then rename). Nothing is left behind when
 /// writing fails.
 pub fn write(path: &Path, m: &Merged) -> std::io::Result<()> {
+    write_while(path, m, &|_| true)
+}
+
+/// Compressed between two looks at whether to go on (bytes).
+const PIECE: usize = 1 << 20;
+
+/// [`write`] that gives up with an error once `goes_on` (told how much is done, 0 … 1) says no: compressing a full
+/// resolution takes seconds.
+pub fn write_while(path: &Path, m: &Merged, goes_on: &dyn Fn(f32) -> bool) -> std::io::Result<()> {
+    use rayon::prelude::*;
     let n = m.w * m.h;
     let mut planes = vec![0u8; n * 6];
-    for c in 0..3 {
-        for (i, p) in m.px.iter().enumerate() {
+    planes.par_chunks_mut(n.max(1)).enumerate().for_each(|(k, plane)| {
+        for (o, p) in plane.iter_mut().zip(&m.px) {
             // signed: values below black (noise around zero) are kept, so the mean of deep shadows stays where the
             // merge put it – cut off at zero the shadows of a cached merge would come out brighter than computed
-            let b = to_half(p[c]).to_bits();
-            planes[(2 * c) * n + i] = (b >> 8) as u8;
-            planes[(2 * c + 1) * n + i] = b as u8;
+            let b = to_half(p[k / 2]).to_bits();
+            *o = if k % 2 == 0 { b >> 8 } else { b } as u8;
         }
-    }
+    });
     let mut head = Vec::with_capacity(64);
     head.extend_from_slice(MAGIC);
     head.extend_from_slice(&(m.w as u32).to_le_bytes());
@@ -57,14 +66,28 @@ pub fn write(path: &Path, m: &Merged) -> std::io::Result<()> {
     for v in m.noise.a.iter().chain(m.noise.b.iter()) {
         head.extend_from_slice(&v.to_le_bytes());
     }
-    let tmp = tmp_path(path);
-    let done = (|| {
-        let f = sysdirs::vfs::File::create(&tmp)?;
-        let mut f = std::io::BufWriter::new(f);
+    replace(path, |f| {
         f.write_all(&head)?;
         let mut z = ZlibEncoder::new(f, Compression::fast());
-        z.write_all(&planes)?;
-        z.finish()?.flush()?;
+        for (k, piece) in planes.chunks(PIECE).enumerate() {
+            if !goes_on((k * PIECE) as f32 / planes.len() as f32) {
+                return Err(std::io::Error::other("cancelled"));
+            }
+            z.write_all(piece)?;
+        }
+        z.finish().map(|_| ())
+    })
+}
+
+/// Write `path` atomically: `fill` writes to a temporary file of this writer alone, which then takes the name. Nothing
+/// is left behind when that fails.
+pub fn replace(path: &Path, fill: impl FnOnce(&mut dyn Write) -> std::io::Result<()>) -> std::io::Result<()> {
+    let tmp = tmp_path(path);
+    let done = (|| {
+        let mut f = std::io::BufWriter::new(sysdirs::vfs::File::create(&tmp)?);
+        fill(&mut f)?;
+        f.flush()?;
+        drop(f);
         sysdirs::vfs::rename(&tmp, path)
     })();
     if done.is_err() {

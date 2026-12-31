@@ -24,6 +24,7 @@
 //! Cost: `LEVELS` passes of 25 taps over three channels, linear in the pixels, no tiles; every pass is a
 //! fixed-window filter (suited to a later GPU version).
 
+use pools::compute_path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use rayon::prelude::*;
@@ -642,9 +643,11 @@ pub(crate) fn denoise_on(data: &mut [f32], w: usize, h: usize, white: f32, p: &P
     assert_eq!(data.len(), n * 3);
     let check = || if cancel.load(Ordering::Relaxed) { Err("cancelled".to_string()) } else { Ok(()) };
     // the whole stage on the card ([`crate::foveon_wavelet_gpu`]); `None`: the processor computes it below
-    if card && crate::foveon_wavelet_gpu::denoise(data, w, h, white, p, model, cancel).is_some() {
+    let stage = pools::Stage::SigmaNoise;
+    if card && compute_path::on_card(stage, || crate::foveon_wavelet_gpu::denoise(data, w, h, white, p, model, cancel)).is_some() {
         return Ok(Report::default());
     }
+    let _step = compute_path::on_processor(stage, (!card).then_some(compute_path::Cause::Planned("exact way chosen")));
     check()?;
     let mut lap = Lap::new();
     check()?;

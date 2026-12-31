@@ -61,6 +61,18 @@ impl Loaded {
         groups.into_iter().flat_map(|(g, v)| v.into_iter().map(move |b| (b, g))).collect()
     }
 
+    /// [`LibraryView::group_starts`] in this sequence.
+    fn starts(&self, images: impl IntoIterator<Item = i64>) -> Vec<Option<crate::grid_groups::GroupKey>> {
+        let mut before = Group::Lead;
+        images
+            .into_iter()
+            .map(|image| {
+                let group = self.group(image);
+                (std::mem::replace(&mut before, group) != group).then(|| self.key(image))
+            })
+            .collect()
+    }
+
     /// Group key of a tile for the headings and the jump bar.
     pub fn key(&self, image: i64) -> crate::grid_groups::GroupKey {
         use crate::grid_groups::GroupKey;
@@ -174,6 +186,16 @@ impl LibraryView {
         match seq.key(image) {
             crate::grid_groups::GroupKey::Chapter { id: Some(_), number, title } => Some((number, title)),
             _ => None,
+        }
+    }
+
+    /// For a list of photos in the order shown: the group (chapter, "Beiseite") that begins with each photo, for the
+    /// headings of a print and the title slides of a slideshow. `None`: the photo belongs to the group before it, or
+    /// it is one of the photos before the first chapter; all `None` in a view without chapters.
+    pub(crate) fn group_starts(&self, images: impl IntoIterator<Item = i64>) -> Vec<Option<crate::grid_groups::GroupKey>> {
+        match self.sequence().filter(|_| self.shows_chapters()) {
+            Some(seq) => seq.starts(images),
+            None => images.into_iter().map(|_| None).collect(),
         }
     }
 
@@ -310,6 +332,28 @@ mod tests {
         assert!(place_is_noop(&s, &set(&[2]), 2, true));
         assert!(!place_is_noop(&s, &set(&[2, 4]), 3, false), "scattered");
         assert!(!place_is_noop(&s, &set(&[2, 3]), 3, false), "two groups");
+    }
+
+    #[test]
+    fn a_group_starts_with_its_first_photo_in_the_list() {
+        use library::collection_sequence::Chapter;
+        let mut st = State { photos: (1..=7).map(|i| (i, i as f64, false)).collect(), ..State::default() };
+        st.chapters = vec![Chapter { id: 50, position: 3.0, title: "Berge".into() }, Chapter { id: 51, position: 5.0, title: String::new() }];
+        st.photos[3].2 = true;
+        let seq = Loaded::new(9, st);
+        let text = |images: &[i64]| -> Vec<(i64, String)> {
+            let starts = seq.starts(images.iter().copied());
+            images.iter().zip(starts).filter_map(|(b, k)| k.map(|k| (*b, k.text(false)))).collect()
+        };
+        let untitled = crate::trf!("Kapitel {a}", a = 2);
+        let aside = crate::tr("Beiseite").to_string();
+        assert_eq!(text(&[1, 2, 3, 5, 6, 7, 4]), [(3, "1 · Berge".to_string()), (5, untitled.clone()), (4, aside)], "the lead has none");
+        // a selection: the first photo chosen of each chapter
+        assert_eq!(text(&[2, 7]), [(7, untitled)]);
+        // reversed: the photos without a chapter come last and are told apart from the chapter before
+        assert_eq!(text(&[3, 1]).last().map(|x| x.0), Some(1));
+        let titles: Vec<_> = seq.starts([3, 5, 4]).into_iter().map(|k| k.and_then(|k| k.chapter_title())).collect();
+        assert_eq!(titles, [Some("Berge".to_string()), Some(crate::trf!("Kapitel {a}", a = 2)), None]);
     }
 
     #[test]

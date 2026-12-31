@@ -141,6 +141,7 @@ pub(super) fn show(app: &mut App, ui: &mut egui::Ui, response: &egui::Response) 
         let mut next = choice.apply(&settings);
         if next != settings {
             crate::history::hint(index, crate::history::Hint::film(&name, !matches!(choice, Choice::Film(_) | Choice::Recipe(..))));
+            app.note_recent_look(&name, &choice);
             rawdev::film_profiles::remember_reference(&mut next);
             app.entries[index].settings = next;
         }

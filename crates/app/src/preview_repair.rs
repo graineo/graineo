@@ -303,7 +303,7 @@ mod tests {
         set_for_test(&library, [("B7C-1".to_string(), Version { base: Base::Edited, time: 1, reshaped: false })].into());
         let ways = || {
             let s = develop::Settings::default();
-            [standard(&photo, 100), crate::large_preview::render(&photo, &s, 100), crate::photo_copy::develop_level(&photo, &s, false, 100, None)]
+            [standard(&photo, 100), crate::large_preview::render(&photo, &s, 100), crate::photo_copy::develop_level(&photo, &s, false, 100, None, &engine::live::Cancel::new())]
         };
         assert!(ways().iter().all(|r| r.is_err()), "the full version is not on this Mac");
         picture(library.join("resources/renders/B/B7C-1_1_201_a.jpeg"), [220, 0, 0]);

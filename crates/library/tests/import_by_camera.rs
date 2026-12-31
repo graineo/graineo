@@ -128,7 +128,7 @@ fn real_card_of_several_cameras() {
     eprintln!("camera table: {}", t.to_json());
     let target = dir.join("Bibliothek");
     std::fs::create_dir_all(&target).unwrap();
-    let at = library::import_steps::Placement { target: &target, by_date: true, pattern: "{Sensor}/{Camera}/{YYYY}{MM}{DD}", backup: None, camera: None, cameras: &t };
+    let at = library::import_steps::Placement { target: &target, by_date: true, pattern: "{Sensor}/{Camera}/{YYYY}{MM}{DD}", backup: None, camera: None, cameras: &t, naming: None };
     let o = library::import_overview::overview(&cands, &at, &|p| p.is_dir(), &AtomicBool::new(false)).unwrap();
     eprintln!("overview: {o:?}");
     let opt = options(&target, "{Sensor}/{Camera}/{YYYY}{MM}{DD}", t);

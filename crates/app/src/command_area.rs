@@ -25,6 +25,7 @@ pub(crate) fn policy(area: Area, cmd: Cmd) -> Policy {
         Area::Photos => Policy::Run,
         Area::Print => in_print(cmd),
         Area::Darkroom => in_darkroom(cmd),
+        Area::Merge => in_merge(cmd),
     }
 }
 
@@ -36,7 +37,7 @@ pub(crate) fn global(cmd: Cmd) -> bool {
     matches!(
         cmd,
         Settings | Quit | CheckUpdates | UiLarger | UiSmaller | UiReset | Shortcuts | ShowLogs | ReportBug | PerfReport | Support | About
-            | ClearBrowserData | Activities | BackgroundPause | Export | Navigator | AutoAdvance | ProofFull | ProofSrgb | ProofP3
+            | ClearBrowserData | Activities | BackgroundPause | SecondWindow | SecondWindowHold | Export | Navigator | AutoAdvance | ProofFull | ProofSrgb | ProofP3
             | ProofAdobe | ProofProPhoto | ProofToggle | GamutWarning | ResetAllToolLayouts | ToolsAllRight | ClearRecent | CopyPhoto
             | ShowInFinder | WindowFullScreen
     )
@@ -48,10 +49,10 @@ pub(crate) fn changes_photos(cmd: Cmd) -> bool {
     use Cmd::*;
     matches!(
         cmd,
-        VirtualCopy | MergeHdr | RereadMetadata | StackReview | StackGroup | StackDissolve | StackToggleAll | StackAcceptAll | DeleteRejected
+        VirtualCopy | MergeHdr | MergeFocus | RereadMetadata | StackReview | StackGroup | StackDissolve | StackCover | StackToggleAll | StackAcceptAll | DeleteRejected
             | TrashSelected | RemoveFromCollection | OrderFirst | OrderEarlier | OrderLater | OrderRowUp | OrderRowDown | OrderLast | OrderLift
-            | OrderDrop | OrderChapter | OrderAside | OrderUnaside | Undo | Redo | CopySettings | PasteSettings | CopyMetadata | PasteMetadata
-            | TransferSettings | ResetSettings | AutoTone | ApplyToAll | Crop | RotateLeft | RotateRight | Pick | Reject | Unflag | SelectAll
+            | OrderDrop | OrderChapter | OrderAside | OrderUnaside | Undo | Redo | CopySettings | PasteSettings | CopyMetadata | PasteMetadata | MetadataTemplates
+            | TransferSettings | ResetSettings | AutoTone | ApplyToAll | Crop | RotateLeft | RotateRight | Pick | Reject | Unflag | SelectAll | SelectPicked
             | SelectNone | Slideshow
     )
 }
@@ -66,7 +67,7 @@ fn library_only(cmd: Cmd) -> bool {
     use Cmd::*;
     matches!(
         cmd,
-        NewCollection | NewSmartCollection | NewCollectionSet | ManageImports | ArrangeKeywords | StackReview | StackGroup | StackDissolve
+        NewCollection | NewSmartCollection | NewCollectionSet | ManageImports | ArrangeKeywords | StackReview | StackGroup | StackDissolve | StackCover
             | JumpToSelection | ShowInLibrary | JumpBar | GroupHeads | StoryBand | OrderFirst | OrderEarlier | OrderLater | OrderRowUp | OrderRowDown | OrderLast | OrderLift | OrderDrop | OrderChapter | OrderAside | OrderUnaside
     )
 }
@@ -99,11 +100,35 @@ fn in_darkroom(cmd: Cmd) -> Policy {
     Policy::Run
 }
 
+/// Looking into a merged photo: what changes its development or marks it belongs to Develop. ⌘Z and ⇧⌘Z are the area's
+/// own (`merge_area.rs`).
+fn in_merge(cmd: Cmd) -> Policy {
+    use Cmd::*;
+    if global(cmd) || navigation(cmd) || matches!(cmd, Undo | Redo | Panels | FullPreview | FullPreviewScreen | Lights | Loupe100 | Slideshow) {
+        return Policy::Run;
+    }
+    if library_only(cmd) || matches!(cmd, Import | Lightroom | CaptureOne | OpenFolder | OpenRecent(_) | StackToggleAll | StackAcceptAll) {
+        return Policy::Leave;
+    }
+    Policy::Blocked
+}
+
 /// The current area for the menus (they are built before the app state is at hand): published once per frame.
 static AREA: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
 pub(crate) fn publish(area: Area) {
     AREA.store(Area::ALL.iter().position(|a| *a == area).unwrap_or(0) as u8, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Does the view show a photo flagged as picked ("Markierte auswählen")? Published with the area.
+static PICKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn publish_picked(any: bool) {
+    PICKED.store(any, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub(crate) fn picked() -> bool {
+    PICKED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 pub(crate) fn published() -> Area {
@@ -112,7 +137,7 @@ pub(crate) fn published() -> Area {
 
 /// Is `cmd` greyed in the menu now (it would do nothing in the area shown)?
 pub(crate) fn greyed(cmd: Cmd) -> bool {
-    policy(published(), cmd) == Policy::Blocked
+    policy(published(), cmd) == Policy::Blocked || (cmd == Cmd::SelectPicked && !picked())
 }
 
 #[cfg(test)]
@@ -133,7 +158,7 @@ mod tests {
         for cmd in [Undo, Redo, Crop, Compare, Before, Clipping, Loupe100, AutoTone, ResetSettings, PasteSettings, RotateLeft, Pick, Sensor, TabEdit, Slideshow, Panels, FullPreview, FullPreviewScreen, Lights] {
             assert_eq!(policy(Area::Print, cmd), Policy::Blocked, "{cmd:?}");
         }
-        for cmd in [ArrangeKeywords, NewCollection, StackGroup, StackDissolve, StackReview, Import, OpenFolder] {
+        for cmd in [ArrangeKeywords, NewCollection, StackGroup, StackDissolve, StackCover, StackReview, Import, OpenFolder] {
             assert_eq!(policy(Area::Print, cmd), Policy::Leave, "{cmd:?}");
         }
         for cmd in [Export, SelectAll, SelectNone, Grid, Develop, Darkroom, Print, Settings, Quit] {
@@ -155,12 +180,25 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_merge_area_blocks_what_changes_the_photo() {
+        use Cmd::*;
+        for cmd in [Crop, AutoTone, PasteSettings, ResetSettings, RotateLeft, Pick, Reject, Before, Compare, TabEdit, TabInfo, Sensor, VirtualCopy, TrashSelected] {
+            assert_eq!(policy(Area::Merge, cmd), Policy::Blocked, "{cmd:?}");
+        }
+        for cmd in [Undo, Redo, FullPreview, Panels, Grid, Develop, Darkroom, Print, Export] {
+            assert_eq!(policy(Area::Merge, cmd), Policy::Run, "{cmd:?}");
+        }
+        assert_eq!(policy(Area::Merge, StackGroup), Policy::Leave);
+    }
+
     /// Every menu command has an answer in every area, and a published area greys exactly the blocked ones.
     #[test]
     fn menu_greying_follows_the_table() {
         for area in Area::ALL {
             publish(area);
-            for cmd in crate::menu::all_commands() {
+            // ("Markierte auswählen" is greyed by the photos of the view as well)
+            for cmd in crate::menu::all_commands().into_iter().filter(|c| *c != Cmd::SelectPicked) {
                 assert_eq!(greyed(cmd), policy(area, cmd) == Policy::Blocked, "{area:?} {cmd:?}");
             }
         }

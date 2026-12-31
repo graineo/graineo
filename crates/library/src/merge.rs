@@ -1,4 +1,4 @@
-//! Merged photos (HDR from an exposure bracket).
+//! Merged photos (HDR from an exposure bracket, focus stacks).
 //!
 //! The result is a `file` row in the folder of the reference photo **without a file on disk** (status
 //! [`STATUS_VIRTUAL`]); its pixels live in the app cache and are recomputed from the sources when the cache is gone.
@@ -60,7 +60,7 @@ pub fn cache_key_for(r: &Recipe, c: &Connection, settings: &str) -> String {
     format!("{}{h:016x}", key_prefix(r.file))
 }
 
-pub use photo_meta::merge::{has_merge_name, key_prefix};
+pub use photo_meta::merge::{has_merge_name, key_prefix, kind_of_name, plain_stem, suffix, FOCUS, HDR};
 
 /// The library row of the source `s` as it is now: path, size, modification time. `None` when the row is gone or
 /// belongs to another photo by now (file ids are given again after the row with the highest id was deleted): the
@@ -83,8 +83,9 @@ pub fn source_row(s: &Source, c: &Connection) -> Option<(PathBuf, Option<i64>, O
 }
 
 /// Keys of the merge settings that do not change the pixels (the automatic tone of a linear merge only sets develop
-/// sliders): left out of the cache key, so changing them computes nothing again.
-const NOT_IN_KEY: &[&str] = &["auto_tone"];
+/// sliders, the places of a focus stack found good are only marks): left out of the cache key, so changing them
+/// computes nothing again.
+const NOT_IN_KEY: &[&str] = &["auto_tone", "checked"];
 
 /// The settings JSON as far as the pixels depend on it, always in the same normal form (keys sorted, no white space):
 /// the same pixel settings give the same key whether or not a key that changes no pixels stands beside them, and
@@ -167,6 +168,13 @@ pub fn all_virtual() -> Option<Vec<(i64, Vec<PathBuf>)>> {
 }
 
 
+/// Every merged photo of the library with its kind and the photos it is made of, by its file.
+pub fn all_sources(c: &Connection) -> R<Vec<(i64, String, Vec<Source>)>> {
+    let mut st = c.prepare_cached("SELECT file, kind, sources FROM merge WHERE state = 'virtual' ORDER BY file").map_err(e)?;
+    let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, String>(2)?))).map_err(e)?.collect::<rusqlite::Result<Vec<_>>>().map_err(e)?;
+    Ok(rows.into_iter().map(|(file, kind, sources)| (file, kind, serde_json::from_str(&sources).unwrap_or_default())).collect())
+}
+
 /// Is `path` the path a merged photo without a file is addressed by (thread's read connection)? Nothing may be
 /// written there: a real file at that path would be taken for the merged photo.
 pub fn is_virtual_path(path: &Path) -> bool {
@@ -206,10 +214,11 @@ pub struct Created {
     pub image: i64,
 }
 
-/// Free file name `<stem>-HDR.dng` (`-HDR-2.dng` … when taken) in a folder.
-fn free_name(c: &Connection, folder: i64, stem: &str) -> R<String> {
+/// Free file name `<stem>-HDR.dng` (`-HDR-2.dng` … when taken; the suffix of the kind) in a folder.
+fn free_name(c: &Connection, folder: i64, stem: &str, kind: &str) -> R<String> {
     for n in 1..1000 {
-        let name = if n == 1 { format!("{stem}-HDR.dng") } else { format!("{stem}-HDR-{n}.dng") };
+        let end = suffix(kind);
+        let name = if n == 1 { format!("{stem}{end}.dng") } else { format!("{stem}{end}-{n}.dng") };
         let taken: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM file WHERE folder = ?1 AND name = ?2)", params![folder, crate::nfc(&name)], |r| r.get(0)).map_err(e)?;
         if !taken {
             return Ok(crate::nfc(&name));
@@ -293,7 +302,7 @@ pub fn create_in(tx: &Connection, kind: &str, sources: &[i64], reference: usize,
     let rf = sources[reference];
     let (folder, name): (i64, String) = tx.query_row("SELECT folder, name FROM file WHERE id = ?1", [rf], |r| Ok((r.get(0)?, r.get(1)?))).map_err(e)?;
     let stem = name.rsplit_once('.').map_or(name.as_str(), |(s, _)| s).to_string();
-    let new_name = free_name(tx, folder, &stem)?;
+    let new_name = free_name(tx, folder, &stem, kind)?;
     // shooting data of the reference; exposure time/ISO left empty (a merge has no single exposure, and the series
     // detection must not take the result for one more bracket frame)
     // (its file and image id are never given to another photo: `file` and `image` give ids with AUTOINCREMENT,
@@ -305,6 +314,7 @@ pub fn create_in(tx: &Connection, kind: &str, sources: &[i64], reference: usize,
     )
     .map_err(e)?;
     let file = tx.last_insert_rowid();
+    crate::capture_detail::copy(tx, rf, file).map_err(e)?;
     // the import run of the reference: the merged photo belongs to the same import ("Zuletzt importiert")
     tx.execute(
         "INSERT INTO image(file, changed, run) VALUES(?1, ?2, (SELECT run FROM image WHERE file = ?3 ORDER BY id LIMIT 1))",
@@ -449,7 +459,7 @@ pub struct Work {
 /// The work stored for the merged file `file`.
 pub fn work(c: &Connection, file: i64) -> Work {
     let count = |v: &serde_json::Value, k: &str| v.get(k).and_then(|a| a.as_array()).map_or(0, |a| a.len());
-    let areas = recipe(c, file).and_then(|r| serde_json::from_str::<serde_json::Value>(&r.settings).ok()).map_or(0, |v| count(&v, "regions") + count(&v, "paint"));
+    let areas = recipe(c, file).and_then(|r| serde_json::from_str::<serde_json::Value>(&r.settings).ok()).map_or(0, |v| count(&v, "regions") + count(&v, "paint") + count(&v, "corrections"));
     let develop = c
         .prepare("SELECT settings FROM develop_state WHERE file = ?1 AND settings IS NOT NULL ORDER BY coalesce(settings_time, 0) DESC")
         .and_then(|mut st| st.query_map([file], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>())
@@ -551,7 +561,7 @@ pub fn follow_sources(tx: &Connection, folder: i64) -> R<usize> {
         let taken: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM file WHERE folder = ?1 AND name = ?2)", params![target, name], |r| r.get(0)).map_err(e)?;
         let new_name = if taken {
             let stem = name.rsplit_once('.').map_or(name.as_str(), |(s, _)| s);
-            free_name(tx, target, stem.strip_suffix("-HDR").unwrap_or(stem))?
+            free_name(tx, target, plain_stem(stem).unwrap_or(stem), &r.kind)?
         } else {
             name.clone()
         };
@@ -661,15 +671,15 @@ pub fn copy_from(src: &Connection, db: &Db) -> R<Copied> {
     Ok(out)
 }
 
-/// Merged files made of exactly these source files (in any order), oldest first: asked before a second merge of the
+/// Merged files of this kind made of exactly these source files (in any order), oldest first: asked before a second merge of the
 /// same frames. A recipe counts only while the rows of all its sources still are those photos ([`Source::row`]): after
 /// a source was deleted its file id may belong to another photo, which is not a frame of that merge.
-pub fn made_from(c: &Connection, files: &[i64]) -> Vec<i64> {
+pub fn made_from(c: &Connection, kind: &str, files: &[i64]) -> Vec<i64> {
     let mut want: Vec<i64> = files.to_vec();
     want.sort_unstable();
     want.dedup();
-    let Ok(mut st) = c.prepare_cached("SELECT file, sources FROM merge ORDER BY created, file") else { return Vec::new() };
-    let Ok(rows) = st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))) else { return Vec::new() };
+    let Ok(mut st) = c.prepare_cached("SELECT file, sources FROM merge WHERE kind = ?1 ORDER BY created, file") else { return Vec::new() };
+    let Ok(rows) = st.query_map([kind], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))) else { return Vec::new() };
     let rows: Vec<(i64, String)> = rows.flatten().collect();
     rows.into_iter()
         .filter(|(_, json)| {
@@ -870,10 +880,10 @@ mod tests {
         let c2 = create(&db, "hdr", &[1, 2], 1, "{}", 1).unwrap();
         let n2: String = db.conn.query_row("SELECT name FROM file WHERE id = ?1", [c2.file], |r| r.get(0)).unwrap();
         assert_eq!(n2, "IMG_2-HDR-2.dng");
-        // the merges of exactly these frames, in any order (before: a second HDR of the same frames unasked)
-        assert_eq!(made_from(&db.conn, &[3, 1, 2]), vec![c.file]);
-        assert_eq!(made_from(&db.conn, &[2, 1]), vec![c2.file]);
-        assert!(made_from(&db.conn, &[1, 3]).is_empty());
+        // the merges of exactly these frames, in any order (QA 1.5.0-test.5: a second HDR of the same frames unasked)
+        assert_eq!(made_from(&db.conn, HDR, &[3, 1, 2]), vec![c.file]);
+        assert_eq!(made_from(&db.conn, HDR, &[2, 1]), vec![c2.file]);
+        assert!(made_from(&db.conn, HDR, &[1, 3]).is_empty());
         // remove leaves the sources alone
         remove(&db, c.file).unwrap();
         assert!(recipe(&db.conn, c.file).is_none());
@@ -942,6 +952,8 @@ mod tests {
         let f2 = r#"{"reference":1,"output":"fusion","fusion_strength":0.7}"#;
         assert_ne!(cache_key_for(&r, &db.conn, f1), cache_key_for(&r, &db.conn, f2), "the fusion strength changes the pixels");
         std::fs::remove_dir_all(dir).ok();
+        // the places of a focus stack found good
+        assert_eq!(pixel_settings(r#"{"border":"crop"}"#), pixel_settings(r#"{"border":"crop","checked":[[0.5,0.25]]}"#));
     }
 
     #[test]
@@ -1028,7 +1040,7 @@ mod tests {
         assert_eq!(source_row(&recipe(&db.conn, c.file).unwrap().sources[2], &db.conn), None);
         // … and the other photo is no frame of that merge: not "made from these", not "used by a merge", and a change
         // of the frames that names the id takes the photo as it is now, not the record of the deleted one
-        assert!(made_from(&db.conn, &[1, 2, 3]).is_empty(), "the photo with the reused id is not a frame of the merge");
+        assert!(made_from(&db.conn, HDR, &[1, 2, 3]).is_empty(), "the photo with the reused id is not a frame of the merge");
         assert!(using_source(&db.conn, 3).is_empty());
         assert_eq!(using_source(&db.conn, 2), vec![c.file]);
         assert_eq!(count_using(&db.conn, &[3]), 0);
@@ -1037,7 +1049,7 @@ mod tests {
         let r = recipe(&db.conn, c.file).unwrap();
         assert_eq!((r.sources[2].path.as_str(), r.sources[2].size, r.sources[2].mtime), ("/fotos/reihe/Katze.JPG", Some(7), Some(8)));
         assert_eq!(r.sources[1].path, "/fotos/reihe/IMG_2.CR2", "a source that is still its photo keeps its record");
-        assert_eq!(made_from(&db.conn, &[1, 2, 3]), vec![c.file], "now it is made of these three");
+        assert_eq!(made_from(&db.conn, HDR, &[1, 2, 3]), vec![c.file], "now it is made of these three");
         std::fs::remove_dir_all(dir).ok();
     }
 

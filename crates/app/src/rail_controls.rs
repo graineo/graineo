@@ -25,6 +25,46 @@ impl App {
         ui.add_space(4.0);
     }
 
+    /// The button of the second window: bright while it is open.
+    pub(crate) fn second_window_button(&mut self, ui: &mut egui::Ui) {
+        let label = crate::rail_labels::on().then_some("2. Fenster");
+        let resp = lr::rail_switch_button(ui, lr::Icon::CopySimple, label, crate::second_window::is_on());
+        lr::tip_key(ui, &resp, "Zweites Fenster", "second_window");
+        if resp.clicked() {
+            self.toggle_second_window(ui.ctx());
+        }
+        let mode = self.second_window.mode();
+        let mut chosen = None;
+        let mut screen = None;
+        resp.context_menu(|ui| {
+            let screens = crate::external_screen::desktop();
+            lr::tool_menu(ui, 400.0, |ui, menu| {
+                for (m, name) in crate::second_window_mode::Mode::ALL {
+                    let key = if m == crate::second_window_mode::Mode::Hold { crate::shortcuts::display("second_window_hold") } else { String::new() };
+                    if menu.row(ui, None, None, &crate::tr(name), &key, mode == Some(m)) {
+                        chosen = Some(m);
+                        ui.close();
+                    }
+                }
+                if screens.len() > 1 {
+                    ui.separator();
+                    for s in &screens {
+                        if menu.row(ui, None, None, &s.name, "", self.second_window.screen() == Some(s.id)) {
+                            screen = Some(s.clone());
+                            ui.close();
+                        }
+                    }
+                }
+            });
+        });
+        if let Some(s) = screen {
+            self.second_window_go(ui.ctx(), s);
+        }
+        if chosen.is_some() {
+            self.second_window_choose(ui.ctx(), chosen);
+        }
+    }
+
     pub(crate) fn rail_tool_button(&mut self, ui: &mut egui::Ui, tool: ToolTab, side: Side, active: bool, enabled: bool, marked: bool, tip: &str) -> (bool, egui::Rect) {
         // a fach of the open photo (the look) stays greyed in the grid, in its place: it would act on the active photo
         // only, which reads like an action on the selection

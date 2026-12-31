@@ -31,6 +31,11 @@ pub(crate) struct Tab {
     pub icon: lr::Icon,
 }
 
+/// Width of the button that leads out: the same for every target.
+const BACK_W: f32 = 98.0;
+/// Between the state line and a fixed card below it.
+const STATE_GAP: f32 = 10.0;
+
 /// What the head's menu or state line asked for this frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Out {
@@ -38,6 +43,8 @@ pub(crate) struct Out {
     pub menu: Option<usize>,
     /// the action symbol next to the menu ([`AreaTray::head_button`]) was clicked
     pub action: bool,
+    /// the button that leads out ([`AreaTray::back`]) was clicked
+    pub back: bool,
     /// the state line was clicked (it opens the tab it speaks of)
     pub state_clicked: bool,
     /// the tab chosen this frame
@@ -51,9 +58,13 @@ pub(crate) struct AreaTray<'a> {
     title: &'a str,
     tabs: &'a [Tab],
     state: Option<(String, bool)>,
+    /// end of the state line that is never cut
+    state_end: String,
     menu: &'a [&'static str],
     /// symbol button left of the menu: (icon, tip as German key, enabled)
     action: Option<(lr::Icon, &'static str, bool)>,
+    /// framed button at the right end of the head that leaves the area: (text, tip)
+    back: Option<(&'static str, String)>,
     side: Option<Side>,
     scroll_to: Option<f32>,
     /// a fixed block (the darkroom's histogram) stands above the tab row
@@ -65,7 +76,7 @@ pub(crate) struct AreaTray<'a> {
 impl<'a> AreaTray<'a> {
     /// A fach of the area `id`, titled `title` (German key, shown in capitals), with `tabs`.
     pub fn new(id: &'static str, title: &'a str, tabs: &'a [Tab]) -> Self {
-        AreaTray { id, title, tabs, state: None, menu: &[], action: None, side: None, scroll_to: None, has_top: false, top_row: false }
+        AreaTray { id, title, tabs, state: None, state_end: String::new(), menu: &[], action: None, back: None, side: None, scroll_to: None, has_top: false, top_row: false }
     }
 
     /// The state line under the title (`text` translated); `modified` puts the gold dot behind it.
@@ -74,9 +85,22 @@ impl<'a> AreaTray<'a> {
         self
     }
 
+    /// The state line of a name and a number: only the name is shortened, in its middle.
+    pub fn state_counted(mut self, name: &str, count: &str) -> Self {
+        self.state_end = format!(" · {count}");
+        self.state(name, false)
+    }
+
     /// An always visible symbol button in the head, left of the menu ⋮; chosen: [`Out::action`]. Greyed out when `enabled` is false.
     pub fn head_button(mut self, icon: lr::Icon, tip: &'static str, enabled: bool) -> Self {
         self.action = Some((icon, tip, enabled));
+        self
+    }
+
+    /// A framed button at the right end of the head that leads out of the area; pressed: [`Out::back`]. (A fach with
+    /// one has neither symbol nor menu there.)
+    pub fn back(mut self, text: &'static str, tip: String) -> Self {
+        self.back = Some((text, tip));
         self
     }
 
@@ -201,6 +225,14 @@ impl<'a> AreaTray<'a> {
         let left = row.left() + crate::sections::card::PAD;
         let g = lr::caps(ui.painter(), crate::tr(self.title), lr::semibold(lr::UI_SIZE), lr::TEXT_STRONG());
         ui.painter().galley(egui::pos2(left, row.center().y - g.size().y / 2.0), g, lr::TEXT_STRONG());
+        if let Some((text, tip)) = &self.back {
+            let size = egui::vec2(BACK_W, lr::DRAWN_ICON_BUTTON.y);
+            let button = egui::Rect::from_min_size(egui::pos2(row.right() - size.x - lr::SCROLL_BAND, row.center().y - size.y / 2.0), size);
+            let mut place = ui.new_child(egui::UiBuilder::new().id_salt(("area-back", self.id)).max_rect(button));
+            let r = lr::secondary_button_sized(&mut place, None, crate::tr(text), size.x, size.y);
+            lr::hover_tip(ui, &r, tip);
+            out.back = r.clicked();
+        }
         if let Some((icon, tip, enabled)) = self.action {
             let right = if self.menu.is_empty() { row.right() - 4.0 } else { row.right() - lr::DRAWN_ICON_BUTTON.x - 4.0 };
             let button = egui::Rect::from_center_size(egui::pos2(right - lr::DRAWN_ICON_BUTTON.x / 2.0, row.center().y), lr::DRAWN_ICON_BUTTON);
@@ -230,9 +262,21 @@ impl<'a> AreaTray<'a> {
         if let Some((text, modified)) = &self.state {
             let (line, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 16.0), egui::Sense::click());
             let color = if resp.hovered() { lr::TEXT() } else { lr::TEXT_DIM() };
+            let font = egui::FontId::monospace(lr::SMALL_SIZE);
+            let width = (line.right() - left - if *modified { 14.0 } else { 4.0 }).max(20.0);
+            let full = format!("{text}{}", self.state_end);
+            let shown = if self.state_end.is_empty() {
+                full.clone()
+            } else {
+                let end = ui.painter().layout_no_wrap(self.state_end.clone(), font.clone(), color).size().x;
+                format!("{}{}", lr::middle_ellipsis_font(ui.painter(), text, &font, width - end), self.state_end)
+            };
+            if shown != full {
+                lr::hover_tip(ui, &resp, &full);
+            }
             // a long state is cut with "…" (the dot stays visible)
-            let mut job = egui::text::LayoutJob::simple_singleline(text.clone(), egui::FontId::monospace(lr::SMALL_SIZE), color);
-            job.wrap = egui::text::TextWrapping { max_width: (line.right() - left - if *modified { 14.0 } else { 4.0 }).max(20.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+            let mut job = egui::text::LayoutJob::simple_singleline(shown, font, color);
+            job.wrap = egui::text::TextWrapping { max_width: width, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
             let g = ui.painter().layout_job(job);
             let text_w = g.size().x;
             ui.painter().galley(egui::pos2(left, line.center().y - g.size().y / 2.0), g, color);
@@ -244,6 +288,10 @@ impl<'a> AreaTray<'a> {
         }
         // as high as the rails' own tray headers, so both sides start their cards on one line
         ui.add_space((crate::tool_rail::HEAD_SKIP - used).max(0.0));
+        // a state line has the same air to a fixed card below it on both sides (their columns space their rows differently)
+        if self.state.is_some() && self.has_top {
+            ui.add_space((STATE_GAP - 2.0 * ui.spacing().item_spacing.y).max(0.0));
+        }
     }
 }
 

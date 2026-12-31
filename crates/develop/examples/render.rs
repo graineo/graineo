@@ -14,7 +14,7 @@ fn main() {
     let s: Settings = std::fs::read_to_string(&args[2]).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
     let mut session = Session::open(&args[1]).expect("open file");
     let t = std::time::Instant::now();
-    let img = geometry::apply(session.render_full(&s), &s, session.cal.orientation);
+    let img = geometry::apply(session.render_full(&s).expect("exact base"), &s, session.cal.orientation);
     eprintln!("developed in {:.2?} ({}×{})", t.elapsed(), img.width, img.height);
     let img = match args.get(4).and_then(|v| v.parse::<usize>().ok()) {
         Some(edge) if edge < img.width.max(img.height) => {

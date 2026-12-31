@@ -1,51 +1,31 @@
 //! Notice changes on disk without rereading everything:
-//! - local drives: macOS FSEvents (per-file events, latency ~1 s); the app then syncs
-//!   only the affected root folder, and looks at the reported photos themselves ([`crate::overwritten`]).
-//! - network drives (SMB/AFP/NFS, where FSEvents does not reliably report changes made by other computers):
+//! - local drives: the change notifications of the system; the app then syncs only the affected root folder, and
+//!   looks at the reported photos themselves ([`crate::overwritten`]).
+//!   One building block per system behind the same [`Watcher`]:
+//!   - macOS (`watch/macos.rs`): FSEvents, per-file events batched by the system (latency ~1 s)
+//!   - Windows (`watch/windows.rs`): `ReadDirectoryChangesW` on every root folder, recursive, one thread on a
+//!     completion port
+//!   - Linux (`watch/linux.rs`): inotify, one watch per folder of the tree, one thread
+//!   - elsewhere (browser build, `watch/none.rs`): none; the app syncs at start and once a day
+//!
+//!   A watcher reports paths, never what happened to them: a lost event queue is reported as "the root folder
+//!   changed". All threads block in a system call (no polling) and run at background priority.
+//! - network drives (SMB/AFP/NFS, where the system does not reliably report changes made by other computers):
 //!   a regular cheap sync (only `stat`/`read_dir`) and immediately when the volume
 //!   is (re)mounted.
 
-use std::ffi::{c_void, CString};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+
+#[cfg_attr(target_os = "macos", path = "watch/macos.rs")]
+#[cfg_attr(windows, path = "watch/windows.rs")]
+#[cfg_attr(target_os = "linux", path = "watch/linux.rs")]
+#[cfg_attr(not(any(target_os = "macos", windows, target_os = "linux")), path = "watch/none.rs")]
+mod system;
 
 /// Is the path on a local drive?
 pub fn local(p: &Path) -> bool {
     crate::platform::local(p)
-}
-
-#[cfg(target_os = "macos")]
-mod ffi {
-    use std::ffi::c_void;
-    pub type Callback = extern "C" fn(*const c_void, *mut c_void, usize, *mut c_void, *const u32, *const u64);
-    #[repr(C)]
-    pub struct Context {
-        pub version: isize,
-        pub info: *mut c_void,
-        pub retain: *const c_void,
-        pub release: *const c_void,
-        pub copy_description: *const c_void,
-    }
-    #[link(name = "CoreServices", kind = "framework")]
-    extern "C" {
-        pub fn FSEventStreamCreate(alloc: *const c_void, cb: Callback, ctx: *const Context, paths: *const c_void, since: u64, latency: f64, flags: u32) -> *mut c_void;
-        pub fn FSEventStreamSetDispatchQueue(s: *mut c_void, q: *mut c_void);
-        pub fn FSEventStreamStart(s: *mut c_void) -> u8;
-        pub fn FSEventStreamStop(s: *mut c_void);
-        pub fn FSEventStreamInvalidate(s: *mut c_void);
-        pub fn FSEventStreamRelease(s: *mut c_void);
-    }
-    #[link(name = "CoreFoundation", kind = "framework")]
-    extern "C" {
-        pub fn CFStringCreateWithCString(alloc: *const c_void, s: *const i8, enc: u32) -> *const c_void;
-        pub fn CFArrayCreate(alloc: *const c_void, values: *const *const c_void, n: isize, cb: *const c_void) -> *const c_void;
-        pub fn CFRelease(p: *const c_void);
-        pub static kCFTypeArrayCallBacks: c_void;
-    }
-    extern "C" {
-        pub fn dispatch_queue_create(label: *const i8, attr: *const c_void) -> *mut c_void;
-        pub fn dispatch_release(obj: *mut c_void);
-    }
 }
 
 /// What the system reported since the last fetch.
@@ -56,125 +36,47 @@ pub struct Reported {
     pub incomplete: bool,
 }
 
+/// What a building block has collected since the last [`Watcher::fetch`].
 type Buffer = Arc<Mutex<Reported>>;
 
-/// Running FSEvents stream.
+/// Add a changed path (a path repeated right away, e.g. a file written in several steps, is kept once).
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
+fn report(buffer: &Buffer, p: PathBuf) {
+    let mut v = buffer.lock().unwrap_or_else(|e| e.into_inner());
+    if v.paths.last() != Some(&p) {
+        v.paths.push(p);
+    }
+}
+
+/// Changes below `root` were lost: the folder stands for everything in it.
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
+fn report_lost(buffer: &Buffer, root: PathBuf) {
+    report(buffer, root);
+    buffer.lock().unwrap_or_else(|e| e.into_inner()).incomplete = true;
+}
+
+/// Running watch over root folders; ends when dropped.
 pub struct Watcher {
-    #[cfg(target_os = "macos")]
-    stream: *mut c_void,
-    buffer: Buffer,
-    /// folders given through a link: where they really are (the system reports that path), and as given
+    system: system::Watcher,
+    /// folders given through a link: where they really are (macOS reports that path), and as given
     links: Vec<(PathBuf, PathBuf)>,
 }
 
-// SAFETY: the stream handle is only used from `Drop` (stop, invalidate, release); the buffer is an `Arc<Mutex>`.
-unsafe impl Send for Watcher {}
-
-/// The stream's `info` pointer is a strong `Arc` reference to the buffer (`Arc::into_raw`): FSEvents retains it
-/// through [`retain`] and releases it through [`release`], so the buffer lives as long as any callback may run –
-/// also after the `Watcher` was dropped while a callback is on the dispatch queue.
-#[cfg(target_os = "macos")]
-extern "C" fn callback(_s: *const c_void, info: *mut c_void, n: usize, paths: *mut c_void, flags: *const u32, _ids: *const u64) {
-    if info.is_null() || paths.is_null() {
-        return;
-    }
-    // SAFETY: `info` came from `Arc::into_raw` of the buffer and is kept alive by the stream (see above).
-    let buffer = unsafe { &*(info as *const Mutex<Reported>) };
-    let paths = paths as *const *const i8;
-    // never panic in a C callback (a poisoned lock only means an earlier panic elsewhere)
-    let mut v = buffer.lock().unwrap_or_else(|e| e.into_inner());
-    for i in 0..n {
-        // SAFETY: FSEvents passes `n` valid NUL-terminated C strings.
-        let p = unsafe { *paths.add(i) };
-        if p.is_null() {
-            continue;
-        }
-        let c = unsafe { std::ffi::CStr::from_ptr(p) };
-        v.paths.push(PathBuf::from(c.to_string_lossy().into_owned()));
-        // kFSEventStreamEventFlagMustScanSubDirs. SAFETY: `flags` holds one entry per path.
-        v.incomplete |= !flags.is_null() && unsafe { *flags.add(i) } & 0x1 != 0;
-    }
-}
-
-#[cfg(target_os = "macos")]
-extern "C" fn retain(info: *const c_void) -> *const c_void {
-    if !info.is_null() {
-        // SAFETY: `info` is a pointer from `Arc::into_raw` with at least one strong count (the stream's own)
-        unsafe { Arc::increment_strong_count(info as *const Mutex<Reported>) };
-    }
-    info
-}
-
-#[cfg(target_os = "macos")]
-extern "C" fn release(info: *const c_void) {
-    if !info.is_null() {
-        // SAFETY: balances one `into_raw`/`retain`
-        unsafe { Arc::decrement_strong_count(info as *const Mutex<Reported>) };
-    }
-}
-
 impl Watcher {
-    /// Watch folders (local only). `latency` in seconds (batching by macOS).
-    #[cfg(target_os = "macos")]
+    /// Watch folders (local only) with everything below them. `latency` in seconds (batching by the system, where
+    /// it offers one). `None`: nothing to watch, or this system has no watcher.
     pub fn start_scan(folder: &[PathBuf], latency: f64) -> Option<Watcher> {
-        use ffi::*;
-        let local_items: Vec<&PathBuf> = folder.iter().filter(|p| p.is_dir() && local(p)).collect();
+        let local_items: Vec<PathBuf> = folder.iter().filter(|p| p.is_dir() && local(p)).cloned().collect();
         if local_items.is_empty() {
             return None;
         }
-        let buffer: Buffer = Arc::new(Mutex::new(Reported::default()));
-        // SAFETY: plain CoreFoundation/FSEvents calls with valid arguments; every created object is released here
-        // or owned by the stream. `info` is a strong `Arc` reference that the stream retains and releases itself.
-        unsafe {
-            // a path that is no valid UTF-8 for CoreFoundation yields NULL – it is left out instead of retained
-            let strs: Vec<*const c_void> = local_items
-                .iter()
-                .filter_map(|p| CString::new(p.as_os_str().as_encoded_bytes()).ok())
-                .map(|c| CFStringCreateWithCString(std::ptr::null(), c.as_ptr(), 0x0800_0100))
-                .filter(|s| !s.is_null())
-                .collect();
-            if strs.is_empty() {
-                return None;
-            }
-            let arr = CFArrayCreate(std::ptr::null(), strs.as_ptr(), strs.len() as isize, &kCFTypeArrayCallBacks as *const c_void);
-            for s in &strs {
-                CFRelease(*s);
-            }
-            if arr.is_null() {
-                return None;
-            }
-            let info = Arc::into_raw(buffer.clone()) as *mut c_void;
-            let ctx = Context { version: 0, info, retain: retain as *const c_void, release: release as *const c_void, copy_description: std::ptr::null() };
-            // kFSEventStreamCreateFlagNoDefer (0x2) | FileEvents (0x10); since "now"
-            let stream = FSEventStreamCreate(std::ptr::null(), callback, &ctx, arr, u64::MAX, latency, 0x2 | 0x10);
-            CFRelease(arr);
-            // the stream holds its own retained reference now (or none, if it was not created)
-            release(info);
-            if stream.is_null() {
-                return None;
-            }
-            let q = dispatch_queue_create(c"graineo.fsevents".as_ptr(), std::ptr::null());
-            FSEventStreamSetDispatchQueue(stream, q);
-            // the stream retains the queue; our reference goes
-            dispatch_release(q);
-            if FSEventStreamStart(stream) == 0 {
-                FSEventStreamInvalidate(stream);
-                FSEventStreamRelease(stream);
-                return None;
-            }
-            let links = local_items.iter().filter_map(|p| Some((p.canonicalize().ok()?, p.to_path_buf()))).filter(|(real, given)| real != given).collect();
-            Some(Watcher { stream, buffer, links })
-        }
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    pub fn start_scan(_folder: &[PathBuf], _latency: f64) -> Option<Watcher> {
-        None
+        let links = local_items.iter().filter_map(|p| Some((p.canonicalize().ok()?, p.clone()))).filter(|(real, given)| real != given).collect();
+        Some(Watcher { system: system::Watcher::start(&local_items, latency)?, links })
     }
 
     /// Changes since the last fetch, below the folders as they were given.
     pub fn fetch(&self) -> Reported {
-        let mut r = std::mem::take(&mut *self.buffer.lock().unwrap_or_else(|e| e.into_inner()));
+        let mut r = self.system.fetch();
         for p in r.paths.iter_mut().filter(|_| !self.links.is_empty()) {
             if let Some(given) = self.links.iter().find_map(|(real, given)| Some(given.join(p.strip_prefix(real).ok()?))) {
                 *p = given;
@@ -184,23 +86,118 @@ impl Watcher {
     }
 }
 
-impl Drop for Watcher {
-    fn drop(&mut self) {
-        #[cfg(target_os = "macos")]
-        unsafe {
-            ffi::FSEventStreamStop(self.stream);
-            ffi::FSEventStreamInvalidate(self.stream);
-            ffi::FSEventStreamRelease(self.stream);
-        }
-    }
-}
-
 /// Does a change matter to the library? (image, XMP, own sidecar, folder)
 pub fn relevant(p: &Path) -> bool {
+    // the patterns below are written with `/`
+    #[cfg(windows)]
+    let s = p.to_string_lossy().replace('\\', "/");
+    #[cfg(not(windows))]
     let s = p.to_string_lossy();
     if s.contains(".lrdata/") || s.contains(".photoslibrary/") || s.contains("/Lightroom/") || s.ends_with(".tmp") || s.contains(&format!("/{}/.", crate::SIDECAR_DIR)) {
         return false;
     }
     let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     crate::format_from_extension(&name).is_some() || name.ends_with(".xmp") || p.extension().is_none()
+}
+
+#[cfg(all(test, any(target_os = "macos", windows, target_os = "linux")))]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    /// Collects what the watcher reports until `wanted` is among it (20 s at most).
+    fn wait_for(w: &Watcher, seen: &mut Vec<PathBuf>, wanted: &Path) {
+        let start = Instant::now();
+        loop {
+            seen.extend(w.fetch().paths);
+            if seen.iter().any(|p| p == wanted) {
+                return;
+            }
+            assert!(start.elapsed() < Duration::from_secs(20), "no change reported for {}; reported: {seen:?}", wanted.display());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("graineo-watch-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("old")).unwrap();
+        // the system reports real paths (macOS: /private/var/…)
+        dir.canonicalize().map(|p| sysdirs::simplify(&p)).unwrap()
+    }
+
+    /// The building block of this system reports a new file, its renaming and deletion, a file in a folder that
+    /// existed at the start and a file in a folder created afterwards; every path lies below the watched root.
+    #[test]
+    fn reports_files_and_new_folders() {
+        let root = scratch("events");
+        let w = Watcher::start_scan(std::slice::from_ref(&root), 0.1).expect("watcher");
+        w.system.wait_ready();
+        let mut seen = Vec::new();
+
+        let a = root.join("a.jpg");
+        std::fs::write(&a, b"1").unwrap();
+        wait_for(&w, &mut seen, &a);
+
+        let b = root.join("b.jpg");
+        std::fs::rename(&a, &b).unwrap();
+        wait_for(&w, &mut seen, &b);
+
+        seen.clear();
+        std::fs::remove_file(&b).unwrap();
+        wait_for(&w, &mut seen, &b);
+
+        let deep = root.join("old").join("c.jpg");
+        std::fs::write(&deep, b"1").unwrap();
+        wait_for(&w, &mut seen, &deep);
+
+        // a new folder is reported itself (a file created in it right away may come before its watch exists:
+        // the sync of the root folder finds it), files created in it later are reported as well
+        let sub = root.join("new");
+        std::fs::create_dir(&sub).unwrap();
+        std::fs::write(sub.join("early.jpg"), b"1").unwrap();
+        wait_for(&w, &mut seen, &sub);
+        std::thread::sleep(Duration::from_millis(500));
+        let late = sub.join("late.jpg");
+        std::fs::write(&late, b"1").unwrap();
+        wait_for(&w, &mut seen, &late);
+
+        // a folder moved inside the tree keeps being watched under its new name
+        let moved = root.join("moved");
+        std::fs::rename(&sub, &moved).unwrap();
+        wait_for(&w, &mut seen, &moved);
+        std::thread::sleep(Duration::from_millis(500));
+        let in_moved = moved.join("d.jpg");
+        std::fs::write(&in_moved, b"1").unwrap();
+        wait_for(&w, &mut seen, &in_moved);
+
+        assert!(seen.iter().all(|p| p.starts_with(&root)), "path outside the root: {seen:?}");
+        assert!(seen.iter().filter(|p| relevant(p)).count() >= 5);
+        drop(w);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Dropping ends the watch at once, also right after the start and with nothing reported; a folder that is no
+    /// folder starts none.
+    #[test]
+    fn stops_cleanly() {
+        let root = scratch("stop");
+        for _ in 0..20 {
+            let w = Watcher::start_scan(std::slice::from_ref(&root), 0.1).expect("watcher");
+            std::fs::write(root.join("x.jpg"), b"1").unwrap();
+            drop(w);
+        }
+        assert!(Watcher::start_scan(&[root.join("missing")], 0.1).is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn own_files_do_not_matter() {
+        let root = Path::new("/photos/2026");
+        assert!(relevant(&root.join("a.X3F")) && relevant(&root.join("a.xmp")) && relevant(&root.join("sub")));
+        assert!(!relevant(&root.join("a.jpg.tmp")) && !relevant(&root.join(crate::SIDECAR_DIR).join(".lock")));
+        assert!(!relevant(&root.join("cat.lrdata").join("x.jpg")) && !relevant(&root.join("notes.txt")));
+        #[cfg(windows)]
+        assert!(!relevant(Path::new(r"C:\photos\cat.lrdata\x.jpg")) && relevant(Path::new(r"C:\photos\a.jpg")));
+    }
 }

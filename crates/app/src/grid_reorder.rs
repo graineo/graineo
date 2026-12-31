@@ -10,6 +10,7 @@
 //! Where the line stands is judged on what is shown: a filter hides photos that keep their place relative to the
 //! shown ones, a reversed arrow mirrors the places, a collapsed series moves as a whole. Everything that maps "a place in
 //! the shown list" to "in front of photo X of the whole collection" is a pure function here (tested below).
+//! Inside an open series the same drag, keys and entries order the series, in every view (`library_series_order.rs`).
 //! Locked: a viewed backup and the albums of Apple Photos (their order comes from there). Submodule of `library_ui`.
 
 use std::collections::HashSet;
@@ -19,6 +20,7 @@ use library::collection_sequence::{Group, State as Sequence};
 use super::grid_sequence::{place_is_noop, place_now, place_of_slot};
 use super::*;
 use crate::library_select::GridGeometry;
+use crate::photo_menu_rows::Row as MenuRow;
 
 /// A move of the selected photos by keys or menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,6 +46,17 @@ impl Move {
             Move::RowUp => crate::tr("Eine Zeile nach oben"),
             Move::RowDown => crate::tr("Eine Zeile nach unten"),
             Move::Last => crate::tr("Ans Ende"),
+        }
+    }
+
+    fn sign(self) -> lr::Icon {
+        match self {
+            Move::First => lr::Icon::CollapseLeft,
+            Move::Earlier => lr::Icon::CaretLeft,
+            Move::Later => lr::Icon::CaretRight,
+            Move::RowUp => lr::Icon::CaretUp,
+            Move::RowDown => lr::Icon::CaretDown,
+            Move::Last => lr::Icon::CollapseRight,
         }
     }
 
@@ -293,16 +306,53 @@ impl LibraryView {
 
     /// The submenu "Ordnen" of this photo's menu (`None`: not offered here).
     pub(super) fn reorder_menu(&self, image: i64) -> Option<OrderMenu> {
-        if self.reorder_blocked_by_sort() {
+        if self.reorder_blocked_by_sort() && self.series_ordering(&self.menu_tiles(image)).is_none() {
             return Some(OrderMenu::SortBlocked);
         }
-        self.reorder_menu_state(image).map(OrderMenu::Open)
+        self.reorder_menu_state(image).map(|state| OrderMenu::Open(state, self.chapter_targets(image)))
+    }
+
+    /// The chapters of the submenu "In Kapitel" for this photo's tiles, in the order shown. The chapter that holds all
+    /// of them already is locked.
+    pub(super) fn chapter_targets(&self, image: i64) -> Vec<ChapterTarget> {
+        let Some(s) = self.sequence() else { return Vec::new() };
+        let block = self.menu_tiles(image);
+        let mut out: Vec<ChapterTarget> = s
+            .state
+            .chapters
+            .iter()
+            .enumerate()
+            .map(|(k, c)| {
+                let text = crate::grid_groups::GroupKey::Chapter { id: Some(c.id), number: k as u32 + 1, title: c.title.clone() }.text(false);
+                ChapterTarget { id: c.id, text, on: !block.is_empty() && block.iter().any(|b| s.group(*b) != Group::Chapter(c.id)) }
+            })
+            .collect();
+        if self.sort_reversed {
+            out.reverse();
+        }
+        out
+    }
+
+    /// "In Kapitel": this photo's tiles go to the end of the chapter (as a drop on its row in the fach ORDNEN does);
+    /// one ⌘Z step. The grid stays where it is: the next photos to file are here.
+    pub(super) fn send_to_chapter(&mut self, image: i64, chapter: i64) {
+        if !self.reorder_writable() {
+            return;
+        }
+        let shown = self.shown_images();
+        let block = self.menu_tiles(image);
+        let tiles: Vec<i64> = shown.into_iter().filter(|b| block.contains(b)).collect();
+        let Some(name) = self.chapter_targets(image).into_iter().find(|c| c.id == chapter && c.on).map(|c| c.text) else { return };
+        let said = crate::trf!("{a} → {b}", a = crate::dialog::count(tiles.len(), crate::tr("Foto"), crate::tr("Fotos")), b = name);
+        self.place_in_chapter(tiles, chapter, Some(said));
     }
 
     /// Which entries of the submenu "Ordnen" would change something for this photo's tiles (`None`: not offered here).
     pub(super) fn reorder_menu_state(&self, image: i64) -> Option<OrderState> {
+        // (without a mark the photo stands in no open series: the usual case outside of a collection, every frame)
+        let series = self.series.marks.contains_key(&image).then(|| self.menu_tiles(image)).and_then(|block| Some(self.series_moves(&self.series_ordering(&block)?, &block)));
         if !self.reorder_writable() {
-            return None;
+            return series.map(|moves| OrderState { moves, ..OrderState::default() });
         }
         let shown = self.shown_images();
         let block = self.menu_tiles(image);
@@ -310,7 +360,8 @@ impl LibraryView {
         let rows = self.grid_rows_now();
         let vertical = |p: usize, down: bool| rows.vertical(p, down);
         Some(OrderState {
-            moves: Move::ALL.map(|m| key_target(&display, &block, m, &vertical).is_some()),
+            moves: series.unwrap_or_else(|| Move::ALL.map(|m| key_target(&display, &block, m, &vertical).is_some())),
+            panel: true,
             lift: !block.is_empty(),
             drop: self.lift_can_drop(image),
             chapter: self.chapter_can_begin(image),
@@ -318,7 +369,7 @@ impl LibraryView {
         })
     }
 
-    /// ⌘←, ⌘→, ⌘⇧←, ⌘⇧→ in the grid.
+    /// ⌘←, ⌘→, ⌘⇧←, ⌘⇧→ in the grid: inside an open series they order the series, else the collection shown.
     pub(super) fn reorder_keys(&mut self, ctx: &egui::Context) {
         if let Some(m) = Move::ALL.into_iter().find(|m| crate::shortcuts::pressed(ctx, m.key())) {
             self.reorder_step(m);
@@ -329,7 +380,7 @@ impl LibraryView {
     /// Move the selected photos (keys, menu).
     pub(super) fn reorder_step(&mut self, mv: Move) {
         let block = self.reorder_block(&self.shown_images());
-        if !block.is_empty() {
+        if !block.is_empty() && !self.series_step_move(&block, mv) {
             self.sequence_move(block, mv);
         }
     }
@@ -369,9 +420,9 @@ impl LibraryView {
         })
     }
 
-    /// The photos being dragged, while the grid takes them as a move (own sequence, writable).
+    /// The photos being dragged, while the grid takes them as a move (own sequence, writable; photos of an open series).
     pub(super) fn reorder_dragged(&self, ctx: &egui::Context) -> Option<std::sync::Arc<PhotoDrag>> {
-        egui::DragAndDrop::payload::<PhotoDrag>(ctx).filter(|_| self.reorder_writable())
+        egui::DragAndDrop::payload::<PhotoDrag>(ctx).filter(|d| self.reorder_writable() || self.series_ordering(&d.images.iter().copied().collect()).is_some())
     }
 
     /// Once per frame, after the grid: the drag over the grid (line, chip, scrolling at the edges, drop).
@@ -386,6 +437,7 @@ impl LibraryView {
             self.paint_sort_blocked_drag(ui, view);
             return;
         };
+        let series = self.series_ordering(&drag.images.iter().copied().collect());
         if self.band.is_some() {
             return;
         }
@@ -400,7 +452,8 @@ impl LibraryView {
         let to_content = |p: egui::Pos2| egui::pos2(p.x - view.left(), p.y - view.top() + self.grid_y);
         let slot = match held {
             Some((n, end)) => slot_before_at(geo, n, end),
-            None => pointer.filter(|p| view.contains(*p)).and_then(|p| slot_at(geo, to_content(p))),
+            // (on a stuck group heading there is no place: the photos under it are out of sight)
+            None => pointer.filter(|p| view.contains(*p) && !crate::sticky::covers(&ctx, *p)).and_then(|p| slot_at(geo, to_content(p))),
         };
         // near the top and bottom edge the grid follows the drag (the trackpad scrolls as well)
         if let (None, Some(p)) = (held, pointer.filter(|p| view.x_range().contains(p.x))) {
@@ -412,6 +465,22 @@ impl LibraryView {
             }
         }
         let Some(slot) = slot else { return };
+        // over the open series the photos are from: its order (library_series_order.rs)
+        let at = pointer.filter(|_| held.is_none()).map(to_content);
+        if let Some((s, place)) = series.as_ref().and_then(|s| Some((s, self.series_place(s, geo, slot, at)?))) {
+            let Some((slot, name)) = self.series_line(s, &block, geo, slot, place) else { return };
+            self.paint_reorder_line(ui, view, geo, slot, Some(name));
+            ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+            if held.is_none() && ctx.input(|i| i.pointer.any_released()) {
+                egui::DragAndDrop::clear_payload(&ctx);
+                self.series_order_commit(s, &block, place);
+            }
+            return;
+        }
+        if !self.reorder_writable() {
+            self.paint_sort_blocked_drag(ui, view);
+            return;
+        }
         let display = self.display_groups(&shown);
         let at_end = slot_at_row_end(geo, slot);
         // (while steps are on their way the list is behind: the place it shows the photos at is a place to drop them too)
@@ -491,15 +560,27 @@ fn paint_drag_chip(p: &egui::Painter, view: egui::Rect, top: egui::Pos2, text: S
 
 /// The submenu "Ordnen" of a photo menu: its entries, or all of them locked because the collection shows another
 /// order than its own sequence.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OrderMenu {
-    Open(OrderState),
+    Open(OrderState, Vec<ChapterTarget>),
     SortBlocked,
 }
 
+/// A row of the submenu "In Kapitel": the chapter, its text as in the fach ORDNEN, and whether the photos can go there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChapterTarget {
+    pub id: i64,
+    pub text: String,
+    pub on: bool,
+}
+
+/// From this many chapters on the submenu "In Kapitel" scrolls.
+const CHAPTER_MENU_ROWS: usize = 16;
+
 /// What the submenu "Ordnen" offers now: per move of [`Move::ALL`] whether it changes anything, whether photos can be
 /// taken up, whether the taken-up ones can be put down in front of this photo, whether a chapter can begin in front of it,
-/// and whether the photos can be set aside (`Some(false)`) or put back (`Some(true)`).
+/// and whether the photos can be set aside (`Some(false)`) or put back (`Some(true)`). In an open series the moves
+/// order the series.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct OrderState {
     pub moves: [bool; 6],
@@ -507,49 +588,70 @@ pub struct OrderState {
     pub drop: bool,
     pub chapter: bool,
     pub aside: Option<bool>,
+    /// "Im Fach ordnen" is offered
+    pub panel: bool,
 }
 
 /// The submenu "Ordnen" of the photo menu (the same entries as the menu bar's, `grid_order_menu.rs`).
 pub fn order_submenu(ui: &mut egui::Ui, menu: OrderMenu) -> Option<Menu> {
-    ui.menu_button(crate::tr("Ordnen"), |ui| match menu {
-        OrderMenu::Open(state) => order_entries(ui, state, true),
-        // greyed as a whole, the reason as the tooltip over all entries
-        OrderMenu::SortBlocked => lr::locked(ui, Some(crate::grid_order_menu::sort_reason()), |ui| order_entries(ui, OrderState::default(), false)),
-    })
-    .inner
-    .flatten()
+    MenuRow::new(lr::Icon::ListNumbers, crate::tr("Ordnen"))
+        .sub(ui, |ui| match menu {
+            OrderMenu::Open(state, chapters) => order_entries(ui, state, &chapters),
+            // greyed as a whole, the reason as the tooltip over all entries
+            OrderMenu::SortBlocked => lr::locked(ui, Some(crate::grid_order_menu::sort_reason()), |ui| order_entries(ui, OrderState::default(), &[])),
+        })
+        .flatten()
 }
 
-/// The entries of the submenu "Ordnen"; `panel`: "Im Fach ordnen" is offered.
-pub(super) fn order_entries(ui: &mut egui::Ui, state: OrderState, panel: bool) -> Option<Menu> {
-    {
-        let mut chosen = None;
-        for (m, on) in Move::ALL.into_iter().zip(state.moves) {
-            if lr::menu_item(ui, m.label(), &crate::shortcuts::display(m.key()), on) {
-                chosen = Some(Menu::Order(m));
+/// The entries of the submenu "Ordnen".
+/// `chapters`: the rows of "In Kapitel" (none: the entry is greyed).
+pub(super) fn order_entries(ui: &mut egui::Ui, state: OrderState, chapters: &[ChapterTarget]) -> Option<Menu> {
+    use lr::Icon;
+    let mut chosen = None;
+    // an open series only has places to move to, everything else belongs to a collection with its own sequence
+    let or = |why: &'static str| if state.panel { why } else { crate::tr("Nur in einer Sammlung möglich") };
+    let mut row = |ui: &mut egui::Ui, sign: Icon, text: &str, key: &str, on: bool, why: &str, m: Menu| {
+        let row = MenuRow::new(sign, text).unless(on, why);
+        if (if key.is_empty() { row } else { row.key(key) }).show(ui) {
+            chosen = Some(m);
+        }
+    };
+    for (m, on) in Move::ALL.into_iter().zip(state.moves) {
+        row(ui, m.sign(), m.label(), m.key(), on, crate::tr("Steht schon dort"), Menu::Order(m));
+    }
+    ui.separator();
+    row(ui, Icon::ArrowSquareOut, crate::tr("Aufnehmen"), "order_lift", state.lift, or(crate::tr("Steht nicht in der Sammlung")), Menu::OrderLift);
+    row(ui, Icon::ArrowSquareIn, crate::tr("Hier ablegen"), "order_drop", state.drop, or(crate::tr("Erst andere Fotos aufnehmen")), Menu::OrderDrop);
+    ui.separator();
+    row(ui, Icon::Plus, crate::tr("Kapitel hier beginnen"), "", state.chapter, or(crate::tr("Hier beginnt schon ein Kapitel")), Menu::OrderChapter);
+    let none = if chapters.is_empty() { crate::tr("Noch keine Kapitel") } else { crate::tr("Steht schon dort") };
+    let into = MenuRow::new(Icon::CaretRight, crate::tr("In Kapitel")).unless(chapters.iter().any(|c| c.on), or(none)).sub(ui, |ui| chapter_entries(ui, chapters)).flatten();
+    let back = state.aside == Some(true);
+    let (sign, text) = if back { (Icon::ArrowArcLeft, crate::tr("Zurücklegen")) } else { (Icon::ArrowArcRight, crate::tr("Beiseitelegen")) };
+    row(ui, sign, text, "", state.aside.is_some(), or(crate::tr("Steht nicht in der Sammlung")), Menu::OrderAside(!back));
+    ui.separator();
+    row(ui, Icon::ListNumbers, crate::tr("Im Fach ordnen"), "", state.panel, or(""), Menu::OrderPanel);
+    into.map(Menu::OrderInto).or(chosen)
+}
+
+/// The rows of the submenu "In Kapitel" (many chapters scroll); the chapter clicked.
+pub(super) fn chapter_entries(ui: &mut egui::Ui, chapters: &[ChapterTarget]) -> Option<i64> {
+    let mut chosen = None;
+    let mut rows = |ui: &mut egui::Ui| {
+        for c in chapters {
+            let text = crate::photo_menu_rows::cut(ui, &c.text);
+            if MenuRow::new(lr::Icon::ListNumbers, &text).unless(c.on, crate::tr("Steht schon dort")).show(ui) {
+                chosen = Some(c.id);
             }
         }
-        ui.separator();
-        if lr::menu_item(ui, crate::tr("Aufnehmen"), &crate::shortcuts::display("order_lift"), state.lift) {
-            chosen = Some(Menu::OrderLift);
-        }
-        if lr::menu_item(ui, crate::tr("Hier ablegen"), &crate::shortcuts::display("order_drop"), state.drop) {
-            chosen = Some(Menu::OrderDrop);
-        }
-        ui.separator();
-        if lr::menu_item(ui, crate::tr("Kapitel hier beginnen"), "", state.chapter) {
-            chosen = Some(Menu::OrderChapter);
-        }
-        let back = state.aside == Some(true);
-        if lr::menu_item(ui, if back { crate::tr("Zurücklegen") } else { crate::tr("Beiseitelegen") }, "", state.aside.is_some()) {
-            chosen = Some(Menu::OrderAside(!back));
-        }
-        ui.separator();
-        if lr::menu_item(ui, crate::tr("Im Fach ordnen"), "", panel) {
-            chosen = Some(Menu::OrderPanel);
-        }
-        chosen
+    };
+    if chapters.len() > CHAPTER_MENU_ROWS {
+        let row = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
+        egui::ScrollArea::vertical().max_height(row * CHAPTER_MENU_ROWS as f32).show(ui, rows);
+    } else {
+        rows(ui);
     }
+    chosen
 }
 
 #[cfg(test)]

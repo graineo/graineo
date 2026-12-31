@@ -252,6 +252,14 @@ impl Engines {
         Engines { purpose, cpu, card, card_failed: AtomicBool::new(false), on_card: AtomicU64::new(0), on_cpu: AtomicU64::new(0) }
     }
 
+    /// One tile on the card.
+    fn on_card_listed(&self, g: &crate::ai_denoise_gpu::AiDenoiseGpu, x: &[f32]) -> Result<Vec<f32>, pools::GpuError> {
+        pools::card::with_purpose(self.purpose, || {
+            let mut failed = pools::GpuError::Unavailable;
+            pools::compute_path::on_card(pools::Stage::AiDenoise, || g.run(x).map_err(|e| failed = e).ok()).ok_or(failed)
+        })
+    }
+
 }
 
 impl store::Engine for Engines {
@@ -281,13 +289,14 @@ impl raw::ai_denoise::TileEngine for Engines {
     fn run_tile(&self, x: &[f32], h: usize, w: usize) -> Result<Vec<f32>, String> {
         test_failure()?;
         if let Some(g) = self.card.as_ref().filter(|_| !self.card_failed.load(Ordering::Relaxed) && h == raw::ai_denoise::TILE && w == raw::ai_denoise::TILE) {
-            let mut r = pools::card::with_purpose(self.purpose, || g.run(x));
+            // (in the list of computing steps under the purpose of the photo)
+            let mut r = self.on_card_listed(g, x);
             for _ in 0..2 {
                 // others had the card all the time: that is no failure, and the processor would only add to the load
                 if !matches!(r, Err(pools::GpuError::Unavailable)) || !pools::gpu_allowed() {
                     break;
                 }
-                r = pools::card::with_purpose(self.purpose, || g.run(x));
+                r = self.on_card_listed(g, x);
             }
             match r {
                 Ok(v) => {
@@ -302,7 +311,10 @@ impl raw::ai_denoise::TileEngine for Engines {
             }
         }
         self.on_cpu.fetch_add(1, Ordering::Relaxed);
-        self.cpu.run(x, h, w)
+        pools::card::with_purpose(self.purpose, || {
+            let _step = pools::compute_path::on_processor(pools::Stage::AiDenoise, None);
+            self.cpu.run(x, h, w)
+        })
     }
 }
 

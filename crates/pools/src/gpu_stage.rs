@@ -5,6 +5,7 @@
 //! function, unchanged; the GPU version works on a resident [`GpuImage`] and returns one, so stages chain on the card.
 //! [`compare`] measures a GPU result against the reference (equivalence tests of every GPU stage).
 
+use crate::compute_path;
 use crate::gpu_device::GpuDevice;
 use crate::gpu_image::{GpuError, GpuImage};
 
@@ -33,10 +34,11 @@ pub trait GpuStage {
 
 /// Runs `stage` on the card when allowed and possible, otherwise (or after any GPU error) on the processor; when the
 /// card was lost during the job, once more on the new device first ([`crate::gpu_health::retry`]).
-/// Returns the result and whether the card computed it.
-pub fn run(stage: &dyn GpuStage, input: &HostImage) -> (HostImage, bool) {
+/// Returns the result and whether the card computed it. `step`: its place in the list of computing steps.
+pub fn run(step: crate::Stage, stage: &dyn GpuStage, input: &HostImage) -> (HostImage, bool) {
     let mut failed = GpuError::Unavailable;
-    let on_card = crate::gpu_health::retry(stage.name(), || run_on_card(stage, input).map_err(|e| failed = e).ok());
+    let on_card = compute_path::on_card(step, || crate::gpu_health::retry(stage.name(), || run_on_card(stage, input).map_err(|e| failed = e).ok()));
+    let _step = on_card.is_none().then(|| compute_path::on_processor(step, None));
     match (on_card, failed) {
         (Some(out), _) => (out, true),
         (None, GpuError::Unavailable) => (stage.run_cpu(input), false),

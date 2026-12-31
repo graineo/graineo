@@ -43,8 +43,8 @@ fn paint_symbol(painter: &egui::Painter, rect: Rect, symbol: Symbol, color: Colo
 impl App {
     /// Tab (`all` = false) and ⇧Tab (`all` = true). Darkroom: both toggle "image only".
     pub(crate) fn toggle_panels(&mut self, all: bool) {
-        if self.darkroom_active() {
-            self.darkroom.image_only = !self.darkroom.image_only;
+        if self.own_area() {
+            self.set_area_image_only(!self.area_image_only());
         } else if all {
             let any = self.show_filmstrip || self.left_open() || self.show_right;
             self.show_filmstrip = !any;
@@ -65,8 +65,8 @@ impl App {
 
     /// The side panels are hidden (darkroom: "image only"), the state shown by the panels switch.
     pub(crate) fn panels_hidden(&self) -> bool {
-        if self.darkroom_active() {
-            self.darkroom.image_only
+        if self.own_area() {
+            self.area_image_only()
         } else {
             !(self.left_open() || self.show_right)
         }
@@ -75,7 +75,7 @@ impl App {
     /// Every panel is hidden (⇧Tab, F6 – F8), the full preview is on, or the lights are dimmed: the corner button must
     /// offer the way back.
     pub(crate) fn needs_way_back(&self) -> bool {
-        self.full_preview_on() || self.lights > 0 || (!self.darkroom_active() && !self.show_filmstrip && self.panels_hidden())
+        self.full_preview_on() || self.lights > 0 || (!self.own_area() && !self.show_filmstrip && self.panels_hidden())
     }
 
     /// Everything visible again: leave the fullscreen preview, show all panels, lights on.
@@ -84,7 +84,7 @@ impl App {
         self.show_filmstrip = true;
         self.set_left_open(true);
         self.set_right_open(true);
-        self.darkroom.image_only = false;
+        self.set_area_image_only(false);
         self.lights = 0;
     }
 

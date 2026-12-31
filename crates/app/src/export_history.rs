@@ -60,6 +60,22 @@ pub(crate) struct History {
 }
 
 impl History {
+    /// Photos have new paths (old, new).
+    pub fn renamed(&mut self, moved: &[(PathBuf, PathBuf)]) {
+        self.index.renamed(moved);
+        let new: std::collections::HashMap<&PathBuf, &PathBuf> = moved.iter().map(|(a, b)| (a, b)).collect();
+        let mut hit = false;
+        for p in self.loaded().iter_mut().flat_map(|e| e.photos.iter_mut()) {
+            if let Some(to) = new.get(p) {
+                *p = (*to).clone();
+                hit = true;
+            }
+        }
+        if hit {
+            self.store();
+        }
+    }
+
     fn loaded(&mut self) -> &mut Vec<Entry> {
         if self.path.is_none() {
             let path = library::data_dir().join(FILE);

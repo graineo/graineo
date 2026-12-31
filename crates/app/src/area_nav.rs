@@ -1,24 +1,26 @@
-//! The three areas of the window and the way between them: Photos (grid or single image), Darkroom, Print.
+//! The areas of the window and the way between them: Photos (grid or single image), Darkroom, Print, Merge.
 //!
 //! One owner for "which area has the middle" and for what a switch does (rail points, G / D / ⇧D / ⌘P, the menu View,
 //! the test hook `GRAINEO_AREA_TEST`). The state itself still lives where its content is (`tab`, `darkroom.active`,
-//! `print_room.open`); this module only reads it ([`App::current_area`]) and changes it in one place
+//! `merge_area.active`, `print_room.open`); this module only reads it ([`App::current_area`]) and changes it in one place
 //! ([`App::switch_area`], [`App::show_photos`]). Photos remembers whether the grid or the single image was shown, so
 //! the way back out of the darkroom or Print lands where the user left.
 
-use crate::App;
+use crate::{App};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Area {
     Photos,
     Darkroom,
     Print,
+    /// looking into a merged photo (merge_area.rs)
+    Merge,
 }
 
 impl Area {
-    pub(crate) const ALL: [Area; 3] = [Area::Photos, Area::Darkroom, Area::Print];
+    pub(crate) const ALL: [Area; 4] = [Area::Photos, Area::Merge, Area::Darkroom, Area::Print];
     pub(crate) fn name(self) -> &'static str {
-        match self { Area::Photos => "photos", Area::Darkroom => "darkroom", Area::Print => "print" }
+        match self { Area::Photos => "photos", Area::Darkroom => "darkroom", Area::Print => "print", Area::Merge => "merge" }
     }
     pub(crate) fn from_name(name: &str) -> Option<Area> {
         Area::ALL.into_iter().find(|a| a.name() == name)
@@ -60,6 +62,7 @@ pub(crate) fn refusal(from: Area, to: Area, f: Facts) -> Option<Refusal> {
         Area::Darkroom => None,
         Area::Print if f.no_printer => Some(Refusal::Say(crate::tr("Drucken: im Browser nicht verfügbar").to_string())),
         Area::Print => None,
+        Area::Merge => None,
     }
 }
 
@@ -91,10 +94,10 @@ pub(crate) struct AreaNav {
 impl App {
     /// The area that owns the middle now.
     pub(crate) fn current_area(&self) -> Area {
-        if self.print_room.open { Area::Print } else if self.darkroom_active() { Area::Darkroom } else { Area::Photos }
+        if self.print_room.open { Area::Print } else if self.merge_area_active() { Area::Merge } else if self.darkroom_active() { Area::Darkroom } else { Area::Photos }
     }
 
-    /// Photos is about to be left (every way into the darkroom and Print): remember whether the grid or the single image
+    /// Photos is about to be left (every way into another area): remember whether the grid or the single image
     /// was shown, so the way back lands there.
     pub(crate) fn remember_photos(&mut self) {
         if self.current_area() == Area::Photos {
@@ -146,8 +149,13 @@ impl App {
         }
         if from == to { return true; }
         self.remember_photos();
+        // looking into a stack does not go on under another area
+        if from == Area::Merge {
+            self.merge_back_drop();
+            self.leave_merge_area();
+        }
         if to == Area::Print {
-            self.area_nav.under = Some(from);
+            self.area_nav.under = Some(if from == Area::Merge { Area::Photos } else { from });
             // a darkroom flag left over from before cannot stay hidden under Print
             if from == Area::Photos && self.darkroom.active { self.leave_darkroom(); }
         }
@@ -158,6 +166,11 @@ impl App {
             }
             // the darkroom stays under Print, as before (its state is kept for the way back)
             Area::Print => self.open_print_room(None, None),
+            Area::Merge => {
+                if from == Area::Print { self.close_print_room(); }
+                if self.darkroom.active { self.leave_darkroom(); }
+                self.enter_merge_area();
+            }
             Area::Photos => {}
         }
         self.trace_area(from);
@@ -170,9 +183,25 @@ impl App {
             if let Refusal::Say(note) = r { self.status = note; }
             return false;
         }
+        if from == Area::Merge {
+            // the way back leads where the area was entered from; to stay with the photo has to be asked for
+            let staying = single == Some(true);
+            match if staying { None } else { self.merge_area.back.take() } {
+                Some(back) => {
+                    self.leave_merge_area();
+                    self.merge_back_go(back, single == Some(false));
+                    self.area_nav.photos_single = !self.in_grid();
+                    self.set_left_open(true);
+                    self.trace_area(from);
+                    return true;
+                }
+                None => self.merge_back_drop(),
+            }
+        }
         let single = single.unwrap_or(self.area_nav.photos_single);
         if from == Area::Print { self.close_print_room(); }
         if self.darkroom.active { self.leave_darkroom(); }
+        if self.merge_area.active { self.leave_merge_area(); }
         if single { if self.in_grid() { self.to_single_image(); } } else if !self.in_grid() { self.to_grid(); }
         self.area_nav.photos_single = !self.in_grid();
         // the left fach of this surface of Photos stays as it was left (Look, History …); the side opens again
@@ -235,7 +264,7 @@ mod tests {
     fn facts() -> Facts { Facts { has_photo: true, ..Default::default() } }
 
     #[test]
-    fn matrix_of_the_nine_switches() {
+    fn matrix_of_all_switches() {
         for from in Area::ALL {
             for to in Area::ALL {
                 assert_eq!(refusal(from, to, facts()), None, "{from:?} -> {to:?}");
@@ -254,9 +283,16 @@ mod tests {
     }
 
     #[test]
+    fn the_merge_area_is_always_open() {
+        for from in [Area::Photos, Area::Darkroom, Area::Print] {
+            assert_eq!(refusal(from, Area::Merge, Facts::default()), None);
+        }
+    }
+
+    #[test]
     fn a_running_print_holds_its_area() {
         let f = Facts { print_busy: true, ..facts() };
-        for to in [Area::Photos, Area::Darkroom] {
+        for to in [Area::Photos, Area::Darkroom, Area::Merge] {
             assert_eq!(refusal(Area::Print, to, f), Some(Refusal::Silent));
         }
         assert_eq!(refusal(Area::Print, Area::Print, f), None);

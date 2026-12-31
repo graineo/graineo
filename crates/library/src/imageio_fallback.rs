@@ -1,7 +1,10 @@
-//! Image I/O without macOS (Windows): JPEG, PNG and TIFF via the `image` crate, metadata (EXIF, GPS) from the
+//! Image I/O without macOS (Windows, Linux): JPEG, PNG and TIFF with all their bits and their colour profile
+//! ([`crate::picture_file`]), metadata (EXIF, GPS) from the
 //! own header reader for all formats. HEIC/HEIF through the built-in pure-Rust decoder ([`crate::heif_lib`]).
 //! Not available: HEIC/AVIF HDR gain maps – those calls then report "nothing" (None, empty list) or an error.
 
+use crate::picture_file::{self, Picture};
+use graineo_color::embedded::Embedded;
 use std::path::Path;
 
 pub use crate::imageio_common::*;
@@ -71,7 +74,7 @@ fn heif_linear(path: &Path, thumbnail: bool) -> Option<(usize, usize, Vec<[f32; 
 }
 
 /// Decoded image, not yet EXIF-rotated. HEIC/HEIF colour-managed to sRGB ([`heif_linear`]).
-fn open(path: &Path, thumbnail: bool) -> Option<image::DynamicImage> {
+fn open(path: &Path, thumbnail: bool) -> Option<Picture> {
     if crate::heif_lib::is_heif(path) {
         let (w, h, px) = heif_linear(path, thumbnail)?;
         let enc = |c: f32| {
@@ -80,73 +83,54 @@ fn open(path: &Path, thumbnail: bool) -> Option<image::DynamicImage> {
             (e * 255.0 + 0.5) as u8
         };
         let buf: Vec<u8> = px.iter().flat_map(|p| p.map(enc)).collect();
-        return Some(image::DynamicImage::ImageRgb8(image::RgbImage::from_raw(w as u32, h as u32, buf)?));
+        let image = image::DynamicImage::ImageRgb8(image::RgbImage::from_raw(w as u32, h as u32, buf)?);
+        return Some(Picture { image, colour: Embedded::Srgb });
     }
-    decode_unlimited(path).map_err(|e| eprintln!("image {}: {e}", path.display())).ok()
+    picture_file::open(path).map_err(|e| eprintln!("image {}: {e}", path.display())).ok()
 }
 
-fn load_upright(path: &Path, thumbnail: bool) -> Option<image::DynamicImage> {
-    let img = open(path, thumbnail)?;
+fn load_upright(path: &Path, thumbnail: bool) -> Option<Picture> {
+    let Picture { image, colour } = open(path, thumbnail)?;
     let o = properties(path).and_then(|e| e.orientation).unwrap_or(1);
     // properties() already reports 1 where the decoder turns the image itself (HEIF irot/imir)
-    Some(upright(img, o))
-}
-
-/// RGB 8 bit with transparent parts over white (as ImageIO on the Mac does in graineo: dropping alpha would show the
-/// arbitrary colour under fully transparent pixels).
-fn over_white(img: &image::DynamicImage) -> image::RgbImage {
-    if !img.color().has_alpha() {
-        return img.to_rgb8();
-    }
-    let a = img.to_rgba8();
-    image::RgbImage::from_fn(a.width(), a.height(), |x, y| {
-        let p = a.get_pixel(x, y).0;
-        let al = p[3] as u32;
-        let mix = |c: u8| ((c as u32 * al + 255 * (255 - al) + 127) / 255) as u8;
-        image::Rgb([mix(p[0]), mix(p[1]), mix(p[2])])
-    })
+    Some(Picture { image: upright(image, o), colour })
 }
 
 /// Thumbnail with at most `max` pixels edge length, upright, RGB 8 bit. Without `always` a HEIF's embedded thumbnail
 /// may come back smaller than `max` (as ImageIO's embedded thumbnail on the Mac; the preview cache then asks again
 /// with `always`).
 pub fn thumb(path: &Path, max: u32, always: bool) -> Option<(u32, u32, Vec<u8>)> {
-    let img = load_upright(path, !always)?;
+    let Picture { image: img, colour } = load_upright(path, !always)?;
     // never enlarge (an embedded thumbnail smaller than `max` stays as it is)
     let img = if img.width().max(img.height()) > max { img.thumbnail(max, max) } else { img };
-    let img = over_white(&img);
+    let img = Picture { image: img, colour }.srgb8()?;
     Some((img.width(), img.height(), img.into_raw()))
 }
 
 /// Whole image (for the large view), optionally limited.
 pub fn image(path: &Path, max: Option<u32>) -> Option<(u32, u32, Vec<u8>)> {
-    let mut img = load_upright(path, false)?;
+    let Picture { image: mut img, colour } = load_upright(path, false)?;
     if let Some(m) = max {
         if img.width() > m || img.height() > m {
             img = img.resize(m, m, image::imageops::FilterType::Triangle);
         }
     }
-    let img = over_white(&img);
+    let img = Picture { image: img, colour }.srgb8()?;
     Some((img.width(), img.height(), img.into_raw()))
 }
 
 /// Whole image as linear sRGB (32-bit float), without rotation (orientation in `orientation`).
-/// Without color management for JPEG/PNG/TIFF: embedded profiles are read as sRGB. HEIC/HEIF is colour-managed
-/// (ICC or nclx, e.g. Display P3 → extended linear sRGB, see [`heif_linear`]).
+/// The embedded profile is converted and 16 bits and floating point are kept: colours outside sRGB are values < 0 or > 1.
+/// HEIC/HEIF by ICC or nclx ([`heif_linear`]).
 pub fn linear_full(path: &Path) -> Option<(usize, usize, Vec<[f32; 3]>, u32)> {
     let o = properties(path).and_then(|e| e.orientation).unwrap_or(1);
     if crate::heif_lib::is_heif(path) {
         let (w, h, px) = heif_linear(path, false)?;
         return Some((w, h, px, o));
     }
-    // straight from the 8-bit values into linear floats (a table of 256), without a floating-point copy of the image
-    // in between (12 bytes per pixel, ≈ 2.4 GB at 200 MP); the same values as the conversion via `to_rgb32f`
-    let img = over_white(&open(path, false)?);
-    let lin = |c: f32| if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
-    let table: [f32; 256] = std::array::from_fn(|v| lin(v as f32 / 255.0));
-    let (w, h) = (img.width() as usize, img.height() as usize);
-    let px = img.pixels().map(|p| p.0.map(|v| table[v as usize])).collect();
-    Some((w, h, px, o))
+    let p = open(path, false)?;
+    let px = p.linear().map_err(|e| eprintln!("image {}: {e}", path.display())).ok()?;
+    Some((p.image.width() as usize, p.image.height() as usize, px, o))
 }
 
 /// The file read once into memory, for [`linear_reduced_from`] now and [`linear_full_from`] later (a photo on a slow
@@ -155,28 +139,11 @@ pub fn read_encoded(path: &Path) -> Option<std::sync::Arc<Vec<u8>>> {
     std::fs::read(path).ok().map(std::sync::Arc::new)
 }
 
-/// The 8-bit sRGB → linear table of [`linear_full`].
-fn linear_table() -> [f32; 256] {
-    let lin = |c: f32| if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
-    std::array::from_fn(|v| lin(v as f32 / 255.0))
-}
-
 /// [`linear_full`] of a JPEG, PNG or TIFF read with [`read_encoded`] (the same decoder, the same values); without the
 /// orientation. HEIC: `None` (then [`linear_full`]).
 pub fn linear_full_from(bytes: &[u8]) -> Option<(usize, usize, Vec<[f32; 3]>)> {
-    let r = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
-    let (w, h) = r.into_dimensions().ok()?;
-    if u64::from(w) * u64::from(h) > MAX_DECODE_PIXELS {
-        return None;
-    }
-    let mut r = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
-    let mut limits = image::Limits::no_limits();
-    limits.max_alloc = Some(MAX_DECODE_PIXELS * 8 + (64 << 20));
-    r.limits(limits);
-    let img = over_white(&r.decode().ok()?);
-    let table = linear_table();
-    let (w, h) = (img.width() as usize, img.height() as usize);
-    Some((w, h, img.pixels().map(|p| p.0.map(|v| table[v as usize])).collect()))
+    let p = picture_file::from_bytes(bytes).ok()?;
+    Some((p.image.width() as usize, p.image.height() as usize, p.linear().ok()?))
 }
 
 /// A JPEG decoded at a reduced size as linear RGB (as [`linear_full`]): the largest DCT scaling 1/2, 1/4 or 1/8 that
@@ -209,12 +176,14 @@ fn linear_scaled_with(bytes: &[u8], pick: impl Fn(usize, usize) -> Option<usize>
         return None;
     }
     let data = d.decode().ok()?;
-    let table = linear_table();
-    let px: Vec<[f32; 3]> = match info.pixel_format {
-        jpeg_decoder::PixelFormat::RGB24 => data.chunks_exact(3).map(|p| [table[p[0] as usize], table[p[1] as usize], table[p[2] as usize]]).collect(),
-        jpeg_decoder::PixelFormat::L8 => data.iter().map(|&v| [table[v as usize]; 3]).collect(),
+    let grey = info.pixel_format == jpeg_decoder::PixelFormat::L8;
+    let colour = picture_file::colour(d.icc_profile().as_deref(), !grey);
+    let px = match info.pixel_format {
+        jpeg_decoder::PixelFormat::RGB24 => colour.to_linear(&data),
+        jpeg_decoder::PixelFormat::L8 => colour.to_linear(&data.iter().flat_map(|&v| [v; 3]).collect::<Vec<u8>>()),
         _ => return None,
-    };
+    }
+    .ok()?;
     Some(Reduced { full: [w, h], scale, size: [rw as usize, rh as usize], px })
 }
 
@@ -249,17 +218,4 @@ pub fn append_gain_map(_target: &Path, _original: &Path, _mapping: Option<&Mappi
 
 pub fn text_fields(_path: &Path) -> Vec<String> {
     Vec::new()
-}
-
-#[cfg(test)]
-mod linear_table_tests {
-    /// The table of [`super::linear_full`] reads the 8-bit values as `to_rgb32f` does.
-    #[test]
-    fn eight_bit_values_as_to_rgb32f() {
-        let img = image::RgbImage::from_fn(256, 1, |x, _| image::Rgb([x as u8; 3]));
-        let f = image::DynamicImage::ImageRgb8(img).to_rgb32f();
-        for (v, p) in f.pixels().enumerate() {
-            assert_eq!(p[0], v as f32 / 255.0);
-        }
-    }
 }

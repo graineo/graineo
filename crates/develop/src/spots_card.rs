@@ -10,6 +10,7 @@
 //! same coordinates; an untouched part of it is never written, the operating system hands out its zero pages
 //! lazily), and only samples whose linear value changed are encoded again, as in [`crate::spots::apply`]; the 16-bit
 //! result is therefore bit for bit the processor's.
+use pools::compute_path;
 use crate::srgb16::{linear_lut, to_srgb16};
 use crate::Settings;
 
@@ -90,6 +91,7 @@ pub fn on_card(image: &pools::GpuImage, s: &Settings) -> Option<Retouched> {
     // keeps the picture for them and wins at every number of spots. `GRAINEO_RETOUCH_GPU=1` skips the rule.
     const MANY_SPOTS_ALONE: usize = 20;
     if !crate::local::masks_active(s) && s.spots.len() + s.removals.len() > MANY_SPOTS_ALONE && std::env::var_os("GRAINEO_RETOUCH_GPU").is_none() {
+        compute_path::refuse(pools::Stage::Retouch, compute_path::Cause::Planned("many spots and no masks"));
         return None;
     }
     let (w, h) = (image.width as usize, image.height as usize);

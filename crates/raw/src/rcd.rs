@@ -54,7 +54,15 @@ pub fn input_ceiling() -> f32 {
 /// RCD with its border filled by the mean demosaic: the complete CPU demosaic of a Bayer mosaic (reference of the GPU
 /// version in `rawdev`). `pat[y & 1][x & 1]` is the colour (0 R, 1 G, 2 B).
 pub fn demosaic(norm: &[f32], w: usize, h: usize, pat: [[usize; 2]; 2]) -> crate::Result<Vec<[f32; 3]>> {
-    let mut out = rcd(norm, w, h, pat);
+    demosaic_while(norm, w, h, pat, &|| true)
+}
+
+/// [`demosaic`] that leaves the remaining tiles out once `goes_on` says no.
+pub(crate) fn demosaic_while(norm: &[f32], w: usize, h: usize, pat: [[usize; 2]; 2], goes_on: &(dyn Fn() -> bool + Sync)) -> crate::Result<Vec<[f32; 3]>> {
+    let mut out = rcd_while(norm, w, h, pat, goes_on);
+    if !goes_on() {
+        return Ok(out);
+    }
     crate::demosaic_mean_in(norm, w, h, 2, &|x: usize, y: usize| pat[y % 2][x % 2], &mut out, Some(RCD_BORDER))?;
     Ok(out)
 }
@@ -72,7 +80,7 @@ fn intp(a: f32, b: f32, c: f32) -> f32 {
 /// RCD over the whole image. `cfa` are normalized mosaic values (w×h), `pat[y&1][x&1]` the color
 /// (0 = R, 1 = G, 2 = B) relative to the image origin. Result: RGB per pixel, may be negative (noise around black);
 /// a border of [`RCD_BORDER`] pixels is not computed by RCD and must be filled by the caller.
-pub(crate) fn rcd(cfa_in: &[f32], w: usize, h: usize, pat: [[usize; 2]; 2]) -> Vec<[f32; 3]> {
+fn rcd_while(cfa_in: &[f32], w: usize, h: usize, pat: [[usize; 2]; 2], goes_on: &(dyn Fn() -> bool + Sync)) -> Vec<[f32; 3]> {
     let mut out = vec![[0f32; 3]; w * h];
     if w < 2 * TS.min(32) || h < 32 {
         return out;
@@ -105,10 +113,13 @@ pub(crate) fn rcd(cfa_in: &[f32], w: usize, h: usize, pat: [[usize; 2]; 2]) -> V
     }
     slices.into_par_iter().for_each(|(tr, a, band)| {
         let mut t = Tile::new();
-        for tc in 0..num_tw {
+        for tc in (0..num_tw).take_while(|_| goes_on()) {
             t.run(cfa_in, w, h, pat, tr, tc, a, band);
         }
     });
+    if !goes_on() {
+        return out;
+    }
     // RCD itself sees the mosaic clipped to 0…1; the negative noise around black is added back linearly so the
     // shadows keep their mean (see `add_negative_part`); the output is not clipped at 0 either
     crate::add_negative_part(cfa_in, w, h, 2, &|x: usize, y: usize| pat[y & 1][x & 1], &mut out);

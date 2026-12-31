@@ -13,6 +13,7 @@
 //! corrections are smooth), and the transcendental functions of the skin step and of the grading formula (colours
 //! outside the grading table, which both sides grade without the table) are the card's. `GRAINEO_LOOK_GPU=0` and [`crate::look_gpu::cpu_only`] keep the loop on the processor.
 
+use pools::compute_path;
 use rayon::prelude::*;
 
 use crate::look::Geo;
@@ -155,9 +156,11 @@ const CARD_COST: f32 = 8.0;
 /// Runs the loop on `img`: on the card when allowed, possible, the image is large enough and the loop costly enough
 /// to pay for the transfer, else on the processor.
 pub fn run(img: &mut Rgb16, plan: &Plan) {
-    if img.width * img.height >= GPU_MIN_PIXELS && (cpu_cost(plan) >= CARD_COST || force_card()) && gpu(img, plan) {
+    let pays = img.width * img.height >= GPU_MIN_PIXELS && (cpu_cost(plan) >= CARD_COST || force_card());
+    if pays && compute_path::on_card(pools::Stage::Look, || gpu(img, plan).then_some(())).is_some() {
         return;
     }
+    let _step = compute_path::on_processor(pools::Stage::Look, (!pays).then_some(crate::look_chain::LOOP_ALONE));
     cpu(img, plan);
 }
 

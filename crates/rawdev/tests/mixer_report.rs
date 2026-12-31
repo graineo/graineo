@@ -18,7 +18,7 @@ fn render(path: &Path) -> Rgb16 {
     let s = Settings { process: develop::process::CURRENT, ..Settings::default() };
     if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("x3f")) {
         let mut session = develop::Session::open(path).expect("open");
-        develop::look_gpu::cpu_only(|| session.render_full(&s))
+        develop::look_gpu::cpu_only(|| session.render_full(&s).expect("exact base"))
     } else {
         let doc = rawdev::RawDoc::open(path, &|| true).expect("open").expect("not cancelled");
         develop::look_gpu::cpu_only(|| doc.render_full(&s)).expect("render")

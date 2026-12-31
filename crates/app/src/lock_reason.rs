@@ -199,6 +199,9 @@ mod tests {
             ("highlight_ui.rs", include_str!("highlight_ui.rs")),
             ("ai_denoise_ui.rs", include_str!("ai_denoise_ui.rs")),
             ("metadata_copy_ui.rs", include_str!("metadata_copy_ui.rs")),
+            ("metadata_templates.rs", include_str!("metadata_templates.rs")),
+            ("metadata_templates_ui.rs", include_str!("metadata_templates_ui.rs")),
+            ("my_filters_ui.rs", include_str!("my_filters_ui.rs")),
             ("darkroom_panel.rs", include_str!("darkroom_panel.rs")),
             ("darkroom_extended.rs", include_str!("darkroom_extended.rs")),
         ];

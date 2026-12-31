@@ -627,7 +627,7 @@ fn check_inner(path: &Path, idx: usize, out: &Path, r: &mut FileRes) -> Result<(
     let spp_img = match std::panic::catch_unwind(AssertUnwindSafe(|| session.ensure_spp(&s).map(|_| ()))) {
         Ok(Ok(())) => {
             r.spp.gpu = Some(develop::spp::last_used_gpu());
-            let img = session.render_full(&s);
+            let img = session.render_full(&s).expect("exact base");
             r.spp.ok = true;
             Some(img)
         }

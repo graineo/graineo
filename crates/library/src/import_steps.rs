@@ -35,6 +35,8 @@ pub struct Placement<'a> {
     pub camera: Option<&'a dyn crate::import_source::Source>,
     /// camera names of the order (`{Camera}`, `{Sensor}` …; the table as it was when the import started)
     pub cameras: &'a crate::camera_names::Table,
+    /// new file names (`None`: the photos keep theirs)
+    pub naming: Option<&'a crate::import_naming::Naming>,
 }
 
 impl Placement<'_> {
@@ -53,7 +55,7 @@ impl Placement<'_> {
     /// uses it and the scan did not bring it (a camera over USB has none to offer before the download).
     pub fn vars(&self, k: &Candidate) -> crate::folder_pattern::CameraVars {
         let mut body = k.body.clone();
-        if crate::folder_pattern::uses_serial(self.pattern) && body.as_ref().is_some_and(|b| b.serial.is_none()) && !crate::import_source::is_camera(&k.path) {
+        if (crate::folder_pattern::uses_serial(self.pattern) || self.naming.is_some_and(|n| n.uses_serial())) && body.as_ref().is_some_and(|b| b.serial.is_none()) && !crate::import_source::is_camera(&k.path) {
             if let Some(b) = body.as_mut() {
                 b.serial = crate::exif::serial(&k.path, &k.format);
             }
@@ -92,14 +94,24 @@ impl GroupCopy {
 
 /// Copy one photo: each of its files with its XMP sidecars verified into the target (and the second copy).
 /// `bytes`: bytes of this photo copied so far. Errors are collected per file; the caller decides whether the photo
-/// counts (only a complete one may ever lead to disposing of originals).
-pub fn copy_group(group: &[&Candidate], at: &Placement, bytes: &mut dyn FnMut(u64)) -> GroupCopy {
+/// counts (only a complete one may ever lead to disposing of originals). `index`: the photo's place in the import (its
+/// running number, [`crate::import_naming`]).
+pub fn copy_group(group: &[&Candidate], index: usize, at: &Placement, bytes: &mut dyn FnMut(u64)) -> GroupCopy {
     use crate::card_import::{copy_verified_as, copy_verified_placed, sidecar_xmp, xmp_name_for};
     let mut g = GroupCopy::default();
     let mut done: u64 = 0;
+    let mut stem = match at.naming.map(|n| n.stem(group, index, at)).transpose() {
+        Ok(s) => s,
+        Err(e) => {
+            g.errors.push((group.first().map(|k| k.path.clone()).unwrap_or_default(), e));
+            return g;
+        }
+    };
     for k in group {
         let dir = at.dir(at.target, k);
-        let name = k.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let original = k.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let ext = crate::stem_index::split(&original).1;
+        let mut name = stem.as_ref().map_or(original.clone(), |s| format!("{s}{ext}"));
         let base = done;
         let mut b = |n: u64| bytes(base + n);
         let copy = if crate::import_source::is_camera(&k.path) {
@@ -118,6 +130,12 @@ pub fn copy_group(group: &[&Candidate], at: &Placement, bytes: &mut dyn FnMut(u6
                 if !g.folders.contains(&dir) {
                     g.folders.push(dir.clone());
                 }
+                if let Some(n) = at.naming {
+                    n.note(&dst);
+                    // another program took the name at the last moment: the rest of the photo follows the copy
+                    name = dst.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                    stem = Some(crate::stem_index::split(&name).0.to_string());
+                }
                 Some(dst)
             }
             Err(e) => {
@@ -125,10 +143,11 @@ pub fn copy_group(group: &[&Candidate], at: &Placement, bytes: &mut dyn FnMut(u6
                 None
             }
         };
-        let xmps = sidecar_xmp(&k.path);
+        // without its photo a sidecar would have no new name
+        let xmps = if at.naming.is_some() && first.is_none() { Vec::new() } else { sidecar_xmp(&k.path) };
         for x in &xmps {
             // the XMP follows the photo's name (`NAME-1.EXT` after a name clash), else it would belong to the other photo
-            let xname = xmp_name_for(x, &name, first.as_deref());
+            let xname = xmp_name_for(x, &original, first.as_deref());
             if let Err(e) = copy_verified_as(x, &dir, &xname, &mut |_| {}) {
                 g.errors.push((k.path.clone(), e));
             }
@@ -143,11 +162,16 @@ pub fn copy_group(group: &[&Candidate], at: &Placement, bytes: &mut dyn FnMut(u6
             bytes(done);
             let backup_copy = copy.as_ref().ok().map(|(p, _)| p.clone());
             match copy {
-                Ok(_) => g.backed_up += 1,
+                Ok((p, _)) => {
+                    g.backed_up += 1;
+                    if let Some(n) = at.naming {
+                        n.note(&p);
+                    }
+                }
                 Err(e) => g.errors.push((k.path.clone(), format!("Sicherung: {e}"))),
             }
             for x in &xmps {
-                let xname = xmp_name_for(x, &name, backup_copy.as_deref());
+                let xname = xmp_name_for(x, &original, backup_copy.as_deref());
                 if let Err(e) = copy_verified_as(x, &backup_dir, &xname, &mut |_| {}) {
                     g.errors.push((k.path.clone(), format!("Sicherung: {e}")));
                 }
@@ -393,7 +417,7 @@ pub struct DetailsDone {
     pub notes: Vec<String>,
 }
 
-/// Collection, keywords, rating, label and copyright for photos of an import. `images`: (image, existed) – a photo that
+/// Collection, keywords, rating, label, template, creator and copyright for photos of an import. `images`: (image, existed) – a photo that
 /// was in the library before (or whose batch is entered again after a crash) keeps a rating or label it has, unless
 /// `overwrite_existing`. All of it is idempotent: entering a batch again changes nothing a second time.
 pub fn apply_details(db: &Db, opt: &Options, collection: Option<i64>, images: &[(i64, bool)]) -> DetailsDone {
@@ -402,6 +426,18 @@ pub fn apply_details(db: &Db, opt: &Options, collection: Option<i64>, images: &[
         return d;
     }
     let ids: Vec<i64> = images.iter().map(|(i, _)| *i).collect();
+    // first the template (it may replace the keywords), then the keywords of this import
+    let clip = opt.metadata_clip();
+    if !clip.is_empty() {
+        // the photos' own metadata first: a template that replaces the keywords or empties a field acts on them
+        let write = || {
+            crate::store::take_over_unread(db, ids.iter().filter_map(|i| db.file_of(*i)))?;
+            crate::metadata_copy::paste(db, &clip, &ids, crate::store::write_sidecars()).map(|_| ())
+        };
+        if let Err(x) = with_retry(write) {
+            d.notes.push(format!("Metadaten nicht gesetzt: {x}"));
+        }
+    }
     if !opt.keywords.is_empty() {
         match with_retry(|| crate::sync::change_keywords(db, &ids, &opt.keywords, &[]).map_err(|x| x.to_string())) {
             Ok(_) => d.keyword_images = ids.len(),
@@ -410,34 +446,10 @@ pub fn apply_details(db: &Db, opt: &Options, collection: Option<i64>, images: &[
     }
     // rating and label: written into the library of this import, never through the writer of the app's own library
     // (its file numbers belong to other photos)
-    if opt.stars > 0 || opt.label > 0 {
+    if opt.rating() != (None, None) {
         let files: Vec<(i64, bool)> = images.iter().filter_map(|(b, existed)| db.file_of(*b).map(|f| (f, *existed))).collect();
         if let Err(x) = crate::store::rate_files(db, &files, |existed, old| crate::card_import::rating_after(opt, existed, old)) {
             d.notes.push(format!("Bewertung nicht gesetzt: {x}"));
-        }
-    }
-    let copyright = opt.copyright.trim();
-    if !copyright.is_empty() {
-        let files: Vec<i64> = ids.iter().filter_map(|i| db.file_of(*i)).collect();
-        let r = db.write_block(|tx, _| -> Result<(), String> {
-            for i in &ids {
-                tx.execute("UPDATE image SET copyright = ?2 WHERE id = ?1", params![i, copyright]).map_err(|x| x.to_string())?;
-            }
-            // sidecars next to the photos carry it too (only when writing them is switched on)
-            for f in &files {
-                crate::store::queue_sidecar(tx, *f)?;
-            }
-            Ok(())
-        });
-        if let Err(x) = r {
-            d.notes.push(format!("Copyright nicht gesetzt: {x}"));
-        }
-    }
-    let creator = opt.creator.trim();
-    if !creator.is_empty() {
-        let r = with_retry(|| crate::text_fields::set(&db.conn, &ids, crate::meta_fields::FieldId::Creator, Some(creator)).map(|_| ()));
-        if let Err(x) = r {
-            d.notes.push(format!("Urheber nicht gesetzt: {x}"));
         }
     }
     if let Some(id) = collection {

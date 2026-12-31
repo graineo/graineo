@@ -380,32 +380,37 @@ pub fn write_finished(img: &Rgb16, path: &Path, format: Format, space: graineo_c
     }
 }
 
-/// Scene-linear floating-point export (TIFF 32 bit, OpenEXR): crop/straighten applied, no size
-/// limit, no look stage, unclipped, in the linear working space of `opts`.
-pub fn export_scene(session: &mut Session, s: &Settings, format: Format, spp: bool, path: &Path, opts: &Options) -> std::io::Result<()> {
-    use rayon::prelude::*;
-    let plain;
-    let s = if opts.camera_matrix_only {
-        plain = Settings { color_mode: Some("Standard".into()), ..s.clone() };
-        &plain
+/// The settings of a scene-linear export: with `opts.camera_matrix_only` without the shot's colour mode.
+pub fn scene_settings<'a>(s: &'a Settings, opts: &Options) -> std::borrow::Cow<'a, Settings> {
+    if opts.camera_matrix_only {
+        std::borrow::Cow::Owned(Settings { color_mode: Some("Standard".into()), ..s.clone() })
     } else {
-        s
-    };
+        std::borrow::Cow::Borrowed(s)
+    }
+}
+
+/// The scene-linear picture of a Sigma photo (linear sRGB primaries, unclipped, no look stage), crop and rotation
+/// applied: for the floating-point files and the gain map of a JPEG.
+pub fn scene(session: &mut Session, s: &Settings, engine: Engine) -> std::io::Result<crate::Linear> {
+    let spp = engine_for(session, s, engine) == Engine::Spp;
     let scene = session.render_full_scene(s, spp).map_err(std::io::Error::other)?;
-    let mut scene = crate::geometry::apply_f32(scene, s, session.cal.orientation);
+    Ok(crate::geometry::apply_f32(scene, s, session.cal.orientation))
+}
+
+/// Writes a scene-linear picture ([`scene`]) as TIFF 32 bit or OpenEXR, unclipped, in the linear working space of
+/// `opts`. `model` and `date` (capture date) go into the OpenEXR header.
+pub fn write_scene(mut scene: crate::Linear, format: Format, path: &Path, opts: &Options, model: &str, date: Option<String>) -> std::io::Result<()> {
+    use rayon::prelude::*;
     scene.data.par_iter_mut().for_each(|v| if !v.is_finite() { *v = 0.0 });
     scene.data = graineo_color::convert_to_linear_space(&scene.data, opts.linear_space).map_err(std::io::Error::other)?;
     match format {
         Format::TiffFloat => write_tiff_float(&scene, path, opts.linear_space.icc().ok(), opts.tiff_compression),
         Format::Exr { half } => {
-            let shot = dng::ShotInfo::from_props(&session.props, &session.cal.camera);
-            let mut attrs = vec![("software", SOFTWARE.to_string()), ("comments", format!("{} · scene-linear, {}", shot.model, opts.linear_space.name()))];
-            if let Some(d) = &shot.date {
-                attrs.push(("capDate", d.clone()));
-            }
+            let mut attrs = vec![("software", SOFTWARE.to_string()), ("comments", format!("{model} · scene-linear, {}", opts.linear_space.name()))];
+            attrs.extend(date.map(|d| ("capDate", d)));
             let sample = if half { crate::exr::Sample::Half } else { crate::exr::Sample::Float };
             let w = std::io::BufWriter::new(sysdirs::vfs::File::create(path)?);
-            crate::exr::write(w, scene.width, scene.height, &scene.data, sample, opts.linear_space.chromaticities(), &attrs.iter().map(|(k, v)| (*k, v.clone())).collect::<Vec<_>>())
+            crate::exr::write(w, scene.width, scene.height, &scene.data, sample, opts.linear_space.chromaticities(), &attrs)
         }
         _ => Err(std::io::Error::other("kein Gleitkommaformat")),
     }
@@ -505,58 +510,83 @@ pub fn apply_watermark(img: &mut Rgb16, s: &Settings) {
     }
 }
 
-/// Exports the image of the session. DNG contains the linear data (noise reduction
-/// according to the settings, without tone curve); JPEG/TIFF the fully developed image.
-/// Returns whether Sigma's exact base was used.
+/// The values of the finished picture of a Sigma photo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Encoding {
+    /// sRGB as the view shows it (Sigma's integer tables), with `fine` in true 16-bit gradations
+    Srgb { fine: bool },
+    /// a colour space from the wide computation, clipped at the end
+    Wide(graineo_color::Space),
+}
+
+/// Does this photo with these settings and this engine come from Sigma's exact base?
+fn from_base(session: &Session, s: &Settings, engine: Engine) -> bool {
+    engine_for(session, s, engine) == Engine::Spp && Session::uses_spp(s)
+}
+
+/// The encoding of the file `format` in `space`: 16-bit formats get true 16-bit gradations (unless `opts.sigma_tables`),
+/// 8-bit formats the values of the view. The own development gives them to every format but JPEG and WebP.
+pub fn encoding_for(session: &Session, s: &Settings, engine: Engine, format: Format, space: graineo_color::Space, opts: &Options) -> Encoding {
+    if space != graineo_color::Space::Srgb {
+        return Encoding::Wide(space);
+    }
+    let fine = if from_base(session, s, engine) { format.is_16bit() && !opts.sigma_tables } else { !matches!(format, Format::Jpeg { .. } | Format::Webp { .. }) };
+    Encoding::Srgb { fine }
+}
+
+/// The finished picture of an output: developed at full resolution, crop, rotation and perspective (on the card together
+/// with the rest when it can, see [`Session::render_full_cropped`]), border, output size, sharpening and watermark of
+/// `s` applied. The film simulation and Classic cameras are defined in sRGB: other spaces are converted from that
+/// picture. An error when the exact base the settings use cannot be made.
+pub fn picture(session: &mut Session, s: &Settings, engine: Engine, encoding: Encoding) -> std::io::Result<Rgb16> {
+    use graineo_color::Space;
+    use rayon::prelude::*;
+    let spp = from_base(session, s, engine);
+    let finished = |img: Rgb16, space| finish_output(crate::film::apply_border(img, &s.film), s, space);
+    match encoding {
+        Encoding::Srgb { fine } => {
+            let img = match (spp, fine) {
+                (true, false) => session.render_full_cropped(s).map_err(std::io::Error::other)?,
+                (true, true) => session.render_full_fine_cropped(s).map_err(std::io::Error::other)?,
+                (false, false) => crate::geometry::apply(session.render_full_own(s), s, session.cal.orientation),
+                (false, true) => crate::geometry::apply(session.render_full_own_fine(s), s, session.cal.orientation),
+            };
+            finished(img, Space::Srgb)
+        }
+        Encoding::Wide(space) => {
+            let Some(wide) = session.render_full_wide(s, spp).map_err(std::io::Error::other)? else {
+                let mut img = picture(session, s, engine, Encoding::Srgb { fine: false })?;
+                img.data = graineo_color::transcode_srgb16(&img.data, space).map_err(std::io::Error::other)?;
+                return Ok(img);
+            };
+            let linear: Vec<f32> = wide.data.par_iter().map(|&v| if v.is_finite() { graineo_color::srgb_decode(v) } else { 0.0 }).collect();
+            let img = Rgb16 { width: wide.width, height: wide.height, data: graineo_color::encode_rgb16(&linear, space).map_err(std::io::Error::other)? };
+            // without film the border is neutral (paper/black); the profile does not change neutrals
+            finished(crate::geometry::apply(img, s, session.cal.orientation), space)
+        }
+    }
+}
+
+/// Exports the image of the session in sRGB. DNG contains the linear data (noise reduction according to the settings,
+/// without tone curve); JPEG/TIFF the fully developed image. Returns whether Sigma's exact base was used.
 pub fn export_with(session: &mut Session, s: &Settings, format: Format, engine: Engine, path: &Path) -> std::io::Result<bool> {
-    export_with_opts(session, s, format, engine, path, &Options::default())
+    export_with_opts(session, s, format, engine, path, graineo_color::Space::Srgb, &Options::default())
 }
 
-/// [`export_with`] with additional options.
-pub fn export_with_opts(session: &mut Session, s: &Settings, format: Format, engine: Engine, path: &Path, opts: &Options) -> std::io::Result<bool> {
-    let spp = engine_for(session, s, engine) == Engine::Spp && Session::uses_spp(s);
-    match format {
-        Format::Tiff16 | Format::Png16 | Format::Jxl { .. } | Format::Webp { .. } | Format::Jpeg { .. } if !spp => {
-            // TIFF/PNG: true 16-bit gradations (tone curve interpolated, exact gamma); JPEG and WebP are 8 bit
-            let img = if matches!(format, Format::Jpeg { .. } | Format::Webp { .. }) { session.render_full_own(s) } else { session.render_full_own_fine(s) };
-            let img = crate::geometry::apply(img, s, session.cal.orientation);
-            let img = finish_output(crate::film::apply_border(img, &s.film), s, graineo_color::Space::Srgb)?;
-            match format {
-                Format::Tiff16 if opts.tiff_compression == tiffw::Compression::None => write_tiff16(&img, path)?,
-                Format::Jpeg { quality } => write_jpeg(&img, path, quality)?,
-                _ => write_finished(&img, path, format, graineo_color::Space::Srgb, opts)?,
-            }
-            Ok(false)
-        }
-        Format::TiffFloat | Format::Exr { .. } => {
-            export_scene(session, s, format, spp, path, opts)?;
-            Ok(spp)
-        }
-        Format::RawLayers => {
-            crate::rawlayers::write(&session.path, &session.cal, path, opts.tiff_compression)?;
-            Ok(false)
-        }
-        _ => {
-            export_opts(session, s, format, path, opts)?;
-            Ok(spp || (format == Format::DngProfiles && !session.cal.is_classic()))
-        }
-    }
-}
-
-/// The developed image of a finished-image export at full resolution: true 16-bit gradations for 16-bit formats (also
-/// from Sigma's base, unless `opts.sigma_tables`), Sigma's integer tables for 8-bit formats (as the display).
-/// Crop, rotation and perspective applied (on the card together with the rest when it can, see
-/// [`Session::render_full_cropped`]).
-fn render_finished(session: &mut Session, s: &Settings, format: Format, opts: &Options) -> Rgb16 {
-    if format.is_16bit() && !opts.sigma_tables {
-        session.render_full_fine_cropped(s)
+/// [`export_with`] in an output colour space and with additional options. The app makes the pictures of its files
+/// through `engine::picture` and writes them with the same [`write_finished`] and [`write_scene`].
+pub fn export_with_opts(session: &mut Session, s: &Settings, format: Format, engine: Engine, path: &Path, space: graineo_color::Space, opts: &Options) -> std::io::Result<bool> {
+    if format.is_finished_image() {
+        let encoding = encoding_for(session, s, engine, format, space, opts);
+        write_finished(&picture(session, s, engine, encoding)?, path, format, space, opts)?;
+    } else if format.is_scene_linear() {
+        let scene = scene(session, &scene_settings(s, opts), engine)?;
+        let shot = session.shot_info();
+        write_scene(scene, format, path, opts, &shot.model, shot.date)?;
     } else {
-        session.render_full_cropped(s)
+        return write_data(session, s, format, engine, path, opts);
     }
-}
-
-pub fn export(session: &mut Session, s: &Settings, format: Format, path: &Path) -> std::io::Result<()> {
-    export_opts(session, s, format, path, &Options::default())
+    Ok(from_base(session, s, engine))
 }
 
 /// Settings for the linear image of a DNG: the sensor's geometry, without the lens profile correction (the DNG is raw
@@ -569,7 +599,7 @@ fn raw_geometry(s: &Settings) -> Settings {
 
 /// Shot data and preview for the own DNG.
 fn dng_parts(session: &mut Session, s: &Settings) -> (dng::ShotInfo, Option<tiffw::Ifd>) {
-    let shot = dng::ShotInfo::from_props(&session.props, &session.cal.camera);
+    let shot = session.shot_info();
     let (small, factor) = session.preview_linear(1024);
     let small = session.with_highlights(small, factor);
     let mut t = s.effective().into_owned();
@@ -579,7 +609,10 @@ fn dng_parts(session: &mut Session, s: &Settings) -> (dng::ShotInfo, Option<tiff
     (shot, dng::preview_ifd(&img))
 }
 
-pub fn export_opts(session: &mut Session, s: &Settings, format: Format, path: &Path, opts: &Options) -> std::io::Result<()> {
+/// Writes a file that is no developed picture: a linear DNG or the sensor layers. Returns whether Sigma's processing
+/// made its values.
+pub fn write_data(session: &mut Session, s: &Settings, format: Format, engine: Engine, path: &Path, opts: &Options) -> std::io::Result<bool> {
+    let spp = from_base(session, s, engine);
     let dng_options = dng::DngOptions { float: opts.dng_float, embed_original: opts.dng_embed_original.then(|| session.path.clone()), identifying: opts.metadata == Metadata::All };
     match format {
         // Black and white: true Foveon monochrome DNG with baked-in layer mix
@@ -593,9 +626,9 @@ pub fn export_opts(session: &mut Session, s: &Settings, format: Format, path: &P
         }
         // Classic: x3fuse-core's DNG normalises the highlights too high (magenta skies) →
         // linear DNG from our preprocessing
-        Format::DngProfiles if session.cal.is_classic() => export_opts(session, s, Format::Dng, path, opts),
+        Format::DngProfiles if session.cal.is_classic() => write_data(session, s, Format::Dng, engine, path, opts).map(|_| ()),
         // X3I (merged bracket): the merge lives in our preparation only → linear DNG of the merged values
-        Format::DngProfiles if x3f::x3i::is_x3i(&session.path) => export_opts(session, s, Format::Dng, path, opts),
+        Format::DngProfiles if x3f::x3i::is_x3i(&session.path) => write_data(session, s, Format::Dng, engine, path, opts).map(|_| ()),
         Format::DngProfiles => {
             let profile = s.color_mode.clone().unwrap_or_else(|| session.cal.camera_mode.clone());
             let xmp = crate::xmp::lightroom_xmp(s, &session.cal, Some(&profile), false);
@@ -609,16 +642,13 @@ pub fn export_opts(session: &mut Session, s: &Settings, format: Format, path: &P
             let meta = dng::DngMeta { shot: &shot, xmp: Some(&xmp), preview, options: &dng_options };
             dng::write_linear_dng(lin, &cal, s.color_mode.as_deref(), meta, path)
         }
-        // Crop/straighten only after development (DNGs stay uncropped)
-        Format::Png16 | Format::Jxl { .. } | Format::Webp { .. } | Format::Tiff16 if format != Format::Tiff16 || opts.tiff_compression != tiffw::Compression::None => {
-            let img = finish_output(crate::film::apply_border(render_finished(session, s, format, opts), &s.film), s, graineo_color::Space::Srgb)?;
-            write_finished(&img, path, format, graineo_color::Space::Srgb, opts)
+        Format::RawLayers => {
+            crate::rawlayers::write(&session.path, &session.cal, path, opts.tiff_compression)?;
+            return Ok(false);
         }
-        Format::TiffFloat | Format::Exr { .. } => export_scene(session, s, format, Session::uses_spp(s), path, opts),
-        Format::RawLayers => crate::rawlayers::write(&session.path, &session.cal, path, opts.tiff_compression).map(|_| ()),
-        Format::Png16 | Format::Jxl { .. } | Format::Webp { .. } | Format::Tiff16 => write_tiff16(&finish_output(crate::film::apply_border(render_finished(session, s, format, opts), &s.film), s, graineo_color::Space::Srgb)?, path),
-        Format::Jpeg { quality } => write_jpeg(&finish_output(crate::film::apply_border(session.render_full_cropped(s), &s.film), s, graineo_color::Space::Srgb)?, path, quality),
-    }
+        _ => return Err(std::io::Error::other("no data format")),
+    }?;
+    Ok(spp || (format == Format::DngProfiles && !session.cal.is_classic()))
 }
 
 #[cfg(test)]

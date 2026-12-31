@@ -43,6 +43,7 @@ pub struct Section<'a> {
     plus: Option<(lr::Icon, String)>,
     menu_entries: &'a [&'static str],
     menu_block: Option<fn(&mut egui::Ui)>,
+    menu_stays: bool,
     default_open: Option<bool>,
     /// a tool's own section as a card of the column it is drawn in (the parts of the area fächer), not flush in a card
     card: bool,
@@ -97,7 +98,7 @@ impl<'a> Section<'a> {
     /// A section titled `title` (German translation key): of the tray drawn now (re-sorted, moved, detached like every
     /// section there), or outside the trays (only open/closed).
     pub fn new(title: &'a str) -> Self {
-        Section { title, local: None, changed: false, off: None, auto: None, link: None, value: None, plus: None, menu_entries: &[], menu_block: None, default_open: None, card: false, flush_body: false }
+        Section { title, local: None, changed: false, off: None, auto: None, link: None, value: None, plus: None, menu_entries: &[], menu_block: None, menu_stays: false, default_open: None, card: false, flush_body: false }
     }
 
     /// A tool's own group (the corrections of a mask, titles that also occur in Edit): its open state under `salt`, its
@@ -176,6 +177,13 @@ impl<'a> Section<'a> {
     pub fn menu_block(mut self, draw: fn(&mut egui::Ui)) -> Self {
         self.menu_block = Some(draw);
         self
+    }
+
+    /// [`Section::menu_block`] of ticks ([`lr::menu_tick`]): the menu stays open while they are clicked; a click outside
+    /// or on one of its commands closes it.
+    pub fn menu_ticks(mut self, draw: fn(&mut egui::Ui)) -> Self {
+        self.menu_stays = true;
+        self.menu_block(draw)
     }
 
     /// A tool's own section ([`Section::local`]) is a card of the column of cards it is drawn in (`sections::card`), like
@@ -328,7 +336,7 @@ impl<'a> Section<'a> {
         let auto = self.auto.as_ref().map(|(a, tip, on)| (*a, tip.as_str(), *on));
         let link = self.link.as_ref().map(|(t, tip)| (t.as_str(), tip.as_str()));
         let plus = self.plus.as_ref().map(|(i, t)| (*i, t.as_str()));
-        let spec = HeadSpec { title, id, panel: &panel, dock: dock.as_deref(), zone, local: local.is_some(), card, arrow, changed: self.changed, auto, link, value: self.value.as_deref(), plus, extra: MenuExtra { entries: self.menu_entries, block: self.menu_block } };
+        let spec = HeadSpec { title, id, panel: &panel, dock: dock.as_deref(), zone, local: local.is_some(), card, arrow, changed: self.changed, auto, link, value: self.value.as_deref(), plus, extra: MenuExtra { entries: self.menu_entries, block: self.menu_block, stays: self.menu_stays } };
         let mut head = Head::layout(ui, &spec, self.off.as_deref().copied());
         if !zone {
             // opened in solo mode: the header stays where it was clicked while the sections above it close
@@ -478,7 +486,7 @@ impl<'a> Section<'a> {
         // the section's one open state (`sections::runtime`), the same as in its tray or a zone
         let memory_key = memory_key(&panel, title, None);
         let collapsed = !crate::sections::runtime::is_open(&memory_key).unwrap_or_else(|| self.start_open(&panel));
-        let extra = MenuExtra { entries: self.menu_entries, block: self.menu_block };
+        let extra = MenuExtra { entries: self.menu_entries, block: self.menu_block, stays: self.menu_stays };
         let changed = self.changed;
         let mut off = self.off.as_deref_mut();
         let field = host::FieldHost { panel: &panel, key, collapsed };

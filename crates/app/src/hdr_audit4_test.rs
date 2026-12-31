@@ -91,15 +91,15 @@ fn brackets_of_a_batch_are_listed_in_shooting_order() {
         aperture: Some(8.0),
         focal: None,
         capture: Some(capture),
+        nanos: None,
         width: Some(100),
         height: Some(80),
     };
     // the first bracket in daylight (short times), the second one at dusk an hour later (long times)
-    let early = crate::hdr_batch::Group::new(vec![row("A1", 1000, 0.01), row("A2", 1001, 0.04), row("A3", 1002, 0.16)], false).unwrap();
-    let late = crate::hdr_batch::Group::new(vec![row("B1", 4600, 0.001), row("B2", 4601, 0.004), row("B3", 4602, 0.016)], false).unwrap();
-    let mut groups = vec![late, early];
-    groups.sort_by(|a, b| a.time().total_cmp(&b.time()));
-    assert_eq!(groups[0].rows[0].name, "A1", "the bracket shot first comes first");
+    let of = |rows| crate::merge_series::of_kind(crate::merge_kind::Kind::Hdr, rows, 0);
+    let early = of(vec![row("A1", 1000, 0.01), row("A2", 1001, 0.04), row("A3", 1002, 0.16)]);
+    let late = of(vec![row("B1", 4600, 0.001), row("B2", 4601, 0.004), row("B3", 4602, 0.016)]);
+    assert!(early.at < late.at, "the bracket shot first comes first");
 }
 
 /// "Sicherung ansehen" starts the app on a copy of an older library ([`library::db_path`] is that copy) – with the
@@ -170,7 +170,7 @@ fn an_area_is_never_left_out_of_the_full_resolution_silently() {
         }
         // the computation itself, as a job or an export that got through would run it: one more area of that frame
         let mut changed = settings.clone();
-        changed.regions.push(hdr::regions::Area { frame: area.frame, strokes: vec![hdr::regions::AreaStroke { erase: false, radius: 0.05, points: vec![[0.3, 0.6], [0.35, 0.6]] }] });
+        changed.regions.push(hdr::regions::Area::of(area.frame, vec![hdr::regions::AreaStroke { erase: false, radius: 0.05, points: vec![[0.3, 0.6], [0.35, 0.6]] }]));
         let src = rawdev::merged::source_for(file, &changed).ok_or("no source")?;
         let cancel = AtomicBool::new(false);
         match rawdev::merged::compute(&src, &cancel, &|_, _| {}, &mut |_, _| {}) {
@@ -262,7 +262,15 @@ fn confirming_the_removal_undoes_the_step_of_that_photo() {
 #[test]
 fn a_cancelled_full_resolution_is_not_computed_unasked() {
     use Act::*;
-    passes_then(&[Create(0b0011100), JobStep(0), Cancel, JobsFinish, Wait(35), Wait(70), Wait(70), Wait(70)], &|lab| {
+    passes_then(&[Create(0b0011100), JobStep(0)], &|lab| {
+        // premise: the job stands at its preview, so the full resolution cannot be finished before "Abbrechen" counts
+        let at = crate::hdr_ui::gate::jobs().first().and_then(|j| j.at);
+        if at != Some(crate::hdr_ui::gate::Point::Preview) {
+            return Err(format!("premise: the merge waits at {at:?}"));
+        }
+        for (n, act) in [Cancel, JobsFinish, Wait(35), Wait(70), Wait(70), Wait(70)].into_iter().enumerate() {
+            lab.step(2 + n, act)?;
+        }
         let file = lab.hdr.ok_or("the merged photo is gone (it showed its preview: cancelling keeps it)")?;
         let (_, key) = lab.recipe().ok_or("no recipe")?;
         if !rawdev::merged::preview_cached(&key) {
@@ -312,4 +320,58 @@ fn a_cancelled_full_resolution_is_not_computed_unasked() {
         }
         Ok(())
     });
+}
+
+/// What the app needs by itself (the sharp picture of the photo shown) asked for the full resolution while the merge
+/// was still running and waits for its turn: "Abbrechen" takes it out as well. Before, it only looked whether the
+/// result was cancelled when it arrived, and computed the full resolution once the cancelled merge had made room.
+#[test]
+fn cancelling_takes_out_the_sharp_picture_waiting_behind_the_merge() {
+    use Act::*;
+    // `held`: the merge has ended and given its turn away, that it was cancelled is not noted yet
+    for held in [false, true] {
+        passes_then(&[Create(0b0011100), JobStep(0)], &|lab| {
+            let file = lab.hdr.ok_or("no merged photo")?;
+            let src = crate::hdr_ui::wanted(file).ok_or("nothing wanted")?;
+            let sharp = || {
+                let src = src.clone();
+                sysdirs::thread::spawn(move || rawdev::merged::compute_output(&src, false).map(|_| ()))
+            };
+            let at = || crate::hdr_ui::gate::jobs().first().and_then(|j| j.at);
+            if at() != Some(crate::hdr_ui::gate::Point::Preview) {
+                return Err(format!("premise: the merge waits at {:?}", at()));
+            }
+            let asked = if held {
+                lab.act(Cancel);
+                lab.act(JobStep(0));
+                lab.settle();
+                if at() != Some(crate::hdr_ui::gate::Point::End) {
+                    return Err(format!("premise: the cancelled merge waits at {:?}", at()));
+                }
+                sharp()
+            } else {
+                let t = sharp();
+                while !crate::hdr_ui::turn::queue().contains(&file) {
+                    sysdirs::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                lab.act(Cancel);
+                t
+            };
+            if held {
+                // (nothing to wait for: it is refused, or – the fault – merges now)
+                let _ = asked.join();
+                lab.finish_jobs();
+            } else {
+                lab.finish_jobs();
+                let _ = asked.join();
+            }
+            while rawdev::merged::cache_busy() {
+                sysdirs::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            if rawdev::merged::cached(&src.key) {
+                return Err(format!("held {held}: the full resolution was computed after \"Abbrechen\""));
+            }
+            Ok(())
+        });
+    }
 }

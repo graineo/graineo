@@ -141,15 +141,17 @@ impl TopiqScorer {
     /// Distribution for a prepared input: the card, else the processor (a failing card is switched off for good).
     pub fn distribution(&self, input: &[f32]) -> Vec<f32> {
         if let Some(g) = self.card() {
-            match Engine::distribution(g, input) {
-                Ok(d) => return d,
-                Err(e) => {
+            let mut failed = String::new();
+            match pools::compute_path::on_card(pools::Stage::Aesthetic, || Engine::distribution(g, input).map_err(|e| failed = e).ok()) {
+                Some(d) => return d,
+                None => {
                     if !self.card_failed.swap(true, Ordering::Relaxed) {
-                        eprintln!("aesthetic topiq: the graphics card failed, the processor computes from now on: {e}");
+                        eprintln!("aesthetic topiq: the graphics card failed, the processor computes from now on: {failed}");
                     }
                 }
             }
         }
+        let _step = pools::compute_path::on_processor(pools::Stage::Aesthetic, (!self.use_card).then_some(pools::compute_path::Cause::Planned("measured on the processor")));
         match self.cpu.distribution(input) {
             Ok(d) => d,
             Err(e) => {

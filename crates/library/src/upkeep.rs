@@ -890,7 +890,7 @@ fn post_process(s: &Shared, full_index: bool) -> Result<(), String> {
     }
     // the header pass in pieces, after the previews of the grid (with aging)
     let total = crate::header_pass::open_count(&db);
-    let mut done = 0usize;
+    let (mut done, mut refined) = (0usize, 0usize);
     report_open(Chore::Header, total);
     stage(&format!("header pass starts, {total} files open"));
     // mass work on mains power: a hidden graineo is not throttled by App Nap (the system may still sleep)
@@ -910,6 +910,7 @@ fn post_process(s: &Shared, full_index: bool) -> Result<(), String> {
             r => r?,
         };
         done += pass.done;
+        refined += pass.refined;
         report_open(Chore::Header, total.saturating_sub(done));
         if pass.located > 0 || !pass.named.is_empty() {
             s.pacer.changed(Event::Places);
@@ -922,11 +923,26 @@ fn post_process(s: &Shared, full_index: bool) -> Result<(), String> {
             break;
         }
     }
+    // once at the end: only the order within a second changes, no reason to reload the grid while an old library is read
+    if refined > 0 {
+        s.pacer.changed(Event::CaptureDates);
+    }
     if !chore_paused(Chore::Header) {
         report_open(Chore::Header, 0);
     }
     stage("header pass done");
-    // the index: new photos and newly named places, incrementally in short blocks
+    // kept places of collections that wait for a capture time or for photos that came in on another way
+    // (`crate::collection_keep`; one query when there are none)
+    if let Some(_piece) = next(Chore::Care) {
+        if let Ok(n @ 1..) = crate::collection_keep::fill(&db, None) {
+            eprintln!("upkeep: {n} kept places of collections filled");
+            s.pacer.changed(Event::CaptureDates);
+        }
+    }
+    if stopped() {
+        return Ok(());
+    }
+    // the index: new photos and newly named places, incrementally in short blocks (E6)
     if db.info("search_index").is_some() {
         set(Chore::Index, 0, 0);
         report_open(Chore::Index, 1);

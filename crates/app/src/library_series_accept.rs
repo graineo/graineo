@@ -185,11 +185,12 @@ mod tests {
             .collect();
         let (change, n) = run(&db, &takes).unwrap();
         assert_eq!(n, 4);
+        // the automatic cover is the newest photo of a series (photo 3)
         let table = [
             (11, 12, "own choice: none, suggestion: photo 2 → photo 2"),
             (21, 23, "own choice photo 3, suggestion photo 2 → stays photo 3"),
-            (31, 31, "no suggestion (not measured) → the cover stays"),
-            (41, 41, "exposure bracket → no suggestion, the cover stays"),
+            (31, 33, "no suggestion (not measured) → the cover stays"),
+            (41, 43, "exposure bracket → no suggestion, the cover stays"),
         ];
         for (first, want, why) in table {
             let s = get(stack(first));
@@ -198,7 +199,7 @@ mod tests {
         }
         // one ⌘Z: covers and "reviewed" back together
         ser::restore(&db, &change).unwrap();
-        for (first, want) in [(11, 11), (21, 23), (31, 31), (41, 41)] {
+        for (first, want) in [(11, 13), (21, 23), (31, 33), (41, 43)] {
             let s = get(stack(first));
             assert_eq!((s.top(), s.reviewed), (want, None), "after ⌘Z: series {first}");
         }

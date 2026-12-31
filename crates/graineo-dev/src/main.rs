@@ -45,6 +45,8 @@ mod fog_cmd;
 mod preview_delta;
 mod preview_probe;
 mod display_probe;
+mod compute_paths_cmd;
+mod compute_paths_files;
 mod wide_card_cmd;
 mod false_color_cmd;
 mod look_kernels;
@@ -93,6 +95,8 @@ mod hotpixel;
 mod looks;
 mod camera_color;
 mod focus_cmd;
+mod focus_stack_cmd;
+mod footprint;
 mod lr_handover;
 mod gpu_measure;
 mod gpu_memory_test;
@@ -228,6 +232,10 @@ fn main() -> Result<()> {
     // the Classic chain's card steps and the Classic output on the card against the processor, see classic_gpu_cmd.rs
     if args.first().map(String::as_str) == Some("classic-gpu") {
         return classic_gpu_cmd::run(&args[1..]);
+    }
+    // which computing steps run on the processor and why, with checksums of the pictures, see compute_paths_cmd.rs
+    if args.first().map(String::as_str) == Some("compute-paths") {
+        return compute_paths_cmd::run(&args[1..]);
     }
     // the wide-gamut display (P3/HDR) paths: times and equivalence against the processor, see wide_card_cmd.rs
     // X-Trans false colours on display and export: crops, equivalence, times, see false_color_cmd.rs
@@ -385,6 +393,10 @@ fn main() -> Result<()> {
     }
     if cmd == "hdr" {
         return hdr_cmd::run(&args[1..]);
+    }
+    // focus stacks: synthetic series and merging (focus_stack_cmd.rs)
+    if cmd == "focus-stack" {
+        return focus_stack_cmd::run(&args[1..]);
     }
     // HDR merge of a Foveon bracket in the linear layer domain (hdr_foveon.rs)
     if cmd == "hdr-foveon" {
@@ -1157,7 +1169,7 @@ fn develop_cmd(file: &str, out: &str, flags: &[String]) -> Result<()> {
         if cal.spatial.is_some() { "yes" } else { "no" }, t.elapsed()
     );
     { let k = s.spp_key(std::path::Path::new(file)); eprintln!("key: nr={:?} banding={} wavelet={:?} mono={}", k.nr, k.banding, k.wavelet, k.mono); }
-    let spp = develop::export::color::export(&mut session, &s, format, engine, path, space, &opts)?;
+    let spp = develop::export::export_with_opts(&mut session, &s, format, engine, path, space, &opts)?;
     export_metadata(path, std::path::Path::new(file), format, &opts, None);
     let (quattro, classic) = (session.cal.is_quattro(), session.cal.is_classic());
     eprintln!(
@@ -1198,7 +1210,7 @@ fn compare(file: &str, out_dir: Option<&str>) -> Result<()> {
         let m = session.cal.mode(None).cam_to_srgb;
         develop::render_counts(&counts, &session.cal, &s, &m, None)
     } else {
-        session.render_full(&s)
+        session.render_full(&s).expect("exact base")
     };
     let t_ours = t.elapsed();
     anyhow::ensure!(
@@ -1415,7 +1427,7 @@ fn defringe_cmd(file: &str, prefix: &str, flags: &[String]) -> Result<()> {
     }
     let d = develop::Settings::default();
     let mut session = develop::Session::open(file)?;
-    let before = session.render_full(&d);
+    let before = session.render_full(&d).expect("exact base");
     let (w, h) = (before.width, before.height);
     let geo = develop::look::Geo::full(w, h);
     let cp = |i: &develop::Rgb16| develop::Rgb16 { width: i.width, height: i.height, data: i.data.clone() };
@@ -1468,7 +1480,7 @@ fn defringe_cmd(file: &str, prefix: &str, flags: &[String]) -> Result<()> {
     for (n, &[x, y, rw, rh]) in regions.iter().enumerate() {
         let (rw, rh) = (rw.min(w - x), rh.min(h - y));
         // crop as in the loupe: must match the full image except for the border (radius)
-        let reg = session.render_region(&s, [x, y, rw, rh]);
+        let reg = session.render_region(&s, [x, y, rw, rh]).expect("exact base");
         let mut maxd = 0u16;
         let m = 20;
         for yy in m..rh.saturating_sub(m) {

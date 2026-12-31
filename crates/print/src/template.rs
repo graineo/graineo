@@ -247,6 +247,28 @@ pub struct PageOptions {
     /// all text switched off (captions and page numbers; the switch of the section Text)
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub text_off: bool,
+    /// a collection divided into chapters: how a chapter begins on the paper (without chapters it has no effect)
+    #[serde(default, skip_serializing_if = "ChapterMode::is_off")]
+    pub chapters: ChapterMode,
+}
+
+/// How the chapters of a collection are printed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ChapterMode {
+    /// the photos one after the other, as without chapters
+    #[default]
+    Off,
+    /// a new row under the chapter's heading
+    Heading,
+    /// a new page with the heading at its top
+    NewPage,
+}
+
+impl ChapterMode {
+    pub fn is_off(&self) -> bool {
+        *self == ChapterMode::Off
+    }
 }
 
 fn yes() -> bool {
@@ -395,6 +417,7 @@ impl Template {
                 photo_info: PhotoInfo { mode: InfoMode::Off, size_pt: 8.0, text: String::new(), exif: Exif::default() },
                 darkroom_border: false,
                 text_off: false,
+                chapters: ChapterMode::Off,
             },
             job: JobOptions {
                 output: Output::Printer,
@@ -439,7 +462,8 @@ impl Template {
         self.grid.cell_mm.swap(0, 1);
     }
 
-    /// The template as laid out: with the text switched off there are no captions and no page numbers.
+    /// The template as laid out: with the text switched off there are no captions and no page numbers (nor chapter
+    /// headings, [`crate::layout`]).
     pub fn effective(&self) -> Template {
         let mut t = self.clone();
         if t.page.text_off {

@@ -85,6 +85,16 @@ impl Transition {
         Some((z, run.from.1 + (run.to.1 - run.from.1) * f))
     }
 }
+/// One step of − / + (`dir`) from `pct` percent along `steps` (ascending, all above the fit): `Some(None)` is the fit,
+/// `None` nothing further in that direction.
+pub fn next_step(dir: i32, pct: f32, steps: &[f32]) -> Option<Option<f32>> {
+    match dir {
+        0 => Some(None),
+        d if d < 0 => Some(steps.iter().rev().copied().find(|p| *p < pct * 0.99)),
+        _ => steps.iter().copied().find(|p| *p > pct * 1.01).map(Some),
+    }
+}
+
 /// Up to this zoom the photo counts as fitted (everywhere: `zoom > 1.01` = zoomed in).
 pub const FIT_SNAP: f32 = 1.01;
 

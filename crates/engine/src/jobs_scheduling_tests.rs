@@ -52,10 +52,10 @@ fn visible_film_preview_while_background_film_renders() {
                 .spawn(move || {
                     background_intent();
                     let mut session = Session::open(&p).expect("session");
-                    let _ = session.render_full(&Settings::default()); // base, disk cache
+                    let _ = session.render_full(&Settings::default()).expect("exact base"); // base, disk cache
                     for _ in 0..rounds {
                         let t = Instant::now();
-                        let _ = session.render_full(&s);
+                        let _ = session.render_full(&s).expect("exact base");
                         done.lock().unwrap().push(t.elapsed().as_secs_f64() * 1e3);
                     }
                 })

@@ -36,6 +36,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 
+use crate::picture_file::{self, Picture};
 use crate::upkeep::Chore;
 
 use image::RgbImage;
@@ -1660,17 +1661,23 @@ pub fn load(path: &Path, format: &str, max: u32) -> Result<(RgbImage, Meta), Str
 fn load_image_own(path: &Path, format: &str, max: u32) -> Result<(RgbImage, Meta), String> {
     // JPEG: decode at the DCT scale nearest above the level (1/2 … 1/8) instead of all pixels – a 24 MP
     // JPEG took the full decode for every grid preview (tester feedback 1.7.0: about 0.7 s per photo)
-    let scaled = (format == "JPG").then(|| std::fs::read(path).ok().and_then(|b| jpeg_downscaled(&b, max))).flatten();
-    let img = match scaled {
-        Some(img) => img,
-        None => crate::imageio_common::decode_unlimited(path)?.to_rgb8(),
+    let bytes = if format == "JPG" { std::fs::read(path).ok() } else { None };
+    let img = match bytes.as_deref().and_then(|b| Some((b, jpeg_downscaled(b, max)?))) {
+        Some((b, img)) => Picture { image: downscale(img, max).into(), colour: picture_file::colour(picture_file::profile_of(b).as_deref(), false) },
+        None => {
+            let Picture { image, colour } = picture_file::open(path)?;
+            // (the first step of `downscale`)
+            Picture { image: if image.width().max(image.height()) > 3 * max { image.thumbnail(2 * max, 2 * max) } else { image }, colour }
+        }
     };
+    // small first, then its colours to sRGB
+    let img = downscale(img.srgb8().ok_or("Bild nicht lesbar")?, max);
     let e = crate::imageio::properties(path);
     // upright by the file's EXIF orientation, as ImageIO's thumbnail on macOS (before, a JPEG/PNG/TIFF taken
     // in portrait showed lying on its side in the grid and the info panel)
     let o = e.as_ref().and_then(|e| e.orientation).and_then(|o| u16::try_from(o).ok()).unwrap_or(1);
     let m = e.map(|e| Meta { width: e.width, height: e.height, capture: e.capture, camera: e.camera }).unwrap_or_default();
-    Ok((orient(downscale(img, max), o), m))
+    Ok((orient(img, o), m))
 }
 
 // ───────────────────────────────────────────── Developed previews (after editing, batch re-render of Lightroom-edited photos)

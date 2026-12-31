@@ -96,6 +96,18 @@ pub(crate) fn merge<T: PartialEq>(own: T, old: Option<T>, lr: T) -> (T, bool) {
     }
 }
 
+/// [`merge`] for the rule of a smart collection: two wordings of one query are the same rule, and a rule graineo never had
+/// (`own` empty: it could not be translated) is no own change.
+fn merge_rule(own: Option<String>, old: Option<String>, lr: Option<String>) -> (Option<String>, bool) {
+    let Some(own) = own else { return (lr, false) };
+    let same = |r: &Option<String>| r.as_deref().is_some_and(|r| crate::search::parse(r) == crate::search::parse(&own));
+    if same(&lr) || !same(&old) {
+        let kept = !same(&lr);
+        return (Some(own), kept);
+    }
+    (lr, false)
+}
+
 /// Would giving `id` the parent `parent` close a loop in the hierarchy of `table` (`keyword` or `collection`)? Walks
 /// up from `parent`; a loop already above it counts as one too (the walk never runs forever).
 pub(crate) fn creates_cycle(conn: &Connection, table: &str, id: i64, parent: Option<i64>) -> rusqlite::Result<bool> {
@@ -1641,7 +1653,7 @@ pub fn import_with(db: &Db, catalog: &Path, opts: &Options, progress: &dyn Fn(&s
     };
     let mut state_collections: Vec<(i64, serde_json::Value)> = Vec::with_capacity(collections.len());
     {
-        let mut find = tx.prepare_cached("SELECT id, name, parent FROM collection WHERE lr_id = ?1").map_err(error)?;
+        let mut find = tx.prepare_cached("SELECT id, name, parent, search, rules FROM collection WHERE lr_id = ?1").map_err(error)?;
         let mut new = tx.prepare_cached("INSERT INTO collection(name, parent, kind, rules, lr_id) VALUES(?1,?2,?3,?4,?5)").map_err(error)?;
         let mut upd = tx.prepare_cached("UPDATE collection SET name=?2, parent=?3, kind=CASE WHEN kind=3 THEN 3 ELSE ?4 END, rules=?5 WHERE id=?1").map_err(error)?;
         let mut smart = tx.prepare_cached("UPDATE collection SET search=?2, translatable=?3 WHERE id=?1").map_err(error)?;
@@ -1654,14 +1666,25 @@ pub fn import_with(db: &Db, catalog: &Path, opts: &Options, progress: &dyn Fn(&s
             // Lightroom's quick collection stays at the top level: there it becomes graineo's quick collection
             let quick = name == "quick collection" && system.starts_with('1');
             let name = if quick { "Schnellsammlung".to_string() } else { name.clone() };
-            state_collections.push((*lid, json!([name, parent_lr])));
             let parent = parent_lr.and_then(|p| collection_id.get(&p).copied());
             let rules = smart_rules.get(lid).cloned();
-            let found: Option<(i64, String, Option<i64>)> = find.query_row([lid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional().map_err(error)?;
+            let mut search = rules.as_deref().filter(|_| kind_n == 2).and_then(crate::search::lightroom_rules);
+            state_collections.push((*lid, if kind_n == 2 { json!([name, parent_lr, search]) } else { json!([name, parent_lr]) }));
+            let found: Option<(i64, String, Option<i64>, Option<String>, Option<String>)> = find.query_row([lid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).optional().map_err(error)?;
             let id = match found {
-                Some((id, own_name, own_parent)) => {
+                Some((id, own_name, own_parent, own_search, old_rules)) => {
                     // renamed or moved in graineo since the last import: stays so
                     let old = old_collections.get(lid);
+                    // a rule changed in graineo stays too. The import state holds the rule since 1.13; before that, the
+                    // rule of the last import is the translation of the Lightroom rule still stored
+                    let mut k3 = false;
+                    if kind_n == 2 {
+                        let old_search: Option<String> = match old.and_then(|v| v.get(2)) {
+                            Some(v) => v.as_str().map(str::to_string),
+                            None => old_rules.as_deref().and_then(crate::search::lightroom_rules),
+                        };
+                        (search, k3) = merge_rule(own_search, old_search, search);
+                    }
                     let old_name = old.and_then(|v| Some(v.get(0)?.as_str()?.to_string()));
                     // a top-level collection that sits in the chosen set counts as unmoved (the set stands for the top)
                     let top = |p: Option<i64>| p.or(top_set.filter(|t| own_parent == Some(*t)));
@@ -1674,7 +1697,7 @@ pub fn import_with(db: &Db, catalog: &Path, opts: &Options, progress: &dyn Fn(&s
                         k2 = true;
                         b.cycles_avoided += 1;
                     }
-                    b.own_kept += usize::from(k1 || k2);
+                    b.own_kept += usize::from(k1 || k2 || k3);
                     upd.execute(params![id, n, p, kind_n, rules]).map_err(error)?;
                     id
                 }
@@ -1691,11 +1714,10 @@ pub fn import_with(db: &Db, catalog: &Path, opts: &Options, progress: &dyn Fn(&s
                 }
             };
             if kind_n == 2 {
-                let s = rules.as_deref().and_then(crate::search::lightroom_rules);
-                if s.is_some() {
+                if search.is_some() {
                     b.smart_translated += 1;
                 }
-                smart.execute(params![id, s, s.is_some()]).map_err(error)?;
+                smart.execute(params![id, search, search.is_some()]).map_err(error)?;
             }
             match kind_n {
                 1 => b.collection_sets += 1,

@@ -58,7 +58,6 @@ impl LibraryView {
                     Ok(before) if !before.is_empty() => {
                         b.manage.push(library_manage::Undo::Viewed { label: label.clone(), images: Vec::new(), before });
                         b.last_was_rating = false;
-                        actions.push(Action::Status(label.to_string()));
                     }
                     Ok(_) => {}
                     Err(e) => actions.push(Action::Status(crate::trf!("Stichwörter: {e}", e = e))),
@@ -96,7 +95,7 @@ impl LibraryView {
                 Ok(before) => {
                     b.after_viewed_change(&images, actions);
                     if before.is_empty() {
-                        actions.push(Action::Status(crate::tr("Metadaten eingefügt – nichts geändert").to_string()));
+                        actions.push(Action::Status(crate::tr("Metadaten unverändert").to_string()));
                     } else {
                         b.manage.push(library_manage::Undo::Viewed { label: label.clone(), images, before });
                         b.last_was_rating = false;

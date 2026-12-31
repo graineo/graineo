@@ -7,6 +7,10 @@ pub mod open_with;
 
 /// Open a file, folder or address with the responsible application.
 pub fn open(p: impl AsRef<OsStr>) {
+    // a test run never opens windows on the desktop of whoever runs it
+    if cfg!(test) {
+        return;
+    }
     // browser: no files of its own to open, only addresses; the page opens them in a new tab
     if crate::browser::ACTIVE {
         crate::browser::open_link(&p.as_ref().to_string_lossy());
@@ -47,6 +51,10 @@ fn shell_execute(p: &OsStr) {
 
 /// Reveal a file in the file manager (selected).
 pub fn show(p: impl AsRef<OsStr>) {
+    // a test run never opens windows on the desktop of whoever runs it
+    if cfg!(test) {
+        return;
+    }
     if cfg!(windows) {
         let mut a = std::ffi::OsString::from("/select,");
         a.push(p.as_ref());
@@ -129,6 +137,41 @@ pub mod trash {
 
     #[cfg(target_family = "wasm")]
     pub use web::{delete, delete_all, Error};
+
+    /// An app replaced by an update into the trash, from this process itself. On the Mac [`delete`] asks the Finder
+    /// through `osascript`, which does not carry our signature: macOS refuses it another app's bundle and says so to the
+    /// user ("App Management"). Photos keep the Finder's way: only with it "Put Back" works on every system.
+    pub fn delete_app<T: AsRef<std::path::Path>>(path: T) -> Result<(), Error> {
+        #[cfg(target_os = "macos")]
+        {
+            use ::trash::macos::{DeleteMethod, TrashContextExtMacos};
+            let mut context = ::trash::TrashContext::new();
+            context.set_delete_method(DeleteMethod::NsFileManager);
+            context.delete(path)
+        }
+        #[cfg(not(target_os = "macos"))]
+        delete(path)
+    }
+
+    /// Only a throwaway bundle made here is moved, and taken out of the trash again.
+    #[cfg(all(test, target_os = "macos"))]
+    mod tests {
+        #[test]
+        fn a_replaced_app_goes_to_the_trash_and_is_not_deleted() {
+            let name = format!("graineo-trash-test-{}.app", std::process::id());
+            let dir = std::env::temp_dir().join("graineo-trash-test");
+            let app = dir.join(&name);
+            std::fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
+            std::fs::write(app.join("Contents/MacOS/nothing"), b"throwaway").unwrap();
+            super::delete_app(&app).unwrap();
+            assert!(!app.exists());
+            // the list of the trash itself may be closed to this process, a path in it is not
+            let there = std::path::PathBuf::from(std::env::var_os("HOME").unwrap()).join(".Trash").join(&name);
+            assert_eq!(std::fs::read(there.join("Contents/MacOS/nothing")).unwrap(), b"throwaway");
+            std::fs::remove_dir_all(&there).unwrap();
+            let _ = std::fs::remove_dir(&dir);
+        }
+    }
 
     #[cfg(target_family = "wasm")]
     mod web {

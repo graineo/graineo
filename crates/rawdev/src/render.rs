@@ -14,6 +14,7 @@
 //!
 //! Film (spektrafilm) replaces 4.–6.: the scene-linear sRGB after 3. goes into [`develop::film`].
 
+use pools::compute_path;
 use std::sync::Arc;
 
 use develop::look::Geo;
@@ -42,6 +43,13 @@ impl FogRun {
                 *p = develop::fog::shade(*p, l, x, y, &self.field, &self.px);
             }
         });
+    }
+}
+
+impl crate::RawDoc {
+    /// What keeps the output stage of these settings on the processor, known before anything is computed.
+    pub fn output_on_processor(&self, s: &Settings) -> Option<&'static str> {
+        Params::new(self, &self.effective_settings(s)).processor_only()
     }
 }
 
@@ -268,12 +276,27 @@ impl Params {
         Some(develop::fog::Space::new(inv, camera_lum))
     }
 
+    /// The step of these settings that only exists on the processor and keeps the whole output stage there.
+    pub(crate) fn processor_only(&self) -> Option<&'static str> {
+        if self.dcp.is_some() {
+            Some("camera profile (DCP)")
+        } else if self.shadow_tint != 0.0 {
+            Some("tint of the shadows")
+        } else if self.tone_eq {
+            Some("tone equalizer of process 1 or 2, or its mask")
+        } else if self.mono && self.gray_mix.iter().any(|v| *v != 0.0) {
+            Some("black and white mixer")
+        } else {
+            None
+        }
+    }
+
     /// Everything for the GPU output stage ([`crate::gpu::full`]); `camera_lum` = `RawDoc::lum()` (luminance map).
     /// None: this slider state needs features only the CPU has (camera profile tables, shadow tint, the black & white
     /// mixer, the tone equalizer of processes 1 and 2 or its mask view).
     pub fn gpu_data(&self, camera_lum: [f32; 3]) -> Option<crate::gpu::OutputData> {
-        // the black & white mixer only exists in the CPU stage
-        if self.dcp.is_some() || self.shadow_tint != 0.0 || self.tone_eq || (self.mono && self.gray_mix.iter().any(|v| *v != 0.0)) {
+        if let Some(what) = self.processor_only() {
+            compute_path::refuse(pools::Stage::RawFusion, compute_path::Cause::Planned(what));
             return None;
         }
         let flatten_table = |t: &[[f32; 3]]| -> Vec<f32> { t.iter().flatten().copied().collect() };
@@ -733,6 +756,8 @@ pub fn render_finished_haze(doc: &RawDoc, px: &[[f32; 3]], w: usize, h: usize, m
     if let Some(img) = toneq_mask_image(doc, px, w, h, s, toneq) {
         return img;
     }
+    // smaller than an image pixel: the enlarged crop of the grain loupe
+    let step = compute_path::on_processor(pools::Stage::RawFusion, (geo.scale < 0.999).then_some(compute_path::Cause::Planned("grain loupe")));
     let prepared = prepare(doc, px, w, h, mask, s, haze, fill, toneq, fog, base);
     let px: &[[f32; 3]] = prepared.as_deref().unwrap_or(px);
     let log = std::env::var_os("GRAINEO_LOG").is_some() && w * h > 4_000_000;
@@ -755,6 +780,7 @@ pub fn render_finished_haze(doc: &RawDoc, px: &[[f32; 3]], w: usize, h: usize, m
     if s.raw.texture != 0.0 && !develop::process::modern(s) {
         structure(&mut img, s.raw.texture, geo.scale);
     }
+    drop(step);
     let t = sysdirs::clock::Instant::now();
     develop::look::apply(&mut img, s, geo);
     crate::timings::lap("Look-Stufe (CPU)", t.elapsed());

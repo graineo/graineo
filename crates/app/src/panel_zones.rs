@@ -905,6 +905,7 @@ fn parse_test(v: &str) -> Option<TestHook> {
                     "library" => View::Library,
                     "print" => View::Print,
                     "darkroom" => View::Darkroom,
+                    "merge" => View::Merge,
                     _ => View::Develop,
                 }
             }

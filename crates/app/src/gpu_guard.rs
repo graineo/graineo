@@ -286,6 +286,7 @@ pub fn warm_up_later() {
     develop::register_gpu_warm_up();
     rawdev::register_gpu_warm_up();
     masks::register_gpu_warm_up();
+    focus::register_gpu_warm_up();
     let _ = sysdirs::thread::Builder::new().name("gpu-warm-up".into()).spawn(|| {
         pools::platform::background_priority();
         // its test jobs on the card go after every job a view or an export waits for (`pools::card`)

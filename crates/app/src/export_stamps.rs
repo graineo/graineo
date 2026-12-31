@@ -269,6 +269,24 @@ impl Index {
         self.latest.as_ref().expect("just built")
     }
 
+    /// The photos have new paths (old, new); two may have swapped theirs.
+    pub fn renamed(&mut self, moved: &[(PathBuf, PathBuf)]) {
+        let new: HashMap<&PathBuf, &PathBuf> = moved.iter().map(|(a, b)| (a, b)).collect();
+        let map = self.loaded();
+        let taken: Vec<_> = map.keys().filter(|(_, p, _)| new.contains_key(p)).cloned().collect();
+        if taken.is_empty() {
+            return;
+        }
+        let recs: Vec<_> = taken.into_iter().filter_map(|k| map.remove(&k).map(|r| (k, r))).collect();
+        for ((target, p, copy), r) in recs {
+            let to = new[&p].clone();
+            map.insert((target, to, copy), r);
+        }
+        self.latest = None;
+        self.version += 1;
+        self.save();
+    }
+
     /// The photos were exported to `target` now.
     pub fn record(&mut self, target: &str, photos: &[Stamped], at: u64, label: &str) {
         if photos.is_empty() {
@@ -330,6 +348,20 @@ fn save(path: &Path, mut stamps: Vec<Stamp>) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stamps_follow_renamed_photos() {
+        let file = tmp("renamed");
+        let mut x = Index::at(file.clone());
+        let p = |n: &str| PathBuf::from(format!("/p/{n}.jpg"));
+        let st = |n: &str, state| Stamped { path: p(n), state, dev: state, ..Default::default() };
+        x.record("t", &[st("a", 1), st("b", 2), st("c", 3)], 10, "");
+        x.renamed(&[(p("a"), p("b")), (p("b"), p("a")), (p("z"), p("y"))]);
+        let mut y = Index::at(file);
+        for i in [&mut x, &mut y] {
+            assert_eq!(i.unchanged("t", &[st("a", 2), st("b", 1), st("c", 3), st("a", 1)]), [true, true, true, false]);
+        }
+    }
 
     fn tmp(name: &str) -> PathBuf {
         let d = sysdirs::temp_dir().join(format!("graineo-export-index-{name}-{}", sysdirs::process::id()));

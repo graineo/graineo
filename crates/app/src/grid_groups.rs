@@ -96,6 +96,17 @@ impl GroupKey {
         }
     }
 
+    /// Name of a chapter standing alone (title slide of the slideshow): its title, "Kapitel 3" without one; `None` for
+    /// any other group.
+    pub fn chapter_title(&self) -> Option<String> {
+        match self {
+            GroupKey::Chapter { id: None, .. } => None,
+            GroupKey::Chapter { title, .. } if !title.trim().is_empty() => Some(title.trim().to_string()),
+            GroupKey::Chapter { .. } => Some(self.text(false)),
+            _ => None,
+        }
+    }
+
     /// Text of the divider and the card; `short` (narrow grid) shortens months ("Mär 24") and star rows.
     pub fn text(&self, short: bool) -> String {
         match self {

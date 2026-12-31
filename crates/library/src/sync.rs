@@ -181,6 +181,7 @@ pub fn db_values(db: &Db, file: i64) -> R<Option<(i64, Values)>> {
             region_dims: region_dims(db, file),
             clear_regions: db.conn.query_row("SELECT faces_scanned FROM image WHERE id=?1", [o.id], |r| r.get::<_, i64>(0)).map(|v| v == 1).unwrap_or(false),
             time_correction: time_correction_of(db, file),
+            time_fraction: crate::capture_detail::of_file(&db.conn, file).fraction_only(),
             copyright: texts.copyright,
             title: texts.title,
             description: texts.description,

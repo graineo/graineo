@@ -32,6 +32,11 @@ pub struct ExposureComp {
 const MAX_KNOWN: usize = 20_000;
 
 impl ExposureComp {
+    /// Files have new names: read them again.
+    pub fn forget(&self) {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).known.clear();
+    }
+
     /// The compensation in EV when known; `None` while it is read or when the file names none. Asks for the read.
     pub fn get(&self, path: &Path, ctx: Option<&egui::Context>) -> Option<f64> {
         // the browser's interface module reads no photos (they reach only the computing core, through the page's I/O

@@ -58,12 +58,15 @@ pub enum Cmd {
     VirtualCopy,
     /// "HDR zusammenfügen …" with the selection or the stack (hdr_ui.rs)
     MergeHdr,
+    MergeFocus,
     /// "Metadaten neu einlesen …": shooting data of the selection again from the files (metadata_reread_ui.rs)
     RereadMetadata,
     /// series and stacks (grid): review (N), group the selection (⌘G), dissolve (⇧⌘G), expand/collapse all (⇧S)
     StackReview,
     StackGroup,
     StackDissolve,
+    /// Photo → "Als Titelfoto": the active photo becomes the cover of its series or stack
+    StackCover,
     StackToggleAll,
     /// "Alle ungesichteten Serien übernehmen …": the default choice for every open series shown (one ⌘Z)
     StackAcceptAll,
@@ -93,6 +96,8 @@ pub enum Cmd {
     /// ⌥⌘C / ⌥⌘V: descriptive metadata of the active photo onto the selection (`metadata_copy_ui.rs`)
     CopyMetadata,
     PasteMetadata,
+    /// the window of the metadata templates (`metadata_templates.rs`)
+    MetadataTemplates,
     /// ⌥⇧⌘V: settings of the main photo onto the other selected photos (`settings_group.rs`)
     TransferSettings,
     ResetSettings,
@@ -140,6 +145,8 @@ pub enum Cmd {
     ShowInLibrary,
     SelectNone,
     SelectAll,
+    /// all photos of the view flagged as picked
+    SelectPicked,
     NewCollection,
     NewSmartCollection,
     NewCollectionSet,
@@ -175,6 +182,9 @@ pub enum Cmd {
     Activities,
     /// Window → "Hintergrundarbeit anhalten" (check mark while paused, `bg_pause.rs`)
     BackgroundPause,
+    SecondWindow,
+    /// hold the active photo there, or release the held one
+    SecondWindowHold,
     ResetToolLayout,
     ResetAllToolLayouts,
     ToolsAllRight,
@@ -235,9 +245,9 @@ const IN_WINDOW_MENU: &[(Text, &[Entry])] = {
     use Entry::{Action as A, Check as C, Separator as S};
     &[
         (Text::NativeFile, &[A(Import), A(Lightroom), A(CaptureOne), A(OpenFolder), Entry::Recent, S, A(Export), A(Print), A(ContactPrint), S, A(ShowInFinder), A(ShowInLibrary), S, A(RemoveFromCollection), A(TrashSelected), A(DeleteRejected), S, A(ClearBrowserData)]),
-        (Text::NativeEdit, &[A(Undo), A(Redo), S, A(SelectAll), A(SelectNone), S, A(CopyPhoto), S, A(CopySettings), A(PasteSettings), A(TransferSettings), A(ApplyToAll), A(ResetSettings), S, A(CopyMetadata), A(PasteMetadata), S, A(Settings)]),
+        (Text::NativeEdit, &[A(Undo), A(Redo), S, A(SelectAll), A(SelectPicked), A(SelectNone), S, A(CopyPhoto), S, A(CopySettings), A(PasteSettings), A(TransferSettings), A(ApplyToAll), A(ResetSettings), S, A(CopyMetadata), A(PasteMetadata), A(MetadataTemplates), S, A(Settings)]),
         (Text::NativeLibrary, &[A(NewCollection), A(NewSmartCollection), A(NewCollectionSet), S, A(ManageImports), A(ArrangeKeywords)]),
-        (Text::NativePhoto, &[A(AutoTone), S, A(Crop), A(RotateLeft), A(RotateRight), S, A(VirtualCopy), A(MergeHdr), A(RereadMetadata), S, A(StackReview), A(StackGroup), A(StackDissolve), A(StackToggleAll), A(StackAcceptAll), S, A(LensRoom), A(CameraLooks), S, A(Pick), A(Reject), A(Unflag), C(AutoAdvance), S,
+        (Text::NativePhoto, &[A(AutoTone), S, A(Crop), A(RotateLeft), A(RotateRight), S, A(VirtualCopy), A(MergeHdr), A(MergeFocus), A(RereadMetadata), S, A(StackReview), A(StackGroup), A(StackCover), A(StackDissolve), A(StackToggleAll), A(StackAcceptAll), S, A(LensRoom), A(CameraLooks), S, A(Pick), A(Reject), A(Unflag), C(AutoAdvance), S,
             Entry::Sub(Text::MenuOrder, &[A(OrderFirst), A(OrderEarlier), A(OrderLater), A(OrderRowUp), A(OrderRowDown), A(OrderLast), S, A(OrderLift), A(OrderDrop), S, A(OrderChapter), A(OrderAside), A(OrderUnaside)])]),
         (
             Text::NativeView,
@@ -247,7 +257,7 @@ const IN_WINDOW_MENU: &[(Text, &[Entry])] = {
                 S, A(Panels), A(Lights), A(FullPreview), A(FullPreviewScreen), A(WindowFullScreen), A(Slideshow), S, A(UiLarger), A(UiSmaller), A(UiReset),
             ],
         ),
-        (Text::NativeWindow, &[A(Activities), C(BackgroundPause), S, A(ResetToolLayout), A(ResetAllToolLayouts), A(ToolsAllRight), A(MoveToolSide), S, Entry::Minimize, Entry::Maximize]),
+        (Text::NativeWindow, &[A(Activities), C(BackgroundPause), C(SecondWindow), C(SecondWindowHold), S, A(ResetToolLayout), A(ResetAllToolLayouts), A(ToolsAllRight), A(MoveToolSide), S, Entry::Minimize, Entry::Maximize]),
         (Text::NativeHelp, &[A(Shortcuts), S, A(ReportBug), A(PerfReport), A(ShowLogs), S, A(Support), S, A(CheckUpdates), A(About)]),
     ]
 };
@@ -307,6 +317,8 @@ fn checked(cmd: Cmd) -> bool {
         Cmd::StoryBand => crate::grid_switches::story_band(),
         Cmd::AutoAdvance => crate::auto_advance::enabled(),
         Cmd::BackgroundPause => crate::bg_pause::paused(),
+        Cmd::SecondWindow => crate::second_window::is_on(),
+        Cmd::SecondWindowHold => crate::second_window::is_holding(),
         c => c.proof() == Some(crate::proof::current()),
     }
 }
@@ -320,8 +332,8 @@ pub struct AppMenu {
     checks: Vec<(muda::CheckMenuItem, Cmd)>,
     /// the plain entries and the area whose greying they show (`command_area`)
     actions: Vec<(MenuItem, Cmd)>,
-    area_shown: Cell<Option<(crate::area_nav::Area, u16)>>,
-    checks_shown: Cell<Option<(u8, bool, bool, bool, bool, bool, bool, bool)>>,
+    area_shown: Cell<Option<(crate::area_nav::Area, u16, bool)>>,
+    checks_shown: Cell<Option<(u8, bool, bool, bool, bool, bool, bool, bool, (bool, bool))>>,
     language: Cell<Language>,
     route: u64,
     ctx: egui::Context,
@@ -444,6 +456,7 @@ pub fn shortcut_without_menu(ctx: &egui::Context) -> Vec<Cmd> {
     }
     let mut list: Vec<(Cmd, egui::KeyboardShortcut, u8)> = ACTIONS
         .iter()
+        .filter(|a| !matches!(a.0, Cmd::SecondWindow | Cmd::SecondWindowHold) || crate::second_window::available())
         .filter_map(|(cmd, _, id, _)| match &shortcuts::find((*id)?)?.trigger {
             Trigger::KeyPress(m, key) if m.cmd => {
                 let key = *key;
@@ -577,6 +590,12 @@ const ACTIONS: &[(Cmd, Text, Option<&str>, Option<&str>)] = &[
         Some("checkmark.circle"),
     ),
     (
+        Cmd::SelectPicked,
+        Text::MenuSelectPicked,
+        None,
+        Some("flag"),
+    ),
+    (
         Cmd::SelectNone,
         Text::MenuSelectNone,
         Some("select_none"),
@@ -611,6 +630,12 @@ const ACTIONS: &[(Cmd, Text, Option<&str>, Option<&str>)] = &[
         Text::MenuPasteMetadata,
         Some("paste_metadata"),
         Some("text.append"),
+    ),
+    (
+        Cmd::MetadataTemplates,
+        Text::MenuMetadataTemplates,
+        None,
+        Some("tag"),
     ),
     (
         Cmd::TransferSettings,
@@ -656,9 +681,11 @@ const ACTIONS: &[(Cmd, Text, Option<&str>, Option<&str>)] = &[
         Some("plus.square.on.square"),
     ),
     (Cmd::MergeHdr, Text::MenuMergeHdr, Some("merge_hdr"), Some("camera.aperture")),
+    (Cmd::MergeFocus, Text::MenuMergeFocus, None, Some("square.stack.3d.up")),
     (Cmd::RereadMetadata, Text::MenuRereadMetadata, None, Some("arrow.clockwise.circle")),
     (Cmd::StackReview, Text::MenuStackReview, Some("stack_review"), Some("square.stack")),
     (Cmd::StackGroup, Text::MenuStackGroup, Some("stack_group"), Some("square.stack.3d.down.right")),
+    (Cmd::StackCover, Text::MenuStackCover, Some("stack_cover"), Some("square.stack.3d.up")),
     (Cmd::StackDissolve, Text::MenuStackDissolve, Some("stack_dissolve"), Some("square.stack.3d.up.slash")),
     (Cmd::StackToggleAll, Text::MenuStackToggleAll, Some("stack_toggle_all"), Some("rectangle.expand.vertical")),
     (Cmd::StackAcceptAll, Text::MenuStackAcceptAll, None, Some("checkmark.rectangle.stack")),
@@ -775,6 +802,8 @@ const ACTIONS: &[(Cmd, Text, Option<&str>, Option<&str>)] = &[
     (Cmd::ManageImports, Text::MenuManageImports, None, Some("tray.full")),
     (Cmd::Activities, Text::MenuActivities, Some(crate::activity::SHORTCUT), Some("waveform.path.ecg")),
     (Cmd::BackgroundPause, Text::MenuBackgroundPause, None, None),
+    (Cmd::SecondWindow, Text::MenuSecondWindow, Some("second_window"), None),
+    (Cmd::SecondWindowHold, Text::MenuSecondWindowHold, Some("second_window_hold"), None),
     (Cmd::ResetToolLayout, Text::MenuResetToolLayout, None, None),
     (Cmd::ResetAllToolLayouts, Text::MenuResetAllToolLayouts, None, None),
     (Cmd::ToolsAllRight, Text::MenuToolsAllRight, None, None),
@@ -1017,6 +1046,7 @@ impl AppMenu {
                 // a responder the window does not have; text fields (search, import) then received nothing. Without them the
                 // keys go directly to the text fields.
                 &item(Cmd::SelectAll),
+                &item(Cmd::SelectPicked),
                 &item(Cmd::SelectNone),
                 &PredefinedMenuItem::separator(),
                 &item(Cmd::CopyPhoto),
@@ -1029,6 +1059,7 @@ impl AppMenu {
                 &PredefinedMenuItem::separator(),
                 &item(Cmd::CopyMetadata),
                 &item(Cmd::PasteMetadata),
+                &item(Cmd::MetadataTemplates),
             ],
         )
         .map_err(|e| engine::log(&format!("menu bar: {e}"))).ok()?;
@@ -1085,10 +1116,12 @@ impl AppMenu {
                 &PredefinedMenuItem::separator(),
                 &item(Cmd::VirtualCopy),
                 &item(Cmd::MergeHdr),
+                &item(Cmd::MergeFocus),
                 &item(Cmd::RereadMetadata),
                 &PredefinedMenuItem::separator(),
                 &item(Cmd::StackReview),
                 &item(Cmd::StackGroup),
+                &item(Cmd::StackCover),
                 &item(Cmd::StackDissolve),
                 &item(Cmd::StackToggleAll),
                 &item(Cmd::StackAcceptAll),
@@ -1188,6 +1221,11 @@ impl AppMenu {
                 &PredefinedMenuItem::separator(),
                 &item(Cmd::Activities),
                 &check(Cmd::BackgroundPause),
+            ]);
+            if crate::second_window::available() {
+                let _ = window.append_items(&[&check(Cmd::SecondWindow), &check(Cmd::SecondWindowHold)]);
+            }
+            let _ = window.append_items(&[
                 &PredefinedMenuItem::separator(),
                 &item(Cmd::ResetToolLayout),
                 &item(Cmd::ResetAllToolLayouts),
@@ -1370,13 +1408,13 @@ impl AppMenu {
         if flyout_enabled() {
             commands.extend(flyout::take_clicked(&self.ctx));
         }
-        self.sync_checks(commands.iter().any(|c| c.proof().is_some() || matches!(c, Cmd::GamutWarning | Cmd::Navigator | Cmd::JumpBar | Cmd::GroupHeads | Cmd::StoryBand | Cmd::AutoAdvance | Cmd::BackgroundPause)));
+        self.sync_checks(commands.iter().any(|c| c.proof().is_some() || matches!(c, Cmd::GamutWarning | Cmd::Navigator | Cmd::JumpBar | Cmd::GroupHeads | Cmd::StoryBand | Cmd::AutoAdvance | Cmd::BackgroundPause | Cmd::SecondWindow | Cmd::SecondWindowHold)));
         commands
     }
 
     /// Entries the area shown cannot use are greyed (and their keys inert), see `command_area`.
     fn sync_area(&self) {
-        let area = (crate::command_area::published(), crate::grid_order_menu::mask());
+        let area = (crate::command_area::published(), crate::grid_order_menu::mask(), crate::command_area::picked());
         if self.area_shown.get() == Some(area) {
             return;
         }
@@ -1392,7 +1430,7 @@ impl AppMenu {
     /// settings); `force`: a check entry was clicked (the system toggled its mark by itself).
     pub fn sync_checks(&self, force: bool) {
         let (proof, warning) = crate::proof::display_key();
-        let key = (proof, warning, crate::navigator::enabled(), crate::auto_advance::enabled(), crate::bg_pause::paused(), crate::grid_switches::jump_bar(), crate::grid_switches::group_heads(), crate::grid_switches::story_band());
+        let key = (proof, warning, crate::navigator::enabled(), crate::auto_advance::enabled(), crate::bg_pause::paused(), crate::grid_switches::jump_bar(), crate::grid_switches::group_heads(), crate::grid_switches::story_band(), (crate::second_window::is_on(), crate::second_window::is_holding()));
         if !force && self.checks_shown.get() == Some(key) {
             return;
         }
@@ -1406,6 +1444,8 @@ impl AppMenu {
                 Cmd::StoryBand => crate::grid_switches::story_band(),
                 Cmd::AutoAdvance => crate::auto_advance::enabled(),
                 Cmd::BackgroundPause => crate::bg_pause::paused(),
+                Cmd::SecondWindow => crate::second_window::is_on(),
+                Cmd::SecondWindowHold => crate::second_window::is_holding(),
                 c => c.proof() == Some(current),
             };
             item.set_checked(on);
@@ -1564,6 +1604,8 @@ mod localization_tests {
             // series and stacks: ⌘G bundles, ⇧⌘G dissolves (menu Foto); N and ⇧S stay keys of the grid
             (key(egui::Key::G, egui::Modifiers::COMMAND), vec![Cmd::StackGroup]),
             (key(egui::Key::G, egui::Modifiers::COMMAND | egui::Modifiers::SHIFT), vec![Cmd::StackDissolve]),
+            // ⌥T (cover of the series) stays a key of the grid, as N
+            (key(egui::Key::T, egui::Modifiers::ALT), vec![]),
             (key(egui::Key::N, egui::Modifiers::NONE), vec![]),
             (key(egui::Key::S, egui::Modifiers::SHIFT), vec![]),
             (key(egui::Key::F, egui::Modifiers::COMMAND | egui::Modifiers::SHIFT), vec![Cmd::ShowInFinder]),

@@ -130,6 +130,7 @@ impl App {
         !masks_ui::painting(ctx)
             && !crate::retouch_ui::grabs_pointer(ctx)
             && !crate::hdr_paint::active(ctx)
+            && !(self.merge_area_active() && self.merge_area.corrections.painting())
             && !crate::face_frames::above(ctx)
             && self.crop_mode.is_none()
             && !self.wb_picker

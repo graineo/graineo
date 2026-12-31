@@ -62,7 +62,7 @@ pub fn estimate_steps(dir: &Path, img: &RgbImage, short: u32, step: &mut dyn FnM
         if !step(crate::Step::Run) {
             return Err(crate::CANCELLED.into());
         }
-        if let Some(disparity) = crate::depth_gpu::estimate(&file, &data, wu, hu) {
+        if let Some(disparity) = pools::compute_path::on_card(pools::Stage::Depth, || crate::depth_gpu::estimate(&file, &data, wu, hu)) {
             if disparity.len() == wu * hu && disparity.iter().all(|x| x.is_finite()) {
                 return Ok(Estimate { width: w, height: h, disparity });
             }
@@ -77,7 +77,9 @@ pub fn estimate_steps(dir: &Path, img: &RgbImage, short: u32, step: &mut dyn FnM
     if !step(crate::Step::Run) {
         return Err(crate::CANCELLED.into());
     }
+    let step = pools::compute_path::on_processor(pools::Stage::Depth, None);
     let out = model.run(vec![Tensor::new([1, 3, hu, wu], data)?])?;
+    drop(step);
     let Some(out) = out.into_iter().next() else { return Err("model without output".into()) };
     let disparity = out.data;
     if disparity.len() != wu * hu {

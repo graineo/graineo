@@ -1,6 +1,9 @@
 //! `graineo-dev export-scene RAW OUTDIR`: export a RAW (or merged photo path) as linear DNG (32-bit float), OpenEXR
 //! (half and float) and TIFF 32 bit with the scene-linear path of the app, open the DNG again and compare it with the
 //! original's stage (round trip). Prints one line of numbers per check.
+//!
+//! `graineo-dev export-scene --focus OUTDIR FRAME…` and `--hdr OUTDIR FRAME…` do the same with the merged photo of these
+//! frames, as the app computes and opens it.
 
 use anyhow::{bail, Context, Result};
 use std::path::PathBuf;
@@ -23,24 +26,55 @@ fn log_ratio(a: &[[f32; 3]], b: &[[f32; 3]], floor: f32) -> (f32, f32, usize) {
     (med, ad[ad.len() * 95 / 100], d.len())
 }
 
+/// The merged photo of `frames`, computed like that of the app.
+fn merged(kind: &str, frames: Vec<PathBuf>) -> Result<rawdev::RawDoc> {
+    use rawdev::merged::{self, MergedSource};
+    const FILE: i64 = 990_000_002;
+    let key = |n: u32| format!("f{FILE}-{n:016x}");
+    let src = match kind {
+        "--focus" => MergedSource::new_focus(FILE, frames, Default::default(), key(1), key(2)),
+        _ => MergedSource::new(FILE, frames, hdr::Settings { output: hdr::fusion::Output::Linear, ..hdr::Settings::new_merge() }, key(3), key(4)),
+    };
+    merged::forget_file(FILE);
+    merged::compute_with(&src, &Default::default(), &|_, _| {}, &mut |_, _| {}, &mut |_, _| {}).map_err(|e| anyhow::anyhow!(e))?;
+    while merged::cache_busy() {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let doc = rawdev::RawDoc::open_merged(std::path::Path::new("merged"), src, &|| true).map_err(|e| anyhow::anyhow!(e))?;
+    doc.context("cancelled")
+}
+
 pub fn run(args: &[String]) -> Result<()> {
-    let src = PathBuf::from(args.first().context("RAW missing")?);
+    let first = args.first().context("RAW missing")?;
     let out = PathBuf::from(args.get(1).context("OUTDIR missing")?);
     std::fs::create_dir_all(&out)?;
-    let doc = rawdev::RawDoc::open(&src, &|| true).map_err(|e| anyhow::anyhow!(e))?.context("cancelled")?;
+    let (src, doc) = if first == "--focus" || first == "--hdr" {
+        (PathBuf::from(&first[2..]), merged(first, args[2..].iter().map(PathBuf::from).collect())?)
+    } else {
+        let src = PathBuf::from(first);
+        let doc = rawdev::RawDoc::open(&src, &|| true).map_err(|e| anyhow::anyhow!(e))?.context("cancelled")?;
+        (src, doc)
+    };
     let s = develop::Settings::default();
     let opts = develop::export::Options { dng_float: true, ..Default::default() };
     let stem = src.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "x".into());
     let t = std::time::Instant::now();
     let dng = out.join(format!("{stem}.dng"));
-    rawdev::export::export_scene_opts(&doc, &s, develop::export::Format::Dng, &dng, &opts).map_err(|e| anyhow::anyhow!(e))?;
+    rawdev::export::export_dng(&doc, &s, &dng, &opts).map_err(|e| anyhow::anyhow!(e))?;
     let t_dng = t.elapsed().as_secs_f32();
+    let dng16 = out.join(format!("{stem}-16.dng"));
+    rawdev::export::export_dng(&doc, &s, &dng16, &develop::export::Options { dng_float: false, ..opts.clone() }).map_err(|e| anyhow::anyhow!(e))?;
     for (name, f) in [("half.exr", develop::export::Format::Exr { half: true }), ("float.exr", develop::export::Format::Exr { half: false }), ("linear.tif", develop::export::Format::TiffFloat)] {
         let p = out.join(format!("{stem}-{name}"));
-        rawdev::export::export_scene_opts(&doc, &s, f, &p, &opts).map_err(|e| anyhow::anyhow!(e))?;
+        rawdev::export::export_color_opts(&doc, &s, f, &p, graineo_color::Space::Srgb, &opts).map_err(|e| anyhow::anyhow!(e))?;
         println!("{} {} bytes", p.display(), std::fs::metadata(&p)?.len());
     }
     println!("{} {} bytes ({t_dng:.1} s)", dng.display(), std::fs::metadata(&dng)?.len());
+    for p in [&dng, &dng16] {
+        let back = rawdev::RawDoc::open(p, &|| true).map_err(|e| anyhow::anyhow!(e))?.context("cancelled")?;
+        let mean = |d: &rawdev::RawDoc| d.preview.px.iter().map(|p| p[1] as f64).sum::<f64>() / d.preview.px.len() as f64 * (d.base_ev as f64).exp2();
+        println!("{}: brightness as opened {:+.4} EV beside the photo", p.display(), (mean(&back) / mean(&doc)).log2());
+    }
     // round trip: the DNG opened by the app
     let back = rawdev::RawDoc::open(&dng, &|| true).map_err(|e| anyhow::anyhow!(e))?;
     let Some(back) = back else { bail!("DNG not opened") };
@@ -96,7 +130,7 @@ pub fn run(args: &[String]) -> Result<()> {
         println!("round trip DNG: median {med:+.4} EV, p95 |dev| {p95:.4} EV over {n} px; peak {:.3} → {:.3}", peak(&a.px), peak(&b.px));
         // full resolution: the DNG exported once more as TIFF against the first TIFF (the same development of both files)
         let tif_back = out.join(format!("{stem}-fromdng.tif"));
-        rawdev::export::export_scene_opts(&back, &s, develop::export::Format::TiffFloat, &tif_back, &opts).map_err(|e| anyhow::anyhow!(e))?;
+        rawdev::export::export_color_opts(&back, &s, develop::export::Format::TiffFloat, &tif_back, graineo_color::Space::Srgb, &opts).map_err(|e| anyhow::anyhow!(e))?;
         let read = |p: &std::path::Path| -> Result<(usize, usize, Vec<f32>)> {
             let mut d = tiff::decoder::Decoder::new(std::io::BufReader::new(std::fs::File::open(p)?))?.with_limits(tiff::decoder::Limits::unlimited());
             let (w, h) = d.dimensions()?;

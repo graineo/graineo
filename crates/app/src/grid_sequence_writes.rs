@@ -91,6 +91,23 @@ impl LibraryView {
         std::mem::take(&mut self.reorder.line.undo_due)
     }
 
+    /// A step that orders something else than a collection (a series, `library_series_order.rs`) takes its turn in the
+    /// same line: ⌘Z waits for it too. `start` starts its write (`false`: it did not) and that calls
+    /// [`Self::ordering_step_done`] when it is through.
+    pub(super) fn ordering_step(&mut self, start: impl FnOnce(&mut LibraryView) -> bool + Send + 'static) {
+        self.sequence_step(Waiting::Write(Box::new(move |b| b.start_ordering_step(start))));
+    }
+
+    /// [`Self::ordering_step`] whose turn it is.
+    pub(super) fn start_ordering_step(&mut self, start: impl FnOnce(&mut LibraryView) -> bool) {
+        self.reorder.line.busy = start(self);
+    }
+
+    pub(super) fn ordering_step_done(&mut self) {
+        self.reorder.line.busy = false;
+        self.next_sequence_write();
+    }
+
     fn sequence_step(&mut self, step: Waiting) {
         self.reorder.line.waiting.push_back(step);
         self.next_sequence_write();

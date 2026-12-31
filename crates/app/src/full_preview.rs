@@ -220,19 +220,19 @@ impl App {
                     // the photo in view comes up as the single image; the grid is back on leaving
                     self.to_single_image();
                 }
-                let saved = Saved { film: self.show_filmstrip, left: self.left_open(), right: self.show_right, image_only: self.darkroom.image_only, from_grid };
+                let saved = Saved { film: self.show_filmstrip, left: self.left_open(), right: self.show_right, image_only: self.area_image_only(), from_grid };
                 (self.show_filmstrip, self.show_right) = (false, false);
                 self.set_left_open(false);
                 self.grid = false;
-                if self.darkroom_active() {
-                    self.darkroom.image_only = true;
+                if self.own_area() {
+                    self.set_area_image_only(true);
                 }
                 self.full_preview.saved = Some(saved);
             }
             (false, Some(saved)) => {
                 (self.show_filmstrip, self.show_right) = (saved.film, saved.right);
                 self.set_left_open(saved.left);
-                self.darkroom.image_only = saved.image_only;
+                self.set_area_image_only(saved.image_only);
                 if let Some((left, right)) = saved.from_grid {
                     self.to_grid();
                     self.set_left_open(left);
@@ -267,7 +267,7 @@ impl App {
             return false;
         }
         self.full_preview_event(ctx, Event::PanelKey, "panel key");
-        self.darkroom.image_only = false;
+        self.set_area_image_only(false);
         match what {
             Reveal::All => {
                 self.show_filmstrip = true;

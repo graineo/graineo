@@ -65,7 +65,7 @@ fn start(ctx: &egui::Context) {
         return;
     }
     for p in update::leftovers() {
-        match crate::system::trash::delete(&p) {
+        match crate::system::trash::delete_app(&p) {
             Ok(()) => engine::log(&format!("update: removed {}", p.display())),
             Err(e) => engine::log(&format!("update: {} not removed: {e}", p.display())),
         }
@@ -95,7 +95,7 @@ fn dispose(p: &std::path::Path) -> Result<(), String> {
         let n = sysdirs::clock::now().duration_since(sysdirs::clock::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
         return sysdirs::vfs::rename(p, dir.join(format!("{n}-{}", p.file_name().unwrap_or_default().to_string_lossy()))).map_err(|e| e.to_string());
     }
-    crate::system::trash::delete(p).map_err(|e| e.to_string())
+    crate::system::trash::delete_app(p).map_err(|e| e.to_string())
 }
 
 /// After an installation: once this version has run for a moment, confirm its start (the relaunch

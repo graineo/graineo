@@ -1164,6 +1164,7 @@ impl App {
                     if let Some(mut t) = apply {
                         if let Some((_, name, choice)) = &picked {
                             crate::history::hint(index, crate::history::Hint::film(name, !matches!(choice, Choice::Film(_) | Choice::Recipe(..))));
+                            self.note_recent_look(name, choice);
                         }
                         rawdev::film_profiles::remember_reference(&mut t);
                         self.entries[index].settings = t;

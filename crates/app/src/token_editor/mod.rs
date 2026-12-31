@@ -1,4 +1,5 @@
-//! Placeholder editor, shared by the import subfolders and the export file name / folder. Shown as a sheet by its window; this module only draws it into a given `Ui`.
+//! Placeholder editor, shared by the import subfolders, the names of an import or a batch rename and the export file name / folder (concept import/export,
+//! section 7). Shown as a sheet by its window (steps 4 and 6); this module only draws it into a given `Ui`.
 //!
 //! - the pattern as one field: typed text in frameless text edits (cursor, selection, copy and input methods work as
 //!   in every field), placeholders as tinted marks ([`lr::token`]) between them. ⌫ at the start of a text removes the
@@ -69,6 +70,11 @@ impl TokenEditor {
     /// Draw the editor over the available width. `samples`: photos of the source (first, last and an unusual one
     /// are shown); `ext`: the ending shown behind export names, with its dot (".jpg", "_linear.tif").
     pub fn show(&mut self, ui: &mut egui::Ui, samples: &[Sample], ext: Option<&str>) -> Outcome {
+        self.show_numbered(ui, samples, ext, &[])
+    }
+
+    /// Like [`TokenEditor::show`]; `numbers`: the running number of each sample (missing: its place in `samples`).
+    pub fn show_numbered(&mut self, ui: &mut egui::Ui, samples: &[Sample], ext: Option<&str>, numbers: &[u32]) -> Outcome {
         let w = ui.available_width();
         ui.spacing_mut().item_spacing.y = 6.0;
         if self.as_text.is_some() {
@@ -82,7 +88,8 @@ impl TokenEditor {
         let head = ui.allocate_exact_size(egui::vec2(w, 16.0), egui::Sense::hover()).0;
         lr::subheading_paint_ex(ui.painter(), head, &crate::tr("Ergebnis").to_uppercase(), lr::SUBHEAD_LABEL(), true);
         for (i, (s, why)) in pattern::examples(self.kind, &stored, samples).into_iter().enumerate() {
-            let number = samples.iter().position(|x| std::ptr::eq(x, s)).unwrap_or(i) as u32 + 1;
+            let at = samples.iter().position(|x| std::ptr::eq(x, s)).unwrap_or(i);
+            let number = numbers.get(at).copied().unwrap_or(at as u32 + 1);
             let parts = self.result_parts(&stored, s, number, ext);
             lr::path_preview(ui, &parts, w);
             if let Some(why) = why {
@@ -105,6 +112,7 @@ impl TokenEditor {
                 Some(folder) => vec![lr::PathPart::fixed("…/"), lr::PathPart::generated(folder), lr::PathPart::fixed(s.file.clone())],
                 None => vec![lr::PathPart::fixed(r)],
             },
+            Kind::PhotoName => vec![lr::PathPart::generated(r), lr::PathPart::fixed(library::stem_index::split(&s.file).1)],
             Kind::Watermark => vec![lr::PathPart::generated(r)],
             Kind::ExportName => {
                 let mut v = vec![lr::PathPart::generated(r)];

@@ -8,8 +8,9 @@
 //! the develop settings, virtual copies. Marked keywords: [`WRITE_NOT_EXPORTED_KEYWORDS`].
 //!
 //! **Merging, never replacing**: only the properties named in [`MANAGED`] are set or removed; every other property of the
-//! packet stays character for character (checked after the edit). A packet with more than one `rdf:Description`, a
-//! namespace prefix bound to another URI, or text that is not well-formed XML is refused ([`Reason`]).
+//! packet stays character for character (checked after the edit). A packet spread over several `rdf:Description` (as
+//! exiftool writes them) is joined into one first ([`joined`]). Refused ([`Reason`]): descriptions that cannot be joined
+//! without a doubt, a namespace prefix bound to another URI, text that is not well-formed XML.
 //! **Never overwrite what the library never changed, never remove what graineo did not write**: a rating or label the
 //! library never set (`rating_time` empty and no stars) is left as it is in the file; a label text that no colour of
 //! graineo stands for stays when the rating changes; keywords of the file that graineo never wrote (`graineo:Keywords`
@@ -306,6 +307,56 @@ fn one_description<'a, 'b>(doc: &'a roxmltree::Document<'b>) -> R<roxmltree::Nod
     Ok(d)
 }
 
+/// The packet with its description in one block: several top-level descriptions of the same thing are joined
+/// ([`crate::xmp::joined_blocks`]), one stays as it is. Refused whenever the joined packet does not hold exactly what
+/// the blocks held: a property that stands in two blocks, blocks about different things, attributes that change the
+/// meaning of a whole block (`xml:lang`, `rdf:ID` …), a prefix or default namespace that would come to mean another.
+fn joined(packet: &str) -> R<std::borrow::Cow<'_, str>> {
+    let bom = if packet.starts_with('\u{feff}') { '\u{feff}'.len_utf8() } else { 0 };
+    let text = &packet[bom..];
+    let doc = roxmltree::Document::parse(text).map_err(|_| XMP_BAD)?;
+    if one_description(&doc).is_ok() {
+        return Ok(packet.into());
+    }
+    let new = crate::xmp::joined_blocks(text).ok_or(XMP_BAD)?;
+    let new_doc = roxmltree::Document::parse(&new).map_err(|_| XMP_BAD)?;
+    one_description(&new_doc)?;
+    let held = held_by_blocks(text, &doc).ok_or(XMP_BAD)?;
+    if held_by_blocks(&new, &new_doc).as_ref() != Some(&held) {
+        return Err(XMP_BAD);
+    }
+    Ok(format!("{}{new}", &packet[..bom]).into())
+}
+
+/// Everything a packet holds, however its properties are spread over the top-level descriptions: their attributes, their
+/// elements (character for character, and with the namespaces the names stand for), every comment and processing
+/// instruction, and what stands before the first block. `None`: something only a block of its own can say.
+fn held_by_blocks(text: &str, doc: &roxmltree::Document) -> Option<Vec<String>> {
+    let rdf = doc.descendants().find(|n| n.has_tag_name((RDF, "RDF")))?;
+    let blocks: Vec<_> = rdf.children().filter(|n| n.is_element()).collect();
+    let mut held = vec![format!("before {}", &text[..blocks.first()?.range().start])];
+    for b in &blocks {
+        for a in b.attributes() {
+            match a.namespace() {
+                Some(RDF) if a.name() == "about" => {}
+                None | Some(RDF) | Some(XML_NS) => return None,
+                Some(ns) => held.push(format!("attribute {ns} {} {}", a.name(), a.value())),
+            }
+        }
+        for c in b.children() {
+            if c.is_element() {
+                let names: Vec<String> = c.descendants().filter(|n| n.is_element()).map(|n| format!("{:?} {:?}", n.tag_name(), n.attributes().map(|a| (a.namespace(), a.name())).collect::<Vec<_>>())).collect();
+                held.push(format!("element {} {}", &text[c.range()], names.join(" ")));
+            } else if c.is_text() && c.text().is_some_and(|t| !t.trim().is_empty()) {
+                return None;
+            }
+        }
+    }
+    held.extend(doc.descendants().filter(|n| n.is_comment() || n.is_pi()).map(|n| format!("note {}", &text[n.range()])));
+    held.sort();
+    Some(held)
+}
+
 /// Index of the `>` that ends the start tag at `start` (quotes respected).
 fn tag_end(t: &str, start: usize) -> Option<usize> {
     let mut q = None;
@@ -342,6 +393,7 @@ pub fn merge_xmp(old: Option<&str>, props: &[Prop]) -> R<String> {
             &fresh
         }
     };
+    let base = &*joined(base)?;
     let bom = if base.starts_with('\u{feff}') { '\u{feff}'.len_utf8() } else { 0 };
     let text = &base[bom..];
     let doc = roxmltree::Document::parse(text).map_err(|_| XMP_BAD)?;
@@ -695,6 +747,7 @@ fn list_of(props: &BTreeMap<&str, String>, key: &str) -> Vec<String> {
 pub fn plan(old: &photo_meta::jpeg_embed::Embedded, wish: &Wish, now: i64) -> R<Plan> {
     let old_props: BTreeMap<&str, String> = match old.xmp.as_deref() {
         Some(x) => {
+            let x = joined(x)?;
             let doc = roxmltree::Document::parse(x.trim_start_matches('\u{feff}')).map_err(|_| XMP_BAD)?;
             props_of(one_description(&doc)?)
         }
@@ -819,4 +872,4 @@ pub fn plan(old: &photo_meta::jpeg_embed::Embedded, wish: &Wish, now: i64) -> R<
 
 #[cfg(test)]
 #[path = "embed_fields_tests.rs"]
-mod tests;
+pub(crate) mod tests;

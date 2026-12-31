@@ -999,9 +999,11 @@ impl App {
         // every pane holds a crop of its own, so only up to the size of one part
         let needs_detail = !settings.view.is_stage() && px_per_img > preview_res * 1.1 && (self.zoom > 1.05 || region[2] * region[3] <= crate::detail_plan::FITTED_PART);
         let gave_up = self.refine_retries >= 2;
+        // (a damaged file is developed without the base, any other photo keeps the last good picture: `view_facts::base_ready`)
+        let rescued = gave_up && self.current.as_ref().is_some_and(|c| c.loaded.damage.is_some());
         // which base is installed: the state delivered with the previews of the session the pane uses
         let detail_ready = |s: &Settings, previews: &engine::docs::PreviewFacts| {
-            !previews.sigma || !develop::Session::uses_spp(s) || gave_up || previews.base.fits(develop::session::spp_key_hash(&s.spp_key(&previews.path)))
+            !previews.sigma || !develop::Session::uses_spp(s) || rescued || previews.base.fits(develop::session::spp_key_hash(&s.spp_key(&previews.path)))
         };
         // a pane with another binning (Quattro at high ISO) needs a second session of the other size
         let mut uses_alt = false;
@@ -1048,8 +1050,9 @@ impl App {
                             }
                         }
                         let stale = c.detail_for(factor).is_none_or(|(_, dr, ds)| *ds != settings || !crate::contains(*dr, region));
-                        loading |= stale;
-                        if stale && settled && request.is_none() && detail_ready(&settings, &c.loaded.previews) {
+                        let ready = detail_ready(&settings, &c.loaded.previews);
+                        loading |= stale && (ready || !gave_up);
+                        if stale && settled && request.is_none() && ready {
                             request = Some((settings.clone(), factor, region, true, None));
                         }
                     }

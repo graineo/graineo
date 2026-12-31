@@ -26,13 +26,22 @@ pub(super) enum Follow {
 impl LibraryView {
     /// Before the new list is taken over: did a filter change, and where does the active photo stand?
     pub(super) fn filter_place(&mut self) -> Follow {
-        let now = Mark {
+        let now = self.filter_mark_now();
+        self.follow_of(now)
+    }
+
+    /// The source and everything that filters it, as they are now.
+    pub(super) fn filter_mark_now(&self) -> Mark {
+        Mark {
             source: self.source_nr,
             filter: self.filter.clone(),
             columns: self.facets.as_ref().map(|f| f.active_columns()).unwrap_or_default(),
             stack: self.stack,
             kind: self.kind,
-        };
+        }
+    }
+
+    fn follow_of(&mut self, now: Mark) -> Follow {
         let before = self.filter_mark.replace(now.clone());
         let new_search = |b: &Mark| b.filter.text != now.filter.text && !now.filter.text.trim().is_empty();
         if self.nothing_selected || before.is_none_or(|b| b == now || b.source != now.source || new_search(&b)) {
@@ -42,8 +51,11 @@ impl LibraryView {
         let old = self.visible.iter().position(|&i| self.rows.get(i).is_some_and(|z| z.image == active));
         let dy = old.filter(|_| self.grid_cell > 0.0).and_then(|p| self.grid_rows_now().top_of_pos(p)).map(|t| t - self.grid_y);
         match dy.filter(|dy| *dy > -self.grid_cell && *dy < self.grid_view_h) {
-            // (cut off at an edge: fully in view afterwards)
-            Some(dy) => Follow::Keep(active, dy.clamp(0.0, (self.grid_view_h - self.grid_cell).max(0.0))),
+            // (cut off at an edge or under the stuck group heading: fully in view afterwards)
+            Some(dy) => {
+                let cover = self.grid_rows_now().head_cover();
+                Follow::Keep(active, dy.clamp(cover, (self.grid_view_h - self.grid_cell).max(cover)))
+            }
             None => Follow::Show,
         }
     }

@@ -45,7 +45,7 @@ impl Menu {
     pub fn needs_library(self) -> bool {
         matches!(
             self,
-            Menu::Quick | Menu::VirtualCopy | Menu::MergeHdr | Menu::MergeHdrAll | Menu::Similar | Menu::Best | Menu::Time | Menu::Reread | Menu::Rename | Menu::Move | Menu::ShowFolder | Menu::RemoveFromLibrary | Menu::RemoveFromCollection
+            Menu::Quick | Menu::VirtualCopy | Menu::MergeHdr | Menu::MergeFocus | Menu::MergeHdrAll | Menu::Similar | Menu::Best | Menu::Time | Menu::Reread | Menu::Rename | Menu::Move | Menu::CopyTo | Menu::ShowFolder | Menu::RemoveFromLibrary | Menu::RemoveFromCollection | Menu::ToCollection(_) | Menu::NewCollection
         )
     }
 }
@@ -70,8 +70,8 @@ mod tests {
 
     #[test]
     fn which_commands_need_the_library() {
-        let need = [Menu::Quick, Menu::VirtualCopy, Menu::Similar, Menu::Time, Menu::Reread, Menu::Rename, Menu::Move, Menu::ShowFolder, Menu::RemoveFromLibrary, Menu::RemoveFromCollection];
-        let free = [Menu::CopyMetadata, Menu::PasteMetadata, Menu::Export, Menu::Print, Menu::Finder, Menu::Delete, Menu::CopySettings, Menu::PasteSettings, Menu::Auto(0), Menu::UpdateProcess];
+        let need = [Menu::Quick, Menu::VirtualCopy, Menu::Similar, Menu::Time, Menu::Reread, Menu::Rename, Menu::Move, Menu::CopyTo, Menu::ShowFolder, Menu::RemoveFromLibrary, Menu::RemoveFromCollection];
+        let free = [Menu::CopyMetadata, Menu::PasteMetadata, Menu::MetadataTemplates, Menu::Export, Menu::Print, Menu::Finder, Menu::Delete, Menu::CopySettings, Menu::PasteSettings, Menu::Auto(0), Menu::UpdateProcess];
         assert!(need.iter().all(|m| m.needs_library()));
         assert!(free.iter().all(|m| !m.needs_library()));
         assert!(needs_library(&[3, -2]) && !needs_library(&[3, 4]) && !needs_library(&[]));
@@ -111,7 +111,7 @@ mod tests {
         let undo_before = b.manage.undo.len();
         let ops_before = b.ops;
         let reason = crate::tr(NEEDS_LIBRARY).to_string();
-        for m in [Menu::Quick, Menu::VirtualCopy, Menu::Similar, Menu::Time, Menu::Reread, Menu::Rename, Menu::Move, Menu::ShowFolder, Menu::RemoveFromLibrary] {
+        for m in [Menu::Quick, Menu::VirtualCopy, Menu::Similar, Menu::Time, Menu::Reread, Menu::Rename, Menu::Move, Menu::CopyTo, Menu::ShowFolder, Menu::RemoveFromLibrary] {
             let mut actions = Vec::new();
             b.menu(m, &ctx, &mut actions);
             assert!(matches!(actions.as_slice(), [Action::Status(t)] if *t == reason), "{m:?}: {:?}", actions.len());

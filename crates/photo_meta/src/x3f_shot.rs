@@ -71,6 +71,7 @@ pub fn shot_from_x3f_props(p: &x3f::PropList) -> Shot {
         _ => None,
     };
     Shot {
+        date_detail: Default::default(),
         make: text(p.get("CAMMANUF")).or(Some("SIGMA".into())),
         lens_make: lens.as_ref().map(|_| "SIGMA".to_string()),
         lens,

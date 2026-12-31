@@ -7,6 +7,7 @@
 //! The shift itself is computed by x3fuse-core in the tile pipeline of the SPP base
 //! (`spp_denoise::ca`), at the same point in the pipeline as in SPP.
 
+use pools::compute_path;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -506,8 +507,9 @@ pub fn correct_base(path: &Path, key: &GeoKey, mut lin: crate::Linear) -> crate:
     // the card when it may and can (`geometry_gpu::Lens`), else the processor
     let stage = crate::geometry_gpu::Lens { correction: &c, grid: c.grid(crate::geometry_gpu::LENS_GRID_STEP) };
     let host = pools::HostImage { width: w as u32, height: h as u32, channels: 3, data: std::mem::take(&mut lin.data) };
-    lin.data = pools::gpu_stage::run(&stage, &host).0.data;
+    lin.data = pools::gpu_stage::run(pools::Stage::Geometry, &stage, &host).0.data;
     if let Some(d) = lin.detail.take() {
+        let _step = compute_path::on_processor(pools::Stage::Geometry, Some(compute_path::Cause::Planned("plane of Sigma's sharpness")));
         let mut plane: Vec<f32> = d.l.iter().map(|&v| f32::from(v)).collect();
         if plane.len() == w * h {
             c.apply_plane(&mut plane, w, h);

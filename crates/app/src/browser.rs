@@ -48,15 +48,19 @@ pub fn desktop_only(cmd: crate::menu::Cmd) -> bool {
                 | ArrangeKeywords
                 | RereadMetadata
                 | MergeHdr
+                | MergeFocus
                 | StackReview
                 | StackGroup
                 | StackDissolve
+                | StackCover
                 | StackToggleAll
                 | StackAcceptAll
                 | CheckUpdates
                 | ShowLogs
                 | PerfReport
                 | ReportBug
+                | SecondWindow
+                | SecondWindowHold
         )
 }
 
@@ -88,12 +92,15 @@ pub fn hidden(cmd: crate::menu::Cmd) -> bool {
                 | StackReview
                 | StackGroup
                 | StackDissolve
+                | StackCover
                 | StackToggleAll
                 | StackAcceptAll
                 | CheckUpdates
                 | ShowLogs
                 | PerfReport
                 | ReportBug
+                | SecondWindow
+                | SecondWindowHold
         )
 }
 
@@ -101,7 +108,7 @@ pub fn hidden(cmd: crate::menu::Cmd) -> bool {
 /// [`desktop_only`]: printing, the Finder, the trash, HDR merging and the library-only commands.
 pub fn desktop_only_entry(m: crate::library_ui::Menu) -> bool {
     use crate::library_ui::Menu::*;
-    ACTIVE && matches!(m, Print | Finder | Delete | MergeHdr | MergeHdrAll | RemoveFromLibrary | RemoveFromCollection)
+    ACTIVE && matches!(m, Print | Finder | Delete | MergeHdr | MergeFocus | MergeHdrAll | RemoveFromLibrary | RemoveFromCollection)
 }
 
 /// Entries of the photo context menu left out in the browser: those that need the library (the quick collection,
@@ -109,7 +116,7 @@ pub fn desktop_only_entry(m: crate::library_ui::Menu) -> bool {
 /// and printing stay, greyed ([`desktop_only_entry`]).
 pub fn hidden_entry(m: crate::library_ui::Menu) -> bool {
     use crate::library_ui::Menu::*;
-    ACTIVE && ((m.needs_library() && !matches!(m, MergeHdr | MergeHdrAll)) || matches!(m, Finder | Delete))
+    ACTIVE && ((m.needs_library() && !matches!(m, MergeHdr | MergeFocus | MergeHdrAll)) || matches!(m, Finder | Delete))
 }
 
 /// The status text when a desktop function is asked for in the browser (`None`: it may go ahead).
@@ -189,7 +196,7 @@ pub fn persist_settings(json: &str) {
 
 /// Folders of the data folder whose files are kept in the browser between visits (`<data>/<folder>/<name>.json`); the
 /// page stores them under the same relative path and hands them back at the next start ([`kept_data_files`]).
-pub const KEPT_DATA: [&str; 1] = [crate::export_templates::FOLDER];
+pub const KEPT_DATA: [&str; 2] = [crate::export_templates::FOLDER, library::metadata_template::FOLDER];
 
 /// The path of `path` relative to the data folder when it is a file kept between visits ([`KEPT_DATA`]).
 fn kept_data_rel(data: &std::path::Path, path: &std::path::Path) -> Option<String> {
@@ -213,7 +220,7 @@ pub fn kept_data_files(files: Vec<(String, String)>) {
 }
 
 /// Keep a file the interface wrote (`None`: removed). Kept are the sidecars of chosen folders
-/// (`/web/<id>/<folder>/<rel>/NAME.xmp`) and the files of [`KEPT_DATA`] (export templates); everything else the
+/// (`/web/<id>/<folder>/<rel>/NAME.xmp`) and the files of [`KEPT_DATA`] (export and metadata templates); everything else the
 /// interface writes lives for this visit only.
 pub fn persist_file(path: &std::path::Path, bytes: Option<&[u8]>) {
     if let Some(rel) = kept_data_rel(&library::data_dir(), path) {

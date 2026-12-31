@@ -90,6 +90,10 @@ pub fn pan_for(p: Pos2, mini: Rect, image: Vec2, view: Vec2, offset: Vec2) -> Ve
 
 /// A rectangle another overlay drew in the corner (the text badges at the bottom right): the navigator moves above it.
 pub fn note_corner(ctx: &egui::Context, rect: Rect) {
+    // (the second window has no navigator)
+    if ctx.viewport_id() != egui::ViewportId::ROOT {
+        return;
+    }
     let pass = ctx.cumulative_pass_nr();
     ctx.data_mut(|d| {
         let e = d.get_temp_mut_or_insert_with(corner_id(), || (pass, rect));

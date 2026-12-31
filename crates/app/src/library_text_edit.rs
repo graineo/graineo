@@ -36,7 +36,7 @@ fn multiline(id: FieldId) -> bool {
 impl LibraryView {
     /// Test hook `GRAINEO_INFO_FIELDS="…;edit=creator:Name@4;undo=8"` (own data folder): sets a field of the selected
     /// photos as ↩ in its row does, and ⌘Z later, once each.
-    pub(super) fn text_test_hook(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
+    pub(super) fn text_test_hook(&mut self, ctx: &egui::Context) {
         let Some(t) = crate::info_fields::test_hook() else { return };
         let t = &t;
         let now = ctx.input(|i| i.time);
@@ -44,7 +44,7 @@ impl LibraryView {
             if now >= at && !self.text_test_done.0 {
                 self.text_test_done.0 = true;
                 crate::log(&format!("info-fields test: edit {} = {text}", library::meta_fields::def(id).key));
-                self.commit_text(id, text, false, actions);
+                self.commit_text(id, text, false);
             }
         }
         if let Some(at) = t.undo {
@@ -65,7 +65,7 @@ impl LibraryView {
     pub(super) fn text_row(&mut self, ui: &mut egui::Ui, z: &Row, label: &'static str, value: &str, id: FieldId, mixed: bool, from_file: bool, actions: &mut Vec<Action>) {
         let editing = self.text_edit.as_ref().is_some_and(|e| e.field == id && e.image == z.image);
         if editing {
-            self.text_editor(ui, label, actions);
+            self.text_editor(ui, label);
             return;
         }
         let tip = if from_file {
@@ -101,7 +101,7 @@ impl LibraryView {
         }
     }
 
-    fn text_editor(&mut self, ui: &mut egui::Ui, label: &'static str, actions: &mut Vec<Action>) {
+    fn text_editor(&mut self, ui: &mut egui::Ui, label: &'static str) {
         let Some(e) = self.text_edit.as_mut() else { return };
         let mut done: Option<bool> = None;
         ui.horizontal(|ui| {
@@ -144,7 +144,7 @@ impl LibraryView {
             // the file must not make it graineo's
             if take && e.text != e.start {
                 let text = e.text.trim_end_matches('\n').to_string();
-                self.commit_text(e.field, text, e.mixed, actions);
+                self.commit_text(e.field, text, e.mixed);
             }
         }
     }
@@ -158,7 +158,7 @@ impl LibraryView {
     }
 
     /// Set `id` of every selected photo to `text` (one ⌘Z).
-    pub(super) fn commit_text(&mut self, id: FieldId, text: String, mixed: bool, actions: &mut Vec<Action>) {
+    pub(super) fn commit_text(&mut self, id: FieldId, text: String, mixed: bool) {
         let text = text.trim().to_string();
         if mixed && text.is_empty() {
             return;
@@ -210,7 +210,6 @@ impl LibraryView {
                 b.follow_location(id);
                 b.manage.push(library_manage::Undo::Texts { label: label.clone(), field: id, before, viewed });
                 b.last_was_rating = false;
-                actions.push(Action::Status(label.to_string()));
             }
             Err(e) => actions.push(Action::Status(crate::trf!("Nicht gespeichert: {e}", e = e))),
         };

@@ -186,9 +186,19 @@ fn enqueue_sidecar(conn: &Connection, file: i64) -> R<()> {
 
 static EMBED_CACHE: Mutex<Option<(sysdirs::clock::Instant, bool)>> = Mutex::new(None);
 
+#[cfg(test)]
+thread_local! {
+    /// A test switches the option on for its own thread only (the setting belongs to all tests of the process).
+    pub(crate) static EMBED_FORCED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Write the library's metadata into JPEG files? Setting `writeEmbeddedMetadata` (default off); a test run (own data
 /// folder) can force it with `GRAINEO_EMBED_META=1/0`.
 pub fn write_embedded() -> bool {
+    #[cfg(test)]
+    if EMBED_FORCED.get() {
+        return true;
+    }
     // a system where the safe replacement is not proven writes nothing and queues nothing (the interface shows the row locked)
     if crate::backup_view::active().is_some() || !crate::safe_replace::supported() {
         return false;
@@ -456,6 +466,12 @@ pub fn write_queued_after(db: &Db, max: usize, sync: bool, pause: &dyn Fn(), aft
     for (file, since) in files {
         out.last = Some((since, file));
         pause();
+        // a batch rename is changing names there: the sidecar follows under the new name
+        let dir = db.file_path(file).and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_default();
+        let Some(_names) = crate::rename_watch::steady_names(&dir) else {
+            out.waiting += 1;
+            continue;
+        };
         match write_sidecar_from_library(db, file, sync) {
             Ok(true) => out.written += 1,
             Ok(false) => out.unchanged += 1,
@@ -800,6 +816,14 @@ pub fn pending_raster_photos() -> Vec<(PathBuf, Option<String>)> {
 fn has_entry(file: i64, copy: Option<&str>) -> bool {
     overlay(|o| o.get(&(file, copy_key(copy).to_string())).is_some_and(|p| p.settings.is_some()))
         || with_conn(|c| c.query_row("SELECT 1 FROM develop_state WHERE file = ?1 AND copy = ?2", params![file, copy_key(copy)], |_| Ok(())).optional().ok()).flatten().is_some()
+}
+
+/// Can the develop state of a photo be told from the library alone (its original is not reachable)? Yes with settings
+/// of its own; without them only when the start values do not come from the file (`start_in_file`: SIGMA Photo Pro's
+/// values inside an X3F) and its sidecar, which might hold settings, has been read.
+pub fn develop_known(file: i64, copy: Option<&str>, start_in_file: bool) -> bool {
+    develop(file, copy).is_some()
+        || !start_in_file && with_conn(|c| c.query_row("SELECT xmp_read IS NOT NULL FROM file WHERE id = ?1", [file], |r| r.get::<_, bool>(0)).optional().ok().flatten()).unwrap_or(false)
 }
 
 /// Own develop settings by path. Photo of the library: from the library – while its sidecar has not been read yet
@@ -1351,13 +1375,12 @@ pub fn set_meta(file: i64, copy: Option<&str>, m: (u8, i8, u8)) {
     send(file, copy, |p| p.meta = Some(m));
 }
 
-/// Rate files of the library `db` right away, in one block: `new` gets each file's flag from `files` and its present
-/// rating. For work on a library it has open (import): [`set_meta`] always writes to the app's own library.
-pub(crate) fn rate_files(db: &Db, files: &[(i64, bool)], new: impl Fn(bool, (u8, i8, u8)) -> (u8, i8, u8)) -> R<()> {
-    // a sidecar not read yet: take it over first (it must not overwrite the rating later)
+/// Metadata of these files (sidecar or inside the photo) not read yet: take it over now, before something is set that it
+/// would otherwise be merged with later.
+pub(crate) fn take_over_unread(db: &Db, files: impl Iterator<Item = i64>) -> R<()> {
     let mut unread = Vec::new();
-    for (file, _) in files {
-        let owner = crate::pair_version::mark_owner_file(&db.conn, *file);
+    for file in files {
+        let owner = crate::pair_version::mark_owner_file(&db.conn, file);
         if db.conn.prepare_cached("SELECT xmp_read IS NULL FROM file WHERE id = ?1").and_then(|mut st| st.query_row([owner], |r| r.get(0)).optional()).map_err(f)?.unwrap_or(false) {
             unread.push(owner);
         }
@@ -1365,6 +1388,14 @@ pub(crate) fn rate_files(db: &Db, files: &[(i64, bool)], new: impl Fn(bool, (u8,
     if !unread.is_empty() {
         crate::sidecar_import::import_files(db, &unread)?;
     }
+    Ok(())
+}
+
+/// Rate files of the library `db` right away, in one block: `new` gets each file's flag from `files` and its present
+/// rating. For work on a library it has open (import): [`set_meta`] always writes to the app's own library.
+pub(crate) fn rate_files(db: &Db, files: &[(i64, bool)], new: impl Fn(bool, (u8, i8, u8)) -> (u8, i8, u8)) -> R<()> {
+    // (what the file says must not overwrite the rating later)
+    take_over_unread(db, files.iter().map(|f| f.0))?;
     let now = crate::now();
     db.write_block(|tx, _| -> R<()> {
         for (file, existed) in files {

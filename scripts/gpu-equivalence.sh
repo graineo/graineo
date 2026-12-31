@@ -23,6 +23,8 @@
 #   GRAINEO_AI_DENOISE_NET=<model_linear.onnx> (module ai-denoise), optional GRAINEO_TEST_AI_PHOTOS=<raw>:<raw>… (person-free
 #   RAWs, full resolution) and GRAINEO_TEST_AI_OUT=<dir> (100 % crops for the eye); without the network the test is
 #   listed as skipped (no GPU skip).
+# Focus stack on the card (focus, card_tests.rs: synthetic stacks, needs no data): every scene and method, large turned
+#   frame, strips, small bindings, dropped work (Metal only), lost card, no room; aligning: sums, places, failures.
 # Photos (optional, tests that need them fail as "skipped" without them):
 #   GRAINEO_EQ_PHOTOS=<dir>   X3F → Merrill photos (SDQ_*/SDQH_*/DP?Q* → Quattro photos), *.png (16-bit developed bases) → look photos, first .RAF → GRAINEO_TEST_RAF
 #   or set GRAINEO_TEST_LOOK_PHOTOS / GRAINEO_TEST_MERRILL_PHOTOS / GRAINEO_TEST_QUATTRO_PHOTOS / GRAINEO_TEST_RAF yourself.
@@ -105,6 +107,11 @@ depth=(--release -j "${JOBS:-4}" -p segment --test depth_gpu_equivalence)
 case " ${features[*]} " in *" pools/vulkan-portability "*) depth+=(--features pools/vulkan-portability) ;; esac
 ${CARGO_WRAPPER:-} cargo test "${depth[@]}" --no-run >>"$out/build.log" 2>&1 || { tail -30 "$out/build.log"; echo "build failed" >&2; exit 1; }
 cargo test "${depth[@]}" -- --nocapture --test-threads=1 >>"$log" 2>&1 || status=1
+# focus stack (focus), aligning and merging: only the tests of the card, the others measure picture quality
+focus=(--release -j "${JOBS:-4}" -p focus --lib)
+case " ${features[*]} " in *" pools/vulkan-portability "*) focus+=(--features pools/vulkan-portability) ;; esac
+${CARGO_WRAPPER:-} cargo test "${focus[@]}" --no-run >>"$out/build.log" 2>&1 || { tail -30 "$out/build.log"; echo "build failed" >&2; exit 1; }
+cargo test "${focus[@]}" -- card_tests --nocapture --test-threads=1 >>"$log" 2>&1 || status=1
 secs=$(( $(date +%s) - start ))
 
 adapters=$(grep -h '^gpu-equivalence adapter:' "$log" | sort -u)

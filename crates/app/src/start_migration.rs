@@ -57,6 +57,7 @@ impl Start {
     pub fn new(cc: &eframe::CreationContext, run: Option<Run>) -> Box<dyn eframe::App> {
         // the UI watchdog wakes a window whose event loop slept through a frame asked for
         crate::ui_watchdog::set_window(cc);
+        crate::transition_keys::set_window(cc);
         let Some(run) = run else {
             return Box::new(crate::App::new(cc));
         };
@@ -147,7 +148,11 @@ impl eframe::App for Start {
 
     /// Every pass of the event loop, also while the window is hidden (then eframe runs no frame): tells the UI watchdog
     /// that the loop is alive.
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        if let Stage::Ready(app) = &mut self.stage {
+            app.logic(ctx, frame);
+            return;
+        }
         crate::ui_watchdog::beat(ctx);
         crate::section_fuzz::beat(ctx);
     }

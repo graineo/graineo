@@ -110,6 +110,19 @@ impl Default for Groups {
     }
 }
 
+/// `s` with crop, rotation, perspective and all retouching (spots, red eyes, removed objects) of `photo`: they fit only
+/// the picture they were made on. For ways that carry a whole development to another photo without asking for groups
+/// (presets, changes to several photos at once).
+pub fn with_geometry_and_retouching_of(s: &Settings, photo: &Settings) -> Settings {
+    let mut out = merge(s, photo, &Groups::from_names(["Freistellen & Drehen"]));
+    // the field of view goes with its photo ([`merge`] keeps the one of `s`)
+    out.wide_angle.focal35 = photo.wide_angle.focal35;
+    out.spots = photo.spots.clone();
+    out.red_eyes = photo.red_eyes.clone();
+    out.removals = photo.removals.clone();
+    out
+}
+
 /// Transfers the selected groups from `src` to `dst`.
 pub fn merge(dst: &Settings, src: &Settings, g: &Groups) -> Settings {
     let mut s = dst.clone();

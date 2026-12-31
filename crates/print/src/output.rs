@@ -330,7 +330,7 @@ mod tests {
 
     fn page(ppi: f64) -> (crate::Layout, PageRaster) {
         let t = builtin().into_iter().find(|t| t.name == "2 Fotos, A4").unwrap();
-        let specs = vec![PhotoSpec { width: 300, height: 200, caption: String::new(), offset: [0.0; 2] }; 3];
+        let specs = vec![PhotoSpec { width: 300, height: 200, caption: String::new(), offset: [0.0; 2], chapter: None }; 3];
         let l = layout(&t, &specs, None, "");
         let src = Image16 { width: 300, height: 200, data: (0..300 * 200 * 3).map(|i| (i * 13 % 65536) as u16).collect() };
         let nearest = |s: &Image16, w: usize, h: usize| {

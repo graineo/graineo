@@ -150,8 +150,8 @@ pub(crate) fn build_reference(rows: &[Row], keywords: &[Keyword], keywords_per_i
     let mut place = place_tree::Collector::default();
     for z in rows {
         let mut w = [NO_VALUE; N];
-        // (the place columns are newer than this reference: `place_tree_tests.rs`)
-        w[PLACE_COL..].copy_from_slice(&place.add(z.geo.as_ref()));
+        // (the place and text columns are newer than this reference: `place_tree_tests.rs`)
+        w[PLACE_COL..TEXT_COLS[0]].copy_from_slice(&place.add(z.geo.as_ref()));
         if let Some(k) = &z.camera {
             w[0] = wid(0, k.clone(), &mut names);
         }
@@ -263,6 +263,9 @@ pub(crate) fn build_reference(rows: &[Row], keywords: &[Keyword], keywords_per_i
         anchor: [None; N + 4],
         search: Default::default(),
         slots: Vec::new(),
+        usual_slots: None,
+        shown: 0,
+        texts: None,
         kw_ids,
         kw_parent,
         kw_direct,

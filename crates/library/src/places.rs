@@ -533,14 +533,21 @@ pub fn backfill_files(db: &Db, max: usize, cancel: &AtomicBool, progress: &dyn F
 /// back) or [`RETRY_UNREADABLE_SECS`] passed. A drive that stays away (or files that stay unreadable) therefore no
 /// longer cost a pass over all its files at every start. Returns the number of files offered again.
 pub fn retry_unreadable(db: &Db, now: u64) -> Result<usize, String> {
+    offer_unreadable_again(db, "place", now)
+}
+
+/// [`retry_unreadable`] for a table with one row per file looked at (`file`, `state`): `place`,
+/// `capture_detail` ([`crate::capture_detail`]).
+pub(crate) fn offer_unreadable_again(db: &Db, table: &'static str, now: u64) -> Result<usize, String> {
+    let (key_at, key_roots) = (format!("{table}_retry_at"), format!("{table}_retry_roots"));
     let f = |e: rusqlite::Error| e.to_string();
     let roots: Vec<(i64, String)> = {
         let mut st = db
             .conn
-            .prepare(
-                "SELECT DISTINCT s.id, s.path FROM place p JOIN file d ON d.id = p.file JOIN folder o ON o.id = d.folder JOIN root_folder s ON s.id = o.root
-                 WHERE p.state < 0 ORDER BY s.id",
-            )
+            .prepare(&format!(
+                "SELECT DISTINCT s.id, s.path FROM {table} p JOIN file d ON d.id = p.file JOIN folder o ON o.id = d.folder JOIN root_folder s ON s.id = o.root
+                 WHERE p.state < 0 ORDER BY s.id"
+            ))
             .map_err(f)?;
         let r = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(f)?.collect::<rusqlite::Result<_>>().map_err(f)?;
         r
@@ -550,22 +557,22 @@ pub fn retry_unreadable(db: &Db, now: u64) -> Result<usize, String> {
     }
     let reachable: Vec<i64> = roots.iter().filter(|(_, p)| std::path::Path::new(p).is_dir()).map(|(id, _)| *id).collect();
     let key = reachable.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
-    let last_at: u64 = db.info("place_retry_at").and_then(|v| v.parse().ok()).unwrap_or(0);
-    let changed = db.info("place_retry_roots").as_deref() != Some(key.as_str());
+    let last_at: u64 = db.info(&key_at).and_then(|v| v.parse().ok()).unwrap_or(0);
+    let changed = db.info(&key_roots).as_deref() != Some(key.as_str());
     let due = now.saturating_sub(last_at) >= RETRY_UNREADABLE_SECS;
     // the set is remembered even when it is empty: a drive that comes back later changes it
     if changed {
-        let _ = db.set_info("place_retry_roots", &key);
+        let _ = db.set_info(&key_roots, &key);
     }
     if reachable.is_empty() || !(changed || due) {
         return Ok(0);
     }
-    let _ = db.set_info("place_retry_at", &now.to_string());
+    let _ = db.set_info(&key_at, &now.to_string());
     // root ids are numbers from the database: safe to put into the statement
     let n = db
         .conn
         .execute(
-            &format!("DELETE FROM place WHERE state < 0 AND file IN (SELECT d.id FROM file d JOIN folder o ON o.id = d.folder WHERE o.root IN ({key}))"),
+            &format!("DELETE FROM {table} WHERE state < 0 AND file IN (SELECT d.id FROM file d JOIN folder o ON o.id = d.folder WHERE o.root IN ({key}))"),
             [],
         )
         .map_err(f)?;

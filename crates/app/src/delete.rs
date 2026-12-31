@@ -244,7 +244,7 @@ pub fn plan(k: Vec<Candidate>, keep: &[PathBuf]) -> Plan {
         }
         // a merged photo (HDR) has no file: it leaves the library through its own command, with a ⌘Z step
         if c.state as i64 == library::merge::STATUS_VIRTUAL {
-            p.skipped.push((library::merge::shown_name(&name, library::merge::STATUS_VIRTUAL), crate::tr("HDR ohne eigene Datei – mit „HDR entfernen (Quellen bleiben)“ aus der Bibliothek nehmen").into()));
+            p.skipped.push((library::merge::shown_name(&name, library::merge::STATUS_VIRTUAL), crate::merge_kind::Kind::of_name(&name).no_file().into()));
             continue;
         }
         match c.state {
@@ -597,9 +597,7 @@ impl App {
             // notice in the status instead of a second window that has to be closed (tester feedback: one more click per
             // deletion). Errors and skipped photos keep the result window with the details.
             if e.error.is_empty() && e.skipped.is_empty() {
-                // straight into the status of the title bar: `self.status` is overwritten right away by "Lade …" of the
-                // photo that takes the deleted one's place
-                self.notes.done(crate::show_text(&done_text(&e)), ctx.input(|i| i.time));
+                self.notes.complete(done_text(&e), ctx.input(|i| i.time), None);
                 self.confirm_delete = false;
                 self.delete_selection = None;
                 *z.lock().unwrap() = State::default();

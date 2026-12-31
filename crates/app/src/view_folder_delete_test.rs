@@ -91,7 +91,7 @@ fn deleting_in_a_viewed_folder_keeps_the_list_true_to_disk() {
         settle(&mut a, &mut frame, name);
         assert!(!dir.join(name).exists(), "{name} went to the trash");
         assert!(bin.join(name).exists(), "{name} is in the (test) trash, not gone for good");
-        let said = a.notes.done.as_ref().map(|d| d.0.clone()).unwrap_or_default();
+        let said = a.notes.last_done().unwrap_or_default();
         assert_eq!(said, crate::trf!("{a} in den Papierkorb verschoben", a = crate::dialog::count(1, crate::tr("Foto"), crate::tr("Fotos"))), "notice instead of a window");
         assert_eq!(shown(&a), on_disk(&dir), "single view after deleting {name}");
     }
@@ -111,7 +111,7 @@ fn deleting_in_a_viewed_folder_keeps_the_list_true_to_disk() {
     settle(&mut a, &mut frame, "grid");
     assert_eq!(shown(&a), on_disk(&dir), "grid after deleting several");
     assert_eq!(on_disk(&dir).len(), 32 - 2 - picked.len());
-    let said = a.notes.done.as_ref().map(|d| d.0.clone()).unwrap_or_default();
+    let said = a.notes.last_done().unwrap_or_default();
     assert!(said.starts_with(&crate::dialog::count(picked.len(), crate::tr("Foto"), crate::tr("Fotos"))), "{said}");
 
     // back in single view: one more in the middle, the strip still holds every remaining photo

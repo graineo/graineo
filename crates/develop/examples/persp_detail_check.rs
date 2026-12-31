@@ -50,7 +50,7 @@ fn main() {
         let rx = (a0 - 8.0).max(0.0) as usize;
         let ry = (b0 - 8.0).max(0.0) as usize;
         let region = [rx, ry, ((a1 + 8.0) as usize).min(fw) - rx, ((b1 + 8.0) as usize).min(fh) - ry];
-        let det = session.render_region(&s, region);
+        let det = session.render_region(&s, region).expect("exact base");
         let mut diff = [0.0f64; 3];
         let mut shifted = 0.0f64;
         let mut patch = Rgb16 { width: P * 2 + 4, height: P, data: vec![0; (P * 2 + 4) * P * 3] };

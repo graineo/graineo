@@ -2300,6 +2300,12 @@ pub fn segmented_locked<T: PartialEq + Clone>(ui: &mut egui::Ui, value: &mut T, 
     segmented_fill(ui, value, options, &[], locked, 10.0, SEG_ACTIVE(), false)
 }
 
+/// Like [`segmented_locked`], but a locked segment is only grey: for a choice that is locked by what stands beside it and
+/// comes back with the next click there. The tooltip gives the reason (translated text).
+pub fn segmented_dimmed<T: PartialEq + Clone>(ui: &mut egui::Ui, value: &mut T, options: &[(T, &str)], locked: &[&str]) -> bool {
+    segmented_fill_strike(ui, value, options, &[], locked, 10.0, SEG_ACTIVE(), false, false).0
+}
+
 /// [`segmented_tips`] across the full row width (the spare width shared by the segments): a choice of a card that
 /// stands among full-width menus and fields.
 pub fn segmented_tips_full<T: PartialEq + Clone>(ui: &mut egui::Ui, value: &mut T, options: &[(T, &str)], tips: &[&str], pad: f32) -> bool {
@@ -2317,6 +2323,12 @@ fn segmented_fill<T: PartialEq + Clone>(ui: &mut egui::Ui, value: &mut T, option
 
 /// [`segmented_fill`] that also returns the rect of the whole choice.
 fn segmented_fill_rect<T: PartialEq + Clone>(ui: &mut egui::Ui, value: &mut T, options: &[(T, &str)], tips: &[&str], locked: &[&str], pad: f32, active_fill: Color32, stretch: bool) -> (bool, egui::Rect) {
+    segmented_fill_strike(ui, value, options, tips, locked, pad, active_fill, stretch, true)
+}
+
+/// `strike`: locked segments are struck through, otherwise only grey.
+#[allow(clippy::too_many_arguments)]
+fn segmented_fill_strike<T: PartialEq + Clone>(ui: &mut egui::Ui, value: &mut T, options: &[(T, &str)], tips: &[&str], locked: &[&str], pad: f32, active_fill: Color32, stretch: bool, strike: bool) -> (bool, egui::Rect) {
     let font = egui::TextStyle::Button.resolve(ui.style());
     let h = CONTROL_H;
     let text_w: Vec<f32> = options.iter().map(|(_, l)| ui.painter().layout_no_wrap(crate::tr(l).to_string(), font.clone(), TEXT()).size().x).collect();
@@ -2367,7 +2379,7 @@ fn segmented_fill_rect<T: PartialEq + Clone>(ui: &mut egui::Ui, value: &mut T, o
         };
         let gsize = galley.size();
         painter.with_clip_rect(seg.shrink(1.0)).galley(seg.center() - gsize / 2.0, galley, color);
-        if lock.is_some() {
+        if lock.is_some() && strike {
             // struck through: colour never carries the meaning alone
             let y = seg.center().y;
             painter.hline((seg.center().x - gsize.x / 2.0 - 1.0)..=(seg.center().x + gsize.x / 2.0 + 1.0), y, Stroke::new(1.0, color));
@@ -2725,6 +2737,27 @@ pub fn tool_rail_button_labeled_marker(ui: &mut egui::Ui, icon: Icon, label: Opt
     resp
 }
 
+/// Rail button that switches something on and off (no tray, no area): bright while on, never the blue of a tool.
+pub fn rail_switch_button(ui: &mut egui::Ui, icon: Icon, label: Option<&str>, on: bool) -> egui::Response {
+    let size = if label.is_some() { egui::vec2(crate::rail_labels::width() - (RAIL_W - RAIL_BUTTON.x), RAIL_BUTTON.y) } else { RAIL_BUTTON };
+    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+    let hover = resp.hovered();
+    let fill = if hover { HOVER_FILL() } else if on { ICON_BTN_ON() } else { Color32::TRANSPARENT };
+    let fg = if on || hover { TEXT_STRONG() } else { TEXT_DIM() };
+    let painter = ui.painter();
+    painter.rect_filled(rect, RADIUS_INNER, fill);
+    let cell = egui::Rect::from_min_size(rect.min, RAIL_BUTTON);
+    paint_icon(painter, egui::Rect::from_center_size(cell.center(), egui::vec2(20.0, 20.0)), icon, fg);
+    if let Some(text) = label {
+        let g = painter.layout_no_wrap(crate::tr(text).to_string(), egui::TextStyle::Button.resolve(ui.style()), fg);
+        painter.galley(egui::pos2(cell.right() + 2.0, rect.center().y - g.size().y / 2.0), g, fg);
+    }
+    if resp.has_focus() {
+        painter.rect_stroke(rect, RADIUS_INNER, Stroke::new(1.5, ACCENT()), egui::StrokeKind::Inside);
+    }
+    resp
+}
+
 /// Category header in the edit panel ("Light & Color", "Details" …): a band across the width,
 /// followed by the sections of the category.
 pub fn category(ui: &mut egui::Ui, text: &str) {
@@ -2911,7 +2944,7 @@ fn kv_key_column(ui: &egui::Ui, key_w: f32, width: f32) -> f32 {
 
 /// A metadata row: the label left-aligned in small spaced capitals, dimmed, in a column as wide as the longest label of
 /// the group (at least 96, design 1.7), the value left-aligned after a fixed gap – one clear axis. Paths are shortened at the start, other long
-/// values in the middle; values made of parts ("1/50 s · f/2,8 · ISO 400") wrap at their separators instead. The full
+/// values in the middle; values made of parts ("1/50 s · f/2,8 · ISO 400") wrap at their separators instead, a capture time at its spaces. The full
 /// text as tooltip only where something is cut, plus "Kopieren" in the context menu.
 /// Returns the value response, so callers can attach an action to it.
 pub fn kv_row(ui: &mut egui::Ui, key: &str, value: &str, clickable: bool) -> egui::Response {
@@ -2945,7 +2978,9 @@ pub fn kv_row_menu(ui: &mut egui::Ui, key: &str, value: &str, clickable: bool, t
     let path = value.contains('/') && !value.contains(" · ") || value.contains('\\');
     let file_name = clickable || key == crate::tr("Dateiname");
     let fits = fits_width(ui, value, value_width);
-    let wrap = !fits && !path && !file_name && value.contains(" · ");
+    // date, time and zone: shortened in the middle, the zone would read as the time of day
+    let moment = key == crate::tr("Aufnahme");
+    let wrap = !fits && !path && !file_name && (moment || value.contains(" · "));
     let display = if fits || wrap {
         value.to_owned()
     } else if path {
@@ -4263,6 +4298,8 @@ pub enum Icon {
     XCircle,
     /// Zoom: fit the photo
     FrameCorners,
+    /// Phosphor "picture-in-picture": the navigator (small frame in the corner of the photo)
+    Navigator,
     /// Pin of the histogram at the top of the Edit trays
     PushPin,
     /// Retouch tool of the rail
@@ -4288,6 +4325,8 @@ pub enum Icon {
     ArrowsInLineH,
     /// "Reset all settings" in the footer of the editing trays
     ArrowArcLeft,
+    /// its mirror image: redo beside undo
+    ArrowArcRight,
     /// Slideshow bar
     CaretLeft,
     Play,
@@ -4300,6 +4339,8 @@ pub enum Icon {
     Question,
     /// Edit panel: paste settings, grip of a section, detach / put back a section
     Clipboard,
+    /// templates of the metadata
+    Tag,
     /// Masks: tiles of the scene classes
     Tree,
     Waves,
@@ -4324,6 +4365,10 @@ pub enum Icon {
     ListNumbers,
     /// Phosphor "pulse": the activity status of the top bar while nothing runs (`activity.rs`)
     Pulse,
+    /// Photo menu: into a collection, commands on the file, to the trash
+    FolderPlus,
+    File,
+    Trash,
 }
 
 impl Icon {
@@ -4411,6 +4456,7 @@ impl Icon {
             Icon::CircleDashed => '\u{e602}',
             Icon::XCircle => '\u{e4f8}',
             Icon::FrameCorners => '\u{e626}',
+            Icon::Navigator => '\u{e64c}',
             Icon::PushPin => '\u{e3e2}',
             Icon::Bandaids => '\u{e0b2}',
             Icon::Eye => '\u{e220}',
@@ -4428,6 +4474,9 @@ impl Icon {
             Icon::Car => '\u{e112}',
             Icon::TShirt => '\u{e670}',
             Icon::Pulse => '\u{e000}',
+            Icon::FolderPlus => '\u{e258}',
+            Icon::File => '\u{e230}',
+            Icon::Trash => '\u{e4a6}',
             Icon::DotsThreeVertical => '\u{e208}',
             Icon::Plus => '\u{e3d4}',
             Icon::Intersect => '\u{e2d2}',
@@ -4442,6 +4491,7 @@ impl Icon {
             Icon::ArrowsOutLineH => '\u{e534}',
             Icon::ArrowsInLineH => '\u{e530}',
             Icon::ArrowArcLeft => '\u{e014}',
+            Icon::ArrowArcRight => '\u{e016}',
             Icon::CaretLeft => '\u{e138}',
             Icon::Play => '\u{e3d0}',
             Icon::Pause => '\u{e39e}',
@@ -4450,6 +4500,7 @@ impl Icon {
             Icon::CaretRight => '\u{e13a}',
             Icon::Folder => '\u{e24a}',
             Icon::Question => '\u{e3e8}',
+            Icon::Tag => '\u{e478}',
             Icon::Clipboard => '\u{e198}',
             Icon::DotsSixVertical => '\u{e1fc}',
             Icon::ArrowSquareOut => '\u{e5de}',
@@ -6564,20 +6615,28 @@ pub fn menu_item_icon_hint(ui: &mut egui::Ui, icon: Icon, text: &str, hint: &str
 /// A menu entry that switches something on and off: a tick before the text while on (the column stays when off, so
 /// the texts of the menu stand flush). Returns: clicked (the caller switches).
 pub fn menu_item_check(ui: &mut egui::Ui, text: &str, on: bool) -> bool {
-    let font = egui::TextStyle::Button.resolve(ui.style());
-    let mut job = egui::text::LayoutJob::default();
-    let tick = if on { TEXT() } else { Color32::TRANSPARENT };
-    job.append(&Icon::Check.glyph().to_string(), 0.0, egui::TextFormat { font_id: icon_font(font.size + 1.0), color: tick, valign: egui::Align::Center, ..Default::default() });
-    job.append(text, 8.0, egui::TextFormat { font_id: font, color: Color32::PLACEHOLDER, valign: egui::Align::Center, ..Default::default() });
-    let clicked = ui.add(egui::Button::new(job)).clicked();
+    let clicked = menu_tick(ui, text, "", on, true).clicked();
     if clicked {
         ui.close();
     }
     clicked
 }
 
+/// [`menu_item_check`] that leaves the menu open, for menus with several ticks; `hint` stands dim after the text.
+pub fn menu_tick(ui: &mut egui::Ui, text: &str, hint: &str, on: bool, enabled: bool) -> egui::Response {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let mut job = egui::text::LayoutJob::default();
+    let tick = if on { TEXT() } else { Color32::TRANSPARENT };
+    job.append(&Icon::Check.glyph().to_string(), 0.0, egui::TextFormat { font_id: icon_font(font.size + 1.0), color: tick, valign: egui::Align::Center, ..Default::default() });
+    job.append(text, 8.0, egui::TextFormat { font_id: font.clone(), color: Color32::PLACEHOLDER, valign: egui::Align::Center, ..Default::default() });
+    if !hint.is_empty() {
+        job.append(hint, 16.0, egui::TextFormat { font_id: font, color: TEXT_DIM(), valign: egui::Align::Center, ..Default::default() });
+    }
+    ui.add_enabled(enabled, egui::Button::new(job))
+}
+
 /// From this many entries a list menu ([`list_menu`]) shows a search field at its top.
-pub const LIST_MENU_SEARCH_FROM: usize = 15;
+const LIST_MENU_SEARCH_FROM: usize = 15;
 
 /// Filter state of a [`list_menu`] for one frame: which entries to show and whether Enter picks the first one.
 pub struct ListFilter {
@@ -6629,7 +6688,10 @@ pub fn list_menu<R>(ui: &mut egui::Ui, id: impl std::hash::Hash + std::fmt::Debu
     }
     // the window height minus room for the menu's own position and the search field
     let max_h = (ui.ctx().content_rect().height() - 120.0).max(120.0);
-    egui::ScrollArea::vertical().id_salt(id.with("scroll")).max_height(max_h).show(ui, |ui| add(ui, &filter)).inner
+    // The popup is measured in an invisible pass, where a low row in `ui.horizontal` (small text, a heading) counts less
+    // than it takes when shown. A scroll area keeps to the height it is offered, so the last entries stayed below the
+    // edge; with a minimum it takes what its content needs (it still shrinks to a short list).
+    egui::ScrollArea::vertical().id_salt(id.with("scroll")).max_height(max_h).min_scrolled_height(max_h).show(ui, |ui| add(ui, &filter)).inner
 }
 
 /// [`menu_item`] that, while disabled, tells why: `why` as a tooltip after the usual delay ([`hover_tip`]). Enabled
@@ -6962,6 +7024,8 @@ mod contrast_tests {
                 for (n, c) in [("STATE_OK", STATE_OK()), ("STATE_WARN", STATE_WARN()), ("STATE_ERROR", STATE_ERROR())] {
                     checks.push((format!("{n} / PANEL+WINDOW (text)"), ratio(c, PANEL()).min(ratio(c, WINDOW())), 4.5));
                 }
+                // "In den Papierkorb …" of the photo menu under the pointer
+                checks.push(("STATE_ERROR / HOVER_FILL (text)".into(), ratio(STATE_ERROR(), HOVER_FILL()), 3.0));
                 // the quiet ✓ of a history row (STATE_OK at 85 %, blended over the ground) as a secondary mark
                 for (bg_name, bg) in [("PANEL", PANEL()), ("WINDOW", WINDOW()), ("HOVER_FILL", HOVER_FILL()), ("ICON_BTN_ON", ICON_BTN_ON()), ("CARD_FILL", CARD_FILL())] {
                     let c = history_row::mark_ok_color();

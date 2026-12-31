@@ -73,6 +73,9 @@ pub fn harmonize_exif(frames: &mut [Frame]) -> bool {
     true
 }
 
+/// Share of the white from which a sample counts as clipped.
+const NOMINAL: f32 = 0.97;
+
 /// Clip level per channel: the per-channel maximum of the mosaic counts as saturation when at least 1/10 000 of that
 /// channel's samples lie within 1 % below it (a pile-up at the top, idea from HDRMerge), ×0.97; otherwise the nominal
 /// white (0.97).
@@ -104,11 +107,44 @@ pub fn clip_levels(norm: &[f32], w: usize, color_at: &(dyn Fn(usize, usize) -> u
             n
         })
         .reduce(|| [0; 6], |a, b| std::array::from_fn(|i| a[i] + b[i]));
-    std::array::from_fn(|c| if cnt[c] * 10000 >= cnt[c + 3] && tops[c] > 0.3 { 0.97 * tops[c].min(1.0) } else { 0.97 })
+    std::array::from_fn(|c| if cnt[c] * 10000 >= cnt[c + 3] && tops[c] > 0.3 { NOMINAL * tops[c].min(1.0) } else { NOMINAL })
+}
+
+/// The frame with the clip levels that a pile-up proves: [`clip_levels`] also takes the top of a bright, even area out of
+/// focus for one, whose green is then lifted as if it were blown. Here the samples within 1 % below the maximum have to
+/// lie [`PILE_JUMP`] times closer together than those in the 2 % below, otherwise the nominal white counts. (Exposure
+/// brackets keep the plain rule: their results stay the same to the bit.)
+pub fn proven_clip(f: Frame) -> Frame {
+    if f.planar.is_some() || f.clip == [NOMINAL; 3] {
+        return f;
+    }
+    let near = f
+        .mosaic
+        .par_chunks(f.w)
+        .enumerate()
+        .map(|(y, row)| {
+            let mut n = [[0usize; 2]; 3];
+            for (x, v) in row.iter().enumerate() {
+                let c = f.color_at(x, y);
+                let top = f.clip[c] / NOMINAL;
+                if *v >= 0.97 * top {
+                    n[c][(*v >= 0.99 * top) as usize] += 1;
+                }
+            }
+            n
+        })
+        .reduce(|| [[0; 2]; 3], |a, b| std::array::from_fn(|c| std::array::from_fn(|k| a[c][k] + b[c][k])));
+    let clip = std::array::from_fn(|c| if near[c][1] as f32 >= PILE_JUMP * near[c][0] as f32 / 2.0 { f.clip[c] } else { NOMINAL });
+    if clip == f.clip { f } else { with_clip(f.path, f.info, f.mosaic, f.pattern, clip) }
 }
 
 /// Load one RAW frame. Only mosaic sensors (Bayer, X-Trans) are supported; other files fail with a clear error.
 pub fn load(path: &Path) -> Result<Frame, Error> {
+    of_file(path, &open(path)?)
+}
+
+/// The file `path`, decoded, when it has a mosaic.
+pub fn open(path: &Path) -> Result<RawFile, Error> {
     let f = RawFile::open(path).map_err(|e| match e {
         raw::Error::Unsupported(why) => Error::Unsupported { path: path.to_path_buf(), why },
         e => Error::Read { path: path.to_path_buf(), why: e.to_string() },
@@ -116,18 +152,25 @@ pub fn load(path: &Path) -> Result<Frame, Error> {
     if f.info.fuji_rotated || !matches!(f.info.sensor, Sensor::Bayer | Sensor::XTrans) {
         return Err(Error::Unsupported { path: path.to_path_buf(), why: "no Bayer or X-Trans mosaic".into() });
     }
+    Ok(f)
+}
+
+/// The frame of a decoded file.
+pub fn of_file(path: &Path, f: &RawFile) -> Result<Frame, Error> {
     let (norm, pattern) = f.mosaic_normalized().map_err(|e| Error::Read { path: path.to_path_buf(), why: e.to_string() })?;
-    let info = f.info.clone();
-    drop(f);
-    Ok(from_mosaic(path.to_path_buf(), info, norm, pattern))
+    Ok(from_mosaic(path.to_path_buf(), f.info.clone(), norm, pattern))
 }
 
 /// Build a frame from an already normalised mosaic (tests, synthetic brackets).
 pub fn from_mosaic(path: PathBuf, info: raw::Info, norm: Vec<f32>, pattern: [[u8; 6]; 6]) -> Frame {
+    let clip = clip_levels(&norm, info.width, &|x, y| pattern[y % 6][x % 6] as usize);
+    with_clip(path, info, norm, pattern, clip)
+}
+
+fn with_clip(path: PathBuf, info: raw::Info, norm: Vec<f32>, pattern: [[u8; 6]; 6], clip: [f32; 3]) -> Frame {
     let (w, h) = (info.width, info.height);
     let pf = if info.sensor == Sensor::XTrans { 3 } else { 2 };
     let col = |x: usize, y: usize| pattern[y % 6][x % 6] as usize;
-    let clip = clip_levels(&norm, w, &col);
     let (pw, ph) = (w / pf, h / pf);
     let mut g = vec![0f32; pw * ph];
     let mut mx = vec![0f32; pw * ph];
@@ -254,7 +297,7 @@ pub fn from_planar(path: PathBuf, info: raw::Info, rgb: Vec<[f32; 3]>, w: usize,
 
 /// Check that the frames belong together (same camera, same sensor size and pattern).
 pub fn check_compatible(frames: &[Frame]) -> Result<(), Error> {
-    let Some(a) = frames.first() else { return Err(Error::TooFewFrames(0)) };
+    let Some(a) = frames.first() else { return Err(Error::TooFewFrames { n: 0, min: 1 }) };
     for f in &frames[1..] {
         if f.info.sensor != a.info.sensor || (f.w, f.h) != (a.w, a.h) || f.pattern != a.pattern || f.info.model != a.info.model {
             return Err(Error::Mismatch { path: f.path.clone() });

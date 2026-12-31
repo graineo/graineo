@@ -141,9 +141,24 @@ impl App {
         }
     }
 
+    /// A global fach (Look, History …) beside the rail of the darkroom or the merge area.
+    pub(crate) fn area_global_fach(&mut self, ui: &mut egui::Ui, tool: crate::workspace::ToolTab) {
+        let full = ui.available_rect_before_wrap();
+        ui.allocate_rect(full, egui::Sense::hover());
+        let parts = zones::layout(ui.ctx(), Side::Left, full);
+        for (i, z) in parts.iter().enumerate().skip(1) {
+            zones::zone_surface(ui, Side::Left, i, *z);
+        }
+        zones::register(Side::Left, 0, parts[0], parts[0], ui.layer_id());
+        let mut actions = Vec::new();
+        ui.scope_builder(egui::UiBuilder::new().max_rect(parts[0]).layout(egui::Layout::top_down(egui::Align::Min)), |ui| {
+            actions = lr::bounded(ui, |ui| self.tool_tray(ui, Side::Left, tool));
+        });
+        self.library_actions(actions);
+    }
+
     /// The fach beside the rail: the home fach FILMLABOR, or the global tray chosen in the rail.
     fn darkroom_left_fach(&mut self, ui: &mut egui::Ui) {
-        let ctx = ui.ctx().clone();
         // 1.7: while a folder is viewed (⌘O) its block stands as a surface of its own above the fach
         if self.lib.open_viewed_folder().is_some() {
             // the same card as in Photos (left_host.rs), with the scroll bar's band (right) left free, so the left edge of the
@@ -155,22 +170,11 @@ impl App {
             ui.advance_cursor_after_rect(card_ui.min_rect());
             ui.add_space(crate::sections::card::gap());
         }
-        let full = ui.available_rect_before_wrap();
-        ui.allocate_rect(full, egui::Sense::hover());
         match self.placement.view(self.area_view()).left_tool() {
-            Some(tool) => {
-                let parts = zones::layout(&ctx, Side::Left, full);
-                for (i, z) in parts.iter().enumerate().skip(1) {
-                    zones::zone_surface(ui, Side::Left, i, *z);
-                }
-                zones::register(Side::Left, 0, parts[0], parts[0], ui.layer_id());
-                let mut actions = Vec::new();
-                ui.scope_builder(egui::UiBuilder::new().max_rect(parts[0]).layout(egui::Layout::top_down(egui::Align::Min)), |ui| {
-                    actions = lr::bounded(ui, |ui| self.tool_tray(ui, Side::Left, tool));
-                });
-                self.library_actions(actions);
-            }
+            Some(tool) => self.area_global_fach(ui, tool),
             None => {
+                let full = ui.available_rect_before_wrap();
+                ui.allocate_rect(full, egui::Sense::hover());
                 ui.scope_builder(egui::UiBuilder::new().max_rect(full).layout(egui::Layout::top_down(egui::Align::Min)), |ui| self.darkroom_home(ui));
             }
         }
@@ -516,7 +520,7 @@ impl App {
             let f = &mut self.entries[index].settings.film;
             let active = f.is_active();
             lr::locked(ui, (!active).then_some(crate::tr("Kein Film gewählt.")), |ui| {
-                crate::darkroom::slider(ui, "Abzughelligkeit", &mut f.print_exposure, -2.0..=2.0, 0.0, 0.05);
+                crate::darkroom::slider(ui, "Abzugbelichtung", &mut f.print_exposure, -2.0..=2.0, 0.0, 0.05);
                 if color {
                     crate::darkroom::slider(ui, "Abzug wärmer", &mut f.print_warmth, -1.0..=1.0, 0.0, 0.01);
                 }

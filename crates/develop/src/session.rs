@@ -10,6 +10,7 @@ use x3f::{PropList, RawImage, X3fFile};
 
 use crate::denoise::{self, DenoiseSliders};
 use crate::sigma_out_gpu::{settled, OnCard};
+use pools::compute_path::{on_processor, Cause};
 use crate::{defects, linearize, linearize_scaled, render, Calibration, Linear, Rgb16, Settings, View};
 
 pub struct Session {
@@ -597,72 +598,71 @@ impl Session {
         self.spp_snapshot().filter(|b| b.fits(s))
     }
 
-    fn render_spp(&self, s: &Settings, region: Option<[usize; 4]>) -> Option<Rgb16> {
+    /// The exact base a rendering with these (effective) settings starts from. `None`: its picture is the own pipeline's
+    /// (noise reduction off, an inspection view, a damaged file whose rescued part has no base). A base that is missing
+    /// is an error, never a reason for the quick development. `make`: it is computed (seconds); a crop does not.
+    fn base_for(&self, s: &Settings, make: bool) -> Result<Option<std::sync::Arc<SppBase>>, String> {
         if !Self::uses_spp(s) || s.view != View::Developed {
-            return None;
+            return Ok(None);
         }
-        // Crops (interactive) never compute the SPP base themselves; that takes seconds. They only use it if it
-        // already exists; the base comes from the background job. Full output (export) computes it.
-        let base = if region.is_some() { self.fitting_base(s)? } else { self.ensure_spp(s).ok()? };
-        Some(render_from_spp(&self.cal, &base, s, region))
+        let base = if make { self.ensure_spp(s) } else { self.fitting_base(s).ok_or_else(|| BASE_MISSING.to_string()) };
+        match base {
+            Ok(b) => Ok(Some(b)),
+            Err(_) if self.damage.is_some() => Ok(None),
+            Err(e) => Err(e),
+        }
     }
 
     /// Develop at full resolution, with Sigma's exact base if the settings allow it (Sigma's integer tone and gamma
-    /// tables, as the reference output).
-    pub fn render_full(&mut self, s: &Settings) -> Rgb16 {
+    /// tables, as the reference output). An error when that base cannot be made.
+    pub fn render_full(&mut self, s: &Settings) -> Result<Rgb16, String> {
         self.render_full_with(s, false)
     }
 
     /// Like [`Self::render_full`], but with true 16-bit gradations on either pipeline (tone curve interpolated between
     /// its table entries, see [`crate::render_fine`]); for 16-bit exports. Differs from the table output by at most
     /// about 0.2 of an 8-bit step.
-    pub fn render_full_fine(&mut self, s: &Settings) -> Rgb16 {
+    pub fn render_full_fine(&mut self, s: &Settings) -> Result<Rgb16, String> {
         self.render_full_with(s, true)
     }
 
     /// [`Self::render_full`] with crop, rotation and perspective applied ([`crate::geometry::apply`]), as exports and
     /// large previews need it. From Sigma's base on the card the whole chain base → output → look → geometry runs there
     /// with one read back.
-    pub fn render_full_cropped(&mut self, s: &Settings) -> Rgb16 {
+    pub fn render_full_cropped(&mut self, s: &Settings) -> Result<Rgb16, String> {
         self.render_full_cropped_with(s, false)
     }
 
     /// [`Self::render_full_fine`] with the geometry applied (see [`Self::render_full_cropped`]).
-    pub fn render_full_fine_cropped(&mut self, s: &Settings) -> Rgb16 {
+    pub fn render_full_fine_cropped(&mut self, s: &Settings) -> Result<Rgb16, String> {
         self.render_full_cropped_with(s, true)
     }
 
-    fn render_full_cropped_with(&mut self, s: &Settings, fine: bool) -> Rgb16 {
+    fn render_full_cropped_with(&mut self, s: &Settings, fine: bool) -> Result<Rgb16, String> {
         let [w, h] = self.size();
         let frame = crate::geometry::Frame::from_settings(s, w, h, self.cal.orientation);
         if frame.is_identity() {
             return self.render_full_with(s, fine);
         }
         let crop = crate::geometry_gpu::Crop { frame };
-        let (img, cropped) = self.render_full_then(s, fine, Some(&crop));
-        if cropped {
-            img
-        } else {
-            crate::geometry::apply(img, s, self.cal.orientation)
-        }
+        let (img, cropped) = self.render_full_then(s, fine, Some(&crop))?;
+        Ok(if cropped { img } else { crate::geometry::apply(img, s, self.cal.orientation) })
     }
 
-    fn render_full_with(&mut self, s: &Settings, fine: bool) -> Rgb16 {
-        self.render_full_then(s, fine, None).0
+    fn render_full_with(&mut self, s: &Settings, fine: bool) -> Result<Rgb16, String> {
+        self.render_full_then(s, fine, None).map(|(img, _)| img)
     }
 
     /// The whole image, followed by `tail` on the card when the image is there anyway; the flag says whether `tail`
     /// was applied.
-    fn render_full_then(&mut self, s: &Settings, fine: bool, tail: Option<&dyn pools::GpuStage>) -> (Rgb16, bool) {
+    fn render_full_then(&mut self, s: &Settings, fine: bool, tail: Option<&dyn pools::GpuStage>) -> Result<(Rgb16, bool), String> {
         let s = &*s.effective();
-        // as `render_spp` for the whole image: export computes a missing base
-        let base = (Self::uses_spp(s) && s.view == View::Developed).then(|| self.ensure_spp(s).ok()).flatten();
         let [w, h] = self.size();
-        if let Some(b) = &base {
+        if let Some(b) = &self.base_for(s, true)? {
             let geo = crate::look::Geo { camera: self.cal.orientation, detail: detail_spp(&self.cal, b, s), ..crate::look::Geo::full(w, h) };
-            return spp_with_look_then(&self.cal, b, s, None, fine, geo, tail);
+            return Ok(spp_with_look_then(&self.cal, b, s, None, fine, geo, tail));
         }
-        self.own_with_look(s, None, fine, tail)
+        Ok(self.own_with_look(s, None, fine, tail))
     }
 
     /// Sharpening statistics of this photo for a rendering with the own pipeline ([`crate::detail_stats`]): measured
@@ -681,14 +681,15 @@ impl Session {
     fn own_with_look(&mut self, s: &Settings, region: Option<[usize; 4]>, fine: bool, tail: Option<&dyn pools::GpuStage>) -> (Rgb16, bool) {
         let geo = self.own_geo(s, region);
         let cal = self.cal.clone();
-        let card = one_rendering(&cal, s).and_then(|()| {
+        let card = || one_rendering(&cal, s).and_then(|()| {
             let (lin, map) = self.own_layers(s);
             let out = crate::own_output(lin, region, &cal, s, map, fine)?;
             crate::look::apply_resident_then(&out, s, geo, tail).ok_or(NOT_READ)
         });
-        if let Some(done) = settled(card) {
-            return done;
-        }
+        let step = match settled(card) {
+            Ok(done) => return done,
+            Err(step) => step,
+        };
         let mut img = match region {
             None => self.render_full_own_base(s, fine),
             Some(r) => {
@@ -696,6 +697,7 @@ impl Session {
                 crate::profile::mix(s, n.as_ref(), |t| self.render_region_own(t, r))
             }
         };
+        drop(step);
         crate::look::apply(&mut img, s, geo);
         (img, false)
     }
@@ -704,13 +706,14 @@ impl Session {
     fn own_wide_with_look(&mut self, s: &Settings, region: Option<[usize; 4]>, fine: bool) -> Result<Linear, String> {
         let geo = self.own_geo(s, region);
         let cal = self.cal.clone();
-        let card = one_rendering(&cal, s).and_then(|()| {
+        let card = || one_rendering(&cal, s).and_then(|()| {
             let (lin, map) = self.own_layers(s);
             wide_look(&crate::own_output_wide(lin, region, &cal, s, map, fine)?, s, geo)
         });
-        if let Some(img) = settled(card) {
-            return Ok(img);
-        }
+        let step = match settled(card) {
+            Ok(img) => return Ok(img),
+            Err(step) => step,
+        };
         let n = crate::profile::neutral(&cal, s);
         let mut img = crate::profile::mix_f32(s, n.as_ref(), |t| {
             let (lin, map) = self.own_layers(t);
@@ -722,6 +725,7 @@ impl Session {
                 }
             }
         });
+        drop(step);
         crate::look::wide::apply(&mut img.data, img.width, img.height, s, geo)?;
         Ok(img)
     }
@@ -768,16 +772,16 @@ impl Session {
         if s.view != View::Developed || s.film.is_active() || self.cal.is_classic() {
             return Ok(None);
         }
-        if !(spp && Self::uses_spp(s)) {
+        let Some(base) = (if spp { self.base_for(s, true)? } else { None }) else {
             return self.own_wide_with_look(s, None, true).map(Some);
-        }
-        let base = self.ensure_spp(s)?;
+        };
         let cal = self.cal.clone();
         let [w, h] = size_of(&cal);
         let geo = crate::look::Geo { camera: cal.orientation, detail: detail_spp(&cal, &base, s), ..crate::look::Geo::full(w, h) };
-        if let Some(img) = settled(wide_on_card(&cal, &base, s, None, true, geo)) {
-            return Ok(Some(img));
-        }
+        let step = match settled(|| wide_on_card(&cal, &base, s, None, true, geo)) {
+            Ok(img) => return Ok(Some(img)),
+            Err(step) => step,
+        };
         let m = base.matrix(&cal);
         let fill = (s.fill_light != 0.0).then(|| base.fill_map());
         base.ensure_fog(s);
@@ -785,6 +789,7 @@ impl Session {
         let toneq = base.toneq(&cal, s);
         let n = crate::profile::neutral(&cal, s);
         let mut img = crate::profile::mix_f32(s, n.as_ref(), |t| crate::render_counts_wide_fine_with_haze(&base.counts, &cal, t, &m, fill, haze.map(|h| &**h), toneq.as_ref()));
+        drop(step);
         // whole image: its own size (a binned base is smaller than the image area)
         let (w, h) = (img.width, img.height);
         crate::look::wide::apply(&mut img.data, w, h, s, crate::look::Geo { full_w: w, full_h: h, ..geo })?;
@@ -792,8 +797,8 @@ impl Session {
     }
 
     /// Wide-gamut display: a crop at full resolution (x, y, w, h in image pixels) like [`Self::render_region`],
-    /// as extended sRGB-encoded floats (see [`Self::render_full_wide`]); Sigma's base only if it already exists
-    /// (as for crops). `None` where there is no wide output (film, monochrome, Classic, local adjustments: those
+    /// as extended sRGB-encoded floats (see [`Self::render_full_wide`]); an error while Sigma's base is
+    /// missing (as for crops). `None` where there is no wide output (film, monochrome, Classic, local adjustments: those
     /// need the whole image).
     pub fn render_region_wide(&mut self, s: &Settings, region: [usize; 4]) -> Result<Option<Linear>, String> {
         if crate::local::active(s) {
@@ -810,21 +815,24 @@ impl Session {
         if !wide_display_possible(&self.cal, s) {
             return Ok(None);
         }
-        if Self::uses_spp(s) {
-            if let Some(base) = self.fitting_base(s) {
-                return Ok(wide_from_base(&self.cal, &base, s, Some(region)));
-            }
+        if let Some(base) = self.base_for(s, false)? {
+            return Ok(wide_from_base(&self.cal, &base, s, Some(region)));
         }
         self.own_wide_with_look(s, Some(region), false).map(Some)
+    }
+
+    /// The shooting data for the header of a file.
+    pub fn shot_info(&self) -> crate::dng::ShotInfo {
+        crate::dng::ShotInfo::from_props(&self.props, &self.cal.camera)
     }
 
     /// Scene-linear image for floating-point exports: linear sRGB primaries, middle grey 0.184,
     /// unclipped (before Sigma's tone curve; the look stage and film simulation are display-referred
     /// and not part of it). From Sigma's base when `spp` and the settings use it.
     pub fn render_full_scene(&mut self, s: &Settings, spp: bool) -> Result<Linear, String> {
+        let _step = on_processor(pools::Stage::SigmaOut, Some(Cause::Planned("linear picture of the scene (gain map, float files)")));
         let s = &*s.effective();
-        if spp && Self::uses_spp(s) && s.view == View::Developed {
-            let base = self.ensure_spp(s)?;
+        if let Some(base) = if spp { self.base_for(s, true)? } else { None } {
             let cal = self.cal.clone();
             let m = base.matrix(&cal);
             let fill = (s.fill_light != 0.0).then(|| base.fill_map());
@@ -880,14 +888,15 @@ impl Session {
 
     /// Grain loupe: upscale before the film computation; 100 % keeps the existing path.
     pub fn render_grain_region(&mut self, s: &Settings, region: [usize;4], factor: usize) -> Result<Rgb16,String> {
-        if factor<=1 || !s.film.is_active() || crate::local::active(s) {return Ok(self.render_region(s,region));}
+        if factor<=1 || !s.film.is_active() || crate::local::active(s) {return self.render_region(s,region);}
         let s=&*s.effective();let [fw,fh]=self.size();
         let [x,y,w,h]=region;let x=x.min(fw-1);let y=y.min(fh-1);let w=w.max(1).min(fw-x);let h=h.max(1).min(fh-y);
         let m=crate::film::margin(&s.film,fw,fh);let ex=x.saturating_sub(m);let ey=y.saturating_sub(m);let ew=(x+w+m).min(fw)-ex;let eh=(y+h+m).min(fh)-ey;
         let r=[ex,ey,ew,eh];
-        if let Some(b) = self.fitting_base(s) {
+        if let Some(b) = self.base_for(s, false)? {
             return grain_region_from_base(&self.cal, &b, s, region, factor);
         }
+        let _step = on_processor(pools::Stage::SigmaOut, Some(GRAIN_LOUPE));
         let scene={
             if s.fill_light!=0.0{self.fill_map(s);}else{self.linear(s);}
             attach_haze(&mut self.current.as_mut().unwrap().1, s);
@@ -900,7 +909,8 @@ impl Session {
         let mut img=crate::film::develop(&scene,&crate::analog::film_settings(&self.cal,s),geo)?;
         if s.profile_amount<1.0 {
             let mut n=s.clone();n.film.active=false;n.profile_amount=1.0;
-            let base=self.render_region_base(&n,r);
+            let neutral=crate::profile::neutral(&self.cal,&n);
+            let base=crate::profile::mix(&n,neutral.as_ref(),|t|self.render_region_own(t,r));
             let linear=Linear{ mono: false, haze: None, toneq: None, fog: None, highlights: None,width:base.width,height:base.height,data:base.data.iter().map(|&v|v as f32).collect(),detail:None};
             let up=crate::grain_detail::upscale(&linear,factor)?;
             let base=Rgb16{width:up.width,height:up.height,data:up.data.iter().map(|&v|v.round() as u16).collect()};
@@ -911,12 +921,13 @@ impl Session {
     }
 
     /// Develop a crop at full resolution (x, y, width, height in image pixels).
-    /// Fill Light uses the map of the whole image so that the crop matches the full view.
-    pub fn render_region(&mut self, s: &Settings, region: [usize; 4]) -> Rgb16 {
+    /// Fill Light uses the map of the whole image so that the crop matches the full view. A crop never computes Sigma's
+    /// base (that takes seconds): while it is missing this is an error, not the picture of the quick development.
+    pub fn render_region(&mut self, s: &Settings, region: [usize; 4]) -> Result<Rgb16, String> {
         // retouching: its sources can lie anywhere, the whole image
         if crate::local::active(s) && !crate::local::region_possible(s) {
-            let full = self.render_full(s);
-            return crate::local::crop(&full, region);
+            let full = self.render_full(s)?;
+            return Ok(crate::local::crop(&full, region));
         }
         // the crop plus the reach of every stage with a neighbourhood ([`crate::region::margin`]), cut off afterwards
         let size = self.size();
@@ -925,27 +936,18 @@ impl Session {
             return self.render_region_plain(s, region);
         }
         let r = crate::local::expand(region, m, size);
-        let img = self.render_region_plain(s, r);
-        crate::local::crop(&img, [region[0] - r[0], region[1] - r[1], region[2], region[3]])
+        let img = self.render_region_plain(s, r)?;
+        Ok(crate::local::crop(&img, [region[0] - r[0], region[1] - r[1], region[2], region[3]]))
     }
 
-    fn render_region_plain(&mut self, s: &Settings, region: [usize; 4]) -> Rgb16 {
+    fn render_region_plain(&mut self, s: &Settings, region: [usize; 4]) -> Result<Rgb16, String> {
         let s = &*s.effective();
         let [w, h] = self.size();
-        // as `render_region_base`, with the statistics of the path taken
         let geo = crate::look::Geo { full_w: w, full_h: h, off_x: region[0], off_y: region[1], scale: 1.0, camera: self.cal.orientation, detail: None };
-        if let Some(b) = self.fitting_base(s) {
-            return spp_with_look(&self.cal, &b, s, Some(region), false, crate::look::Geo { detail: detail_spp(&self.cal, &b, s), ..geo });
+        if let Some(b) = self.base_for(s, false)? {
+            return Ok(spp_with_look(&self.cal, &b, s, Some(region), false, crate::look::Geo { detail: detail_spp(&self.cal, &b, s), ..geo }));
         }
-        self.own_with_look(s, Some(region), false, None).0
-    }
-
-    fn render_region_base(&mut self, s: &Settings, region: [usize; 4]) -> Rgb16 {
-        if let Some(img) = self.render_spp(s, Some(region)) {
-            return img;
-        }
-        let n = crate::profile::neutral(&self.cal, s);
-        crate::profile::mix(s, n.as_ref(), |t| self.render_region_own(t, region))
+        Ok(self.own_with_look(s, Some(region), false, None).0)
     }
 
     /// Crop with our own pipeline (without profile amount).
@@ -1067,19 +1069,47 @@ fn region_plain_from_base(cal: &Calibration, base: &SppBase, s: &Settings, regio
     Some(spp_with_look(cal, base, s, Some(region), false, geo))
 }
 
+/// A crop whose exact base is not there.
+pub const BASE_MISSING: &str = "exact base missing";
+
+/// The film on an enlarged crop: exposed on the processor.
+const GRAIN_LOUPE: Cause = Cause::Planned("grain loupe");
+
 /// The picture was computed on the card but did not come back.
-const NOT_READ: &str = "read back failed";
+const NOT_READ: Cause = Cause::Evaded("read back failed");
 
 /// Is the picture one rendering of the output stage? Not under a film (it is exposed on the processor), not in the
 /// inspection views, not where the profile amount mixes two renderings.
 fn one_rendering(cal: &Calibration, s: &Settings) -> OnCard<()> {
     if s.film.is_active() {
-        return Err("film");
+        return Err(Cause::Planned("film"));
     }
     if s.view != View::Developed {
-        return Err("view");
+        return Err(Cause::Planned("view"));
     }
-    if crate::profile::neutral(cal, s).is_some() { Err("profile amount") } else { Ok(()) }
+    if crate::profile::neutral(cal, s).is_some() { Err(Cause::Planned("profile amount")) } else { Ok(()) }
+}
+
+/// What keeps the output stage and its look on the processor with these (effective) settings, known before anything is
+/// computed (`None`: the card takes it, unless the picture itself speaks against it). `grey`: from a black and white base
+/// ([`crate::SppKey::mono`]).
+pub fn output_on_processor(cal: &Calibration, s: &Settings, grey: bool) -> Option<&'static str> {
+    one_rendering(cal, s).err().map(Cause::text).or(grey.then_some("grey base")).or_else(|| crate::settings_on_processor(s, s.fill_light != 0.0))
+}
+
+/// What keeps these (effective) settings from a wide-gamut output ([`wide_display_possible`]).
+pub fn no_wide_display(cal: &impl crate::calib::CameraClass, s: &Settings) -> Option<&'static str> {
+    if s.view != View::Developed {
+        Some("view")
+    } else if s.film.is_active() {
+        Some("film")
+    } else if s.monochrome {
+        Some("black and white")
+    } else if cal.model() == crate::calib::Model::Classic {
+        Some("older Sigma camera")
+    } else {
+        None
+    }
 }
 
 /// The wide output `out` through the look stage and back from the card.
@@ -1100,16 +1130,18 @@ fn spp_with_look(cal: &Calibration, base: &SppBase, s: &Settings, region: Option
 /// [`spp_with_look`] followed by `tail` (the crop) on the card before the single read back; the flag says whether
 /// `tail` was applied (otherwise the caller applies it on the processor).
 fn spp_with_look_then(cal: &Calibration, base: &SppBase, s: &Settings, region: Option<[usize; 4]>, fine: bool, geo: crate::look::Geo, tail: Option<&dyn pools::GpuStage>) -> (Rgb16, bool) {
-    let card = one_rendering(cal, s).and_then(|()| {
+    let card = || one_rendering(cal, s).and_then(|()| {
         let fill = (s.fill_light != 0.0).then(|| base.fill_map());
         // a part of the base is not kept on the card (the whole base follows or another part replaces it)
         let out = crate::counts_output(&base.counts, region.map(|r| base.local(r)), cal, s, &base.matrix(cal), fill, fine, base.is_whole())?;
         crate::look::apply_resident_then(&out, s, geo, tail).ok_or(NOT_READ)
     });
-    if let Some(done) = settled(card) {
-        return done;
-    }
+    let step = match settled(card) {
+        Ok(done) => return done,
+        Err(step) => step,
+    };
     let mut img = render_from_spp_with(cal, base, s, region, fine);
+    drop(step);
     crate::look::apply(&mut img, s, geo);
     (img, false)
 }
@@ -1117,7 +1149,7 @@ fn spp_with_look_then(cal: &Calibration, base: &SppBase, s: &Settings, region: O
 /// Is there a wide-gamut output for these (effective) settings? Not for film (its output is defined in sRGB),
 /// monochrome, Classic cameras and the sensor/pipeline views.
 pub fn wide_display_possible(cal: &impl crate::calib::CameraClass, s: &Settings) -> bool {
-    s.view == View::Developed && !s.film.is_active() && !s.monochrome && cal.model() != crate::calib::Model::Classic
+    no_wide_display(cal, s).is_none()
 }
 
 /// Wide-gamut display from a shared base, without any session lock: the whole image (`region = None`) or a crop
@@ -1147,9 +1179,10 @@ pub fn wide_from_base(cal: &Calibration, base: &SppBase, s: &Settings, region: O
         (Some(o), Some(r)) => crop_margin(img, o, r),
         _ => img,
     };
-    if let Some(img) = settled(wide_on_card(cal, base, s, outer, false, geo)) {
-        return Some(crop(img));
-    }
+    let step = match settled(|| wide_on_card(cal, base, s, outer, false, geo)) {
+        Ok(img) => return Some(crop(img)),
+        Err(step) => step,
+    };
     let mut img = crate::profile::mix_f32(s, n.as_ref(), |t| match outer {
         None => crate::render_counts_wide_with_haze(&base.counts, cal, t, &m, fill, haze.map(|h| &**h), toneq.as_ref()),
         Some(r) => {
@@ -1157,6 +1190,7 @@ pub fn wide_from_base(cal: &Calibration, base: &SppBase, s: &Settings, region: O
             crate::render_counts_wide_with_haze(&counts, cal, t, &m, map.as_deref(), haze.as_deref(), toneq.as_ref())
         }
     });
+    drop(step);
     crate::look::wide::apply(&mut img.data, img.width, img.height, s, geo).ok()?;
     Some(crop(img))
 }
@@ -1195,6 +1229,7 @@ pub fn grain_region_from_base(cal: &Calibration, base: &SppBase, s: &Settings, r
     if !Session::uses_spp(s) || s.view != View::Developed || !base.serves(s, None) {
         return Err("Basis passt nicht zu den Einstellungen".into());
     }
+    let _step = on_processor(pools::Stage::SigmaOut, Some(GRAIN_LOUPE));
     let [fw, fh] = size_of(cal);
     let [x, y, w, h] = region;
     let x = x.min(fw - 1);
@@ -1511,10 +1546,12 @@ impl Preview {
         if let Some(r) = self.detail.filter(|r| r.canonical) {
             crate::detail_stats::begin(r.source, s);
         }
-        if let Some(img) = settled(self.render_resident(cal, s)) {
-            return img;
-        }
+        let step = match settled(|| self.render_resident(cal, s)) {
+            Ok(img) => return img,
+            Err(step) => step,
+        };
         let mut img = self.render_base_effective(cal, s);
+        drop(step);
         if let (true, Some(rows)) = (s.view_rescue && s.view != View::Developed && !s.view.is_stage(), &self.rescue_rows) {
             crate::damaged::mark_rows(&mut img, rows, s.view);
         }
@@ -1556,11 +1593,13 @@ impl Preview {
         if s.view != View::Developed || s.film.is_active() || s.monochrome || cal.is_classic() {
             return Ok(None);
         }
-        if let Some(img) = settled(self.render_wide_resident(cal, s)) {
-            return Ok(Some(img));
-        }
+        let step = match settled(|| self.render_wide_resident(cal, s)) {
+            Ok(img) => return Ok(Some(img)),
+            Err(step) => step,
+        };
         let n = crate::profile::neutral(cal, s);
         let mut img = crate::profile::mix_f32(s, n.as_ref(), |t| self.render_wide_core(cal, t));
+        drop(step);
         crate::look::wide::apply(&mut img.data, img.width, img.height, s, self.geo(cal))?;
         Ok(Some(img))
     }
@@ -1779,8 +1818,8 @@ mod tests {
                     s.film.active = true;
                     s.film.stock = "kodak_trix_400".into();
                 }
-                let full = session.render_full(&s);
-                let region = session.render_region(&s, [400, 300, 800, 600]);
+                let full = session.render_full(&s).unwrap();
+                let region = session.render_region(&s, [400, 300, 800, 600]).unwrap();
                 println!("ref {} film={film}: full {:016x} region {:016x}", path.file_name().unwrap().to_string_lossy(), fnv(&full.data), fnv(&region.data));
             }
         }

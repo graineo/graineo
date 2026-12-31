@@ -785,7 +785,7 @@ impl LibraryView {
     }
 
     /// Question, progress and result (called every frame from `after`).
-    pub(super) fn pairs_dialogs(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
+    pub(super) fn pairs_dialogs(&mut self, ctx: &egui::Context) {
         use crate::dialog::{self, Answer, Buttons};
         let Some(ask) = self.pairs.ask.take() else { return };
         let list = self.pairs.scan.lock().unwrap().pairs.clone().unwrap_or_default();
@@ -856,8 +856,6 @@ impl LibraryView {
                     self.reload();
                     self.pairs.scan.lock().unwrap().at = None;
                     self.pairs_scan(ctx, true);
-                    let msg = crate::trf!("{a} entfernt", a = dialog::count(o.removed, crate::tr("JPEG"), crate::tr("JPEGs")));
-                    actions.push(Action::Status(msg));
                     self.pairs.ask = Some(Ask::Done(o));
                     ctx.request_repaint();
                     return;

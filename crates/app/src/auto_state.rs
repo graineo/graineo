@@ -123,6 +123,11 @@ fn slot(a: Auto) -> usize {
 }
 
 impl Store {
+    /// Another photo may have this path now.
+    pub fn forget_path(&mut self, path: &std::path::Path) {
+        self.applied.retain(|(p, _, _), _| p != path);
+    }
+
     pub fn note(&mut self, photo: (PathBuf, Option<String>), a: Auto, applied: Option<Applied>) {
         let key = (photo.0, photo.1, slot(a));
         match applied {

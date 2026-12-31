@@ -281,7 +281,7 @@ pub fn ui(ctx: &egui::Context) {
             ui.add_sized([width, 16.0], egui::Label::new(egui::RichText::new(text).small().color(if ok { lr::TEXT_DIM() } else { Color32::from_rgb(0xe0, 0x5c, 0x50) })).truncate());
         });
         let top = modal.is_top_modal;
-        if top && (modal.should_close() || ctx.input(|i| i.key_pressed(egui::Key::Escape))) && r.ask.is_none() && r.rename.is_none() {
+        if top && r.ask.is_none() && r.rename.is_none() && (modal.backdrop_response.clicked() || crate::dialog::esc_pressed(ctx, &modal)) {
             close = true;
         }
         if add {

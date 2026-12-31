@@ -180,6 +180,7 @@ fn visible(e: &Entry) -> bool {
         // nothing viewed yet (and never in the browser): no empty submenu
         Entry::Recent => !crate::recent_folders::entries().is_empty(),
         Entry::Action(Cmd::Support) => crate::support::enabled(),
+        Entry::Check(Cmd::SecondWindow | Cmd::SecondWindowHold) => crate::second_window::available(),
         Entry::Action(Cmd::ClearBrowserData) => crate::browser::ACTIVE,
         // the browser's own: its window, its tab
         Entry::Minimize | Entry::Maximize => !crate::browser::ACTIVE,

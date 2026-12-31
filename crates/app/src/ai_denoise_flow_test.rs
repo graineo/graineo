@@ -41,7 +41,7 @@ fn one_run_for_everybody_and_none_for_stored_previews() {
     for i in 0..5 {
         let p = copy(i);
         assert_eq!(crate::large_preview::render(&p, &on, LEVEL).err().as_deref(), Some(crate::large_preview::DENOISE_NOT_READY));
-        assert_eq!(crate::photo_copy::develop_level(&p, &on, true, LEVEL, None).err().as_deref(), Some(crate::large_preview::DENOISE_NOT_READY));
+        assert_eq!(crate::photo_copy::develop_level(&p, &on, true, LEVEL, None, &engine::live::Cancel::new()).err().as_deref(), Some(crate::large_preview::DENOISE_NOT_READY));
     }
     // the grid shows the rest of the edit meanwhile, and the tile says that the denoising is missing
     let valid = engine::live::Counter::new(0);

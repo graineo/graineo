@@ -624,3 +624,6 @@ fn in_place_order_after_quit_runs_again() {
     assert_eq!(e.added, 5, "{e:?}");
     s.stop();
 }
+
+#[path = "import_naming_tests.rs"]
+mod names;

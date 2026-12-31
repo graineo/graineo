@@ -141,7 +141,7 @@ fn render(session: &mut Session, s: &Settings, area: Area) -> Rgb16 {
             }
             let mut s = s.clone();
             s.crop = [cx.clamp(w / 2.0, 1.0 - w / 2.0), cy.clamp(h / 2.0, 1.0 - h / 2.0), w, h];
-            let img = geometry::apply(session.render_full(&s), &s, session.cal.orientation);
+            let img = geometry::apply(session.render_full(&s).expect("exact base"), &s, session.cal.orientation);
             resize(&img, W, H)
         }
         Area::Pixel(cx, cy, zoom) => {
@@ -153,7 +153,7 @@ fn render(session: &mut Session, s: &Settings, area: Area) -> Rgb16 {
             if Session::uses_spp(s) {
                 session.ensure_spp(s).expect("SPP-Basis");
             }
-            let img = session.render_region(s, [x, y, rw, rh]);
+            let img = session.render_region(s, [x, y, rw, rh]).expect("exact base");
             enlarge(&img, zoom)
         }
     }

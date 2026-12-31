@@ -1825,6 +1825,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "focus"
+version = "1.12.3"
+dependencies = [
+ "bytemuck",
+ "flate2",
+ "half",
+ "image",
+ "masks",
+ "merge_core",
+ "naga",
+ "pools",
+ "raw",
+ "rayon",
+ "serde",
+ "serde_json",
+ "sysdirs",
+ "wgpu",
+]
+
+[[package]]
 name = "foldhash"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2366,6 +2386,7 @@ dependencies = [
  "faces",
  "flate2",
  "fluent-bundle",
+ "focus",
  "foreign_catalog",
  "gainmap",
  "getrandom 0.4.3",
@@ -2387,6 +2408,7 @@ dependencies = [
  "objc2-quartz-core 0.3.2",
  "photo_meta",
  "photo_minify",
+ "pollster 0.4.0",
  "pools",
  "print",
  "raw",
@@ -2432,6 +2454,8 @@ version = "1.12.3"
 dependencies = [
  "anyhow",
  "develop",
+ "engine",
+ "focus",
  "gainmap",
  "graineo-color",
  "hdr",
@@ -2589,8 +2613,7 @@ dependencies = [
 name = "hdr"
 version = "1.12.3"
 dependencies = [
- "flate2",
- "half",
+ "merge_core",
  "raw",
  "rayon",
  "serde",
@@ -3310,6 +3333,7 @@ dependencies = [
  "jxl-oxide",
  "legacy_names",
  "libc",
+ "libloading",
  "matrixmultiply",
  "memmap2",
  "naga",
@@ -3336,6 +3360,7 @@ dependencies = [
  "unicode-normalization",
  "unicode-segmentation",
  "wgpu",
+ "windows",
  "windows-sys 0.61.2",
  "x3f",
  "zstd",
@@ -3516,6 +3541,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "488016bfae457b036d996092f6cb448677611ce4449e970ceaf42695203f218a"
 dependencies = [
  "autocfg",
+]
+
+[[package]]
+name = "merge_core"
+version = "1.12.3"
+dependencies = [
+ "flate2",
+ "half",
+ "masks",
+ "raw",
+ "rayon",
+ "serde",
+ "serde_json",
+ "sysdirs",
 ]
 
 [[package]]
@@ -4951,6 +4990,7 @@ version = "1.12.3"
 dependencies = [
  "bytemuck",
  "develop",
+ "focus",
  "fuzzkit",
  "gainmap",
  "graineo-color",
@@ -4961,6 +5001,7 @@ dependencies = [
  "libc",
  "library",
  "masks",
+ "merge_core",
  "naga",
  "nn_gpu",
  "photo_meta",

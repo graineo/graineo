@@ -167,11 +167,11 @@ impl LibraryView {
         let count = match s.kind {
             1 => None,
             2 => self.smart_count(s.id),
-            _ => Some(s.count),
+            _ => Some(self.collection_photos(s.id, s.count)),
         };
         let name = if s.duplicates { crate::trf!("{a} → Duplikate", a = s.name) } else if s.kind == 2 { format!("{} ⚙", s.name) } else { s.name.clone() };
         let (click, triangle, resp) =
-            Self::list_row_sense(ui, egui::Sense::click_and_drag(), None, &name, count.map(thousands), active, depth, (s.kind == 1).then_some(open), s.kind == 2 && !s.translatable && !s.duplicates, 0.0);
+            Self::list_row_sense(ui, egui::Sense::click_and_drag(), None, &name, count.map(|n| super::collection_exchange_ui::count_text(n, s.missing)), active, depth, (s.kind == 1).then_some(open), s.kind == 2 && !s.translatable && !s.duplicates, 0.0);
         self.collection_drag.rows.push(Row { id: s.id, kind: s.kind, parent: s.parent, depth, open: s.kind == 1 && open, rect: resp.rect });
         // the whole row drags (no handle); never while a backup is viewed
         if !Self::ordering_locked() {
@@ -187,6 +187,9 @@ impl LibraryView {
         if self.collection_drag.scroll_to == Some(s.id) {
             resp.scroll_to_me(Some(egui::Align::Center));
             self.collection_drag.scroll_to = None;
+        }
+        if s.kind == 2 && !s.duplicates && egui::DragAndDrop::payload::<CollectionDrag>(ui.ctx()).is_none() {
+            super::smart_rule_strip::card(ui, &resp, &s);
         }
         if !s.duplicates {
             resp.context_menu(|ui| self.collection_menu(ui, &s));
@@ -387,7 +390,7 @@ mod tests {
     }
 
     fn coll(id: i64, kind: u8, parent: Option<i64>, apple: bool) -> Collection {
-        Collection { id, name: format!("c{id}"), parent, kind, count: 0, search: None, translatable: true, duplicates: false, position: None, apple, }
+        Collection { id, name: format!("c{id}"), parent, kind, count: 0, search: None, translatable: true, duplicates: false, position: None, apple, missing: 0 }
     }
 
     /// Set "Reisen" (1, open) with 2 and 3, then 5 and 6 at the top level; no library (the order changes on screen,

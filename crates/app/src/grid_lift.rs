@@ -124,7 +124,8 @@ impl LibraryView {
         for (i, on) in flags.enumerate() {
             mask |= (on as u16) << i;
         }
-        crate::grid_order_menu::publish(mask, self.reorder_blocked_by_sort());
+        // (photos of an open series are ordered in it whatever the sort order: then the entries are not locked)
+        crate::grid_order_menu::publish(mask, mask == 0 && self.reorder_blocked_by_sort());
         crate::token_editor::pattern::set_chapters_offered(self.shows_chapters());
     }
 

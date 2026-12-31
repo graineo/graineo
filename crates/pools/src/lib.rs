@@ -274,19 +274,22 @@ impl Turn {
         Self { gate: Gate::for_pool(pool_name(pool), pool) }
     }
 
-    /// Run `f` in `in_pool` (the pool this turn guards) when it is this caller's turn. The caller's intent travels
-    /// with `f` onto the pool's worker (thread-locals are not inherited), so gates inside see the same intent.
+    /// Run `f` in `in_pool` (the pool this turn guards) when it is this caller's turn. The caller's intent and the sheet
+    /// of its picture ([`compute_path::collect`]) travel with `f` onto the pool's worker (thread-locals are not
+    /// inherited), so gates inside see the same intent and the steps count for the picture.
     pub fn run<R: Send>(&self, in_pool: &rayon::ThreadPool, f: impl FnOnce() -> R + Send) -> R {
         let i = intent();
         let _turn = self.gate.acquire(i, None);
-        in_pool.install(move || with_intent(i, f))
+        let sheet = compute_path::sheet();
+        in_pool.install(move || sheet.with(|| with_intent(i, f)))
     }
 
     /// Like [`Turn::run`] with an explicit intent and key: `None` when a newer caller with the same key arrived
     /// while this one waited (then `f` never runs).
     pub fn run_as<R: Send>(&self, intent: Intent, key: Option<u64>, in_pool: &rayon::ThreadPool, f: impl FnOnce() -> R + Send) -> Option<R> {
         let _turn = self.gate.acquire(intent, key).taken()?;
-        Some(in_pool.install(move || with_intent(intent, f)))
+        let sheet = compute_path::sheet();
+        Some(in_pool.install(move || sheet.with(|| with_intent(intent, f))))
     }
 
     /// The gate in front of the pool (diagnosis, hold-back hook).

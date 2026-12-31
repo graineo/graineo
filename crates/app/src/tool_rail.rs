@@ -36,9 +36,6 @@ impl App {
         } else if self.in_people() && !right.is_task() && !matches!(right, ToolTab::FilmLook | ToolTab::History) {
             // people view: Info (the editing tools open the chosen face's photo in Develop)
             if self.placement.view(self.placement_view()).side(ToolTab::Info) == crate::panel_zones::Side::Right { ToolTab::Info } else { right }
-        } else if right == ToolTab::Merge && self.merge_info().is_none() {
-            // The photo is not merged any more: use a tool still assigned to this side.
-            self.placement.view(self.placement_view()).right_fallback()
         } else {
             right
         }
@@ -173,11 +170,11 @@ impl App {
             let tools = self.placement.view(self.placement_view()).tools(crate::panel_zones::Side::Right).to_vec();
             let mut last_group = None;
             for w in tools {
-                if w == ToolTab::Sensor || crate::tool_table::get(w).group == crate::tool_table::Group::Tasks || (w == ToolTab::Merge && self.merge_info().is_none()) || (w == ToolTab::Order && !self.order_offered()) { continue; }
+                if w == ToolTab::Sensor || crate::tool_table::get(w).group == crate::tool_table::Group::Tasks || (w == ToolTab::Order && !self.order_offered()) { continue; }
                 let group = match w {
                     ToolTab::Info | ToolTab::Order => 0,
                     ToolTab::Edit | ToolTab::FilmLook => 1,
-                    ToolTab::Crop | ToolTab::Masks | ToolTab::Retouch | ToolTab::Merge => 2,
+                    ToolTab::Crop | ToolTab::Masks | ToolTab::Retouch => 2,
                     _ => 3,
                 };
                 if last_group.is_some_and(|previous| previous != group) {
@@ -188,7 +185,7 @@ impl App {
                 }
                 last_group = Some(group);
                 let tool_tip = crate::tool_table::tooltip(w);
-                let blocked = compare_blocks && matches!(w, ToolTab::Crop | ToolTab::Masks | ToolTab::Retouch | ToolTab::Merge);
+                let blocked = compare_blocks && matches!(w, ToolTab::Crop | ToolTab::Masks | ToolTab::Retouch);
                 let tip = if blocked { blocked_tip.as_str() } else { tool_tip.as_str() };
                 let on = active == w && panel_open;
                 let (clicked, rect) = self.rail_tool_button(ui, w, crate::panel_zones::Side::Right, on, has_image && !blocked, marks.has(w), tip);

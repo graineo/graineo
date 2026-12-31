@@ -17,6 +17,8 @@ use library::import_select::{self as sel, Status};
 
 #[path = "import_apply.rs"]
 mod apply;
+#[path = "import_camera_install.rs"]
+mod camera_install;
 #[path = "import_camera.rs"]
 pub(crate) mod camera;
 #[path = "import_grid.rs"]
@@ -132,6 +134,8 @@ pub(super) struct Import {
     by_date: bool,
     /// folder pattern of `by_date` (setting `importFolderPattern`; empty = default)
     folder_pattern: String,
+    /// file names of the copies
+    names: crate::name_pattern_ui::Names,
     backup: Option<PathBuf>,
     collection: Choice,
     new_collection: String,
@@ -147,6 +151,8 @@ pub(super) struct Import {
     label: u8,
     copyright: String,
     creator: String,
+    /// metadata template (its id, "" = none); creator and copyright typed here go before its values
+    metadata: String,
     /// which source wins where a photo has metadata in its file and in an XMP file (not remembered between windows)
     meta_source: library::meta_source::MetaSource,
     notify: bool,
@@ -576,7 +582,29 @@ impl Import {
 
     /// Something to hand photos already in the library: a collection, keywords, a rating or a label.
     fn has_details(&self) -> bool {
-        self.collection != Choice::Nothing || !self.keywords.trim().is_empty() || self.stars > 0 || self.label > 0
+        self.collection != Choice::Nothing || !self.keywords.trim().is_empty() || self.stars > 0 || self.label > 0 || self.metadata_template().is_some_and(|t| !t.values.is_empty())
+    }
+
+    /// The chosen metadata template as it is now.
+    fn metadata_template(&self) -> Option<library::metadata_template::Template> {
+        super::metadata_copy_ui::metadata_templates::by_id(&self.metadata)
+    }
+
+    /// Another template was chosen: what it carries comes from it, no longer from the window's own fields.
+    fn metadata_template_chosen(&mut self) {
+        use library::meta_fields::FieldId;
+        let Some(v) = self.metadata_template().map(|t| t.values) else { return };
+        for (id, own) in [(FieldId::Creator, &mut self.creator), (FieldId::Copyright, &mut self.copyright)] {
+            if v.texts.contains_key(&id) {
+                own.clear();
+            }
+        }
+        if v.stars.is_some() {
+            self.stars = 0;
+        }
+        if v.label.is_some() {
+            self.label = 0;
+        }
     }
 
     /// Photos "Hinzufügen" takes when it takes only some ([`Self::in_place_files`]): checked cells of chosen folders.
@@ -661,6 +689,14 @@ impl LibraryView {
         self.lr_window || self.foreign_catalog.is_some()
     }
 
+    /// The metadata template chosen in its window ("Für den Import wählen").
+    pub(super) fn import_choose_metadata(&mut self, id: &str) {
+        if let Some(imp) = self.import.window_mut().filter(|imp| imp.metadata != id) {
+            imp.metadata = id.to_string();
+            imp.metadata_template_chosen();
+        }
+    }
+
     /// A new import session shown in the window (it replaces the current one, see [`ImportSession::open`]).
     fn import_open_with(&mut self, ctx: &egui::Context, source: Option<PathBuf>, preselection: Option<HashSet<PathBuf>>) {
         if let Some(imp) = self.import_new(ctx, source, preselection) {
@@ -706,6 +742,7 @@ impl LibraryView {
             target_missing,
             by_date: s("importByDate").as_bool().unwrap_or(true),
             folder_pattern: s("importFolderPattern").as_str().unwrap_or("").to_string(),
+            names: crate::name_pattern_ui::Names::new(s("importNamePattern").as_str().unwrap_or(""), s("importNameStart").as_u64().and_then(|n| u32::try_from(n).ok()).unwrap_or(1)),
             backup: None,
             collection: Choice::Nothing,
             new_collection: String::new(),
@@ -718,6 +755,7 @@ impl LibraryView {
             label: 0,
             copyright: s("importCopyright").as_str().unwrap_or("").to_string(),
             creator: s("importCreator").as_str().unwrap_or("").to_string(),
+            metadata: s("importMetadataTemplate").as_str().unwrap_or("").to_string(),
             meta_source: library::meta_source::MetaSource::default(),
             notify: crate::system_notice::enabled(),
             folders: Vec::new(),
@@ -1064,6 +1102,7 @@ impl LibraryView {
             Some(MODE_NOT_ALLOWED)
         } else {
             block_reason_ex(imp.source.is_some(), imp.scanning || camera::unsettled(&imp), imp.cand.len(), imp.mode, imp.target.is_some(), target_gone, chosen, folders, imp.collection == Choice::New && imp.new_collection.trim().is_empty(), existing.map(|_| !imp.has_details()))
+                .or((!imp.metadata.is_empty() && imp.metadata_template().is_none()).then_some("Die gewählte Metadaten-Vorlage fehlt"))
         };
         let can = !running && !done && reason.is_none();
         let photos = |n: usize| dialog::count(n, crate::tr("Foto"), crate::tr("Fotos"));
@@ -1249,6 +1288,8 @@ impl LibraryView {
             target: imp.target.clone(),
             by_date: imp.by_date,
             folder_pattern: imp.folder_pattern.trim().to_string(),
+            name_pattern: imp.names.stored(),
+            name_start: imp.names.start,
             cameras: imp.camera_names.clone(),
             backup: imp.backup.clone(),
             collection: match imp.collection {
@@ -1267,6 +1308,7 @@ impl LibraryView {
             creator: imp.creator.trim().to_string(),
             fence: imp.mode == Mode::InPlace && imp.kind == SourceKind::Folder && !imp.take_new,
             overwrite_existing: existing_only,
+            metadata: imp.metadata_template(),
             meta_source: imp.meta_source,
         };
         let set = library::settings::set;
@@ -1281,11 +1323,14 @@ impl LibraryView {
         }
         set("importByDate", serde_json::json!(imp.by_date));
         set("importFolderPattern", serde_json::json!(imp.folder_pattern.trim()));
+        set("importNamePattern", serde_json::json!(imp.names.stored()));
+        set("importNameStart", serde_json::json!(imp.names.start));
         set("importUnderFolder", serde_json::json!(imp.under_imports));
         set("importPreset", serde_json::json!(imp.preset));
         set("importPresetJpeg", serde_json::json!(imp.preset_jpeg));
         set("importCopyright", serde_json::json!(imp.copyright.trim()));
         set("importCreator", serde_json::json!(imp.creator.trim()));
+        set("importMetadataTemplate", serde_json::json!(imp.metadata));
         set("importNotify", serde_json::json!(imp.notify));
         set("importCellSize", serde_json::json!(imp.cell_w));
         let files = ci::photos(&candidates.iter().filter(|k| !k.duplicate).cloned().collect::<Vec<_>>()).len();
@@ -1391,6 +1436,9 @@ impl LibraryView {
                         Some(("more", m)) => window::test_open(ctx, None, Some(m)),
                         Some(("source", k)) => imp.meta_source = library::meta_source::MetaSource::from_key(k).unwrap_or_default(),
                         Some(("editor", "1")) => window::open_subfolders(imp),
+                        Some(("names", p)) => imp.names = crate::name_pattern_ui::Names::new(p, imp.names.start),
+                        Some(("start", n)) => imp.names.start = n.parse().unwrap_or(1),
+                        Some(("nameeditor", "1")) => imp.names.open_editor("import-names"),
                         Some(("cameras", "1")) => imp.cameras_sheet = true,
                         Some(("mode", m)) => {
                             imp.mode = Mode::from_key(m);
@@ -1760,6 +1808,22 @@ mod tests {
         assert!(take_new_default_in(Path::new("/Volumes/Fotos/2024"), &catch_all));
         assert_eq!(default_mode(SourceKind::Folder, Mode::CopyFiles), Mode::InPlace, "an archive is not doubled by accident");
         assert_eq!(default_mode(SourceKind::Folder, Mode::MoveFiles), Mode::InPlace);
+    }
+
+    /// The import's own notes (German texts of the library crate, shown through `tr_msg`) have an entry in every language.
+    #[test]
+    fn notes_of_an_import_are_translated() {
+        let tables = [include_str!("../locales/en-ui.tsv"), include_str!("../locales/fr-ui.tsv"), include_str!("../locales/es-ui.tsv"), include_str!("../locales/ja-ui.tsv")];
+        let sources = [include_str!("../../library/src/import_steps.rs"), include_str!("../../library/src/import_service.rs"), include_str!("../../library/src/card_import.rs")];
+        let mut n = 0;
+        for text in sources.iter().flat_map(|s| s.split("notes.push(format!(\"").skip(1)) {
+            let start = text.split(['{', '"']).next().unwrap();
+            for t in &tables {
+                assert!(t.lines().any(|l| l.starts_with(start) && l[start.len()..].starts_with('{')), "not translated: {start}");
+            }
+            n += 1;
+        }
+        assert!(n >= 8, "{n}");
     }
 
     /// The disabled import button names the first thing missing.

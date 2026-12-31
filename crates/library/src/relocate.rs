@@ -93,6 +93,11 @@ pub enum Change {
     CreateRoot(String, String),
     /// root folder without folders is removed (path, name, origin); reverse: created again
     DropRoot(String, String, String),
+    /// a file left out of the library got another name (root, old relative path, new one): it stays left out
+    Excluded(i64, String, String),
+    /// a copy of `file` in folder `rel` of `root`, entered with everything the original has ([`crate::photo_copy`]);
+    /// undone by [`crate::photo_copy::undo`]
+    Copied { file: i64, root: i64, rel: String, name: String },
 }
 
 #[derive(Clone, Debug)]
@@ -106,17 +111,26 @@ pub struct Operation {
     /// locations additionally "cleanup" (library switched over, the source still has to go to the trash)
     pub status: String,
     pub message: String,
-    /// "" (move/rename) or [`crate::move_folder::KIND`]
+    /// "" (move/rename), [`crate::move_folder::KIND`], [`crate::batch_rename::KIND`] or [`crate::photo_copy::KIND`]
     pub kind: String,
+    /// batch rename: which half of its steps is under way ([`crate::batch_rename`])
+    pub phase: u8,
     /// folder move between locations: (source folder, its former root folder) – goes to the trash after the switch
     pub cleanup: Option<(PathBuf, PathBuf)>,
+    /// Unix seconds when the operation was done (copies: what is newer was changed afterwards)
+    pub finished: Option<i64>,
+}
+
+/// A planned operation without steps yet.
+pub(crate) fn empty(kind: &str, title: String) -> Operation {
+    Operation { id: new_id(), title, steps: Vec::new(), changes: Vec::new(), status: "planned".into(), message: String::new(), kind: kind.into(), phase: 0, cleanup: None, finished: None }
 }
 
 impl Operation {
     fn json(&self) -> Value {
         json!({
             "id": self.id, "title": self.title, "status": self.status, "message": self.message,
-            "kind": self.kind,
+            "kind": self.kind, "phase": self.phase, "finished": self.finished,
             "cleanup": self.cleanup.as_ref().map(|(a, b)| json!({"source": a, "root": b})),
             "steps": self.steps.iter().map(|s| json!({"from": s.from, "to": s.by_key, "done": s.finished, "size": s.size, "keep": s.keep})).collect::<Vec<_>>(),
             "db": self.changes.iter().map(|a| match a {
@@ -126,6 +140,8 @@ impl Operation {
                 Change::Subtree(a, b, c, d) => json!({"subtree": [a, b, c, d]}),
                 Change::CreateRoot(p, n) => json!({"createRoot": [p, n]}),
                 Change::DropRoot(p, n, o) => json!({"dropRoot": [p, n, o]}),
+                Change::Excluded(root, a, b) => json!({"excluded": [a, b], "excludedRoot": root}),
+                Change::Copied { file, root, rel, name } => json!({"copied": file, "copiedRoot": root, "copiedPath": rel, "copiedName": name}),
             }).collect::<Vec<_>>(),
         })
     }
@@ -153,7 +169,9 @@ impl Operation {
             status: legacy_names::translate(legacy_names::files::JOURNAL_STATUS, v["status"].as_str().unwrap_or("")).to_string(),
             message: v["message"].as_str().unwrap_or("").to_string(),
             kind: v["kind"].as_str().unwrap_or("").to_string(),
+            phase: v["phase"].as_u64().unwrap_or(0) as u8,
             cleanup,
+            finished: v["finished"].as_i64(),
             steps: steps.iter().filter_map(|s| Some(Step { from: PathBuf::from(s["from"].as_str()?), by_key: PathBuf::from(s["to"].as_str()?), finished: s["done"].as_bool().unwrap_or(false), size: s["size"].as_u64(), keep: s["keep"].as_bool().unwrap_or(false) })).collect(),
             changes: v["db"]
                 .as_array()?
@@ -163,8 +181,12 @@ impl Operation {
                         Some(Change::File(id, a["oldFolder"].as_i64()?, a["oldName"].as_str()?.into(), a["newFolder"].as_i64()?, a["newName"].as_str()?.into()))
                     } else if let Some(id) = a["rootId"].as_i64() {
                         Some(Change::RootPath(id, a["oldRootPath"].as_str()?.into(), a["newRootPath"].as_str()?.into()))
+                    } else if let Some(file) = a["copied"].as_i64() {
+                        Some(Change::Copied { file, root: a["copiedRoot"].as_i64()?, rel: a["copiedPath"].as_str()?.into(), name: a["copiedName"].as_str()?.into() })
                     } else if let Some(x) = strings(&a["subtree"], 4) {
                         Some(Change::Subtree(x[0].clone(), x[1].clone(), x[2].clone(), x[3].clone()))
+                    } else if let Some(x) = strings(&a["excluded"], 2) {
+                        Some(Change::Excluded(a["excludedRoot"].as_i64()?, x[0].clone(), x[1].clone()))
                     } else if let Some(x) = strings(&a["createRoot"], 2) {
                         Some(Change::CreateRoot(x[0].clone(), x[1].clone()))
                     } else if let Some(x) = strings(&a["dropRoot"], 3) {
@@ -382,7 +404,7 @@ fn target_folder(db: &Db, dir: &Path) -> Result<(i64, i64, String), String> {
 /// Move files (including sidecars) into a folder or – with `new_name` – rename one file.
 pub fn plan_files(db: &Db, files: &[i64], target_dir: &Path, new_name: Option<&str>) -> Result<Operation, String> {
     let (dst_id, _, _) = target_folder(db, target_dir)?;
-    let mut v = Operation { id: new_id(), title: String::new(), steps: Vec::new(), changes: Vec::new(), status: "planned".into(), message: String::new(), kind: String::new(), cleanup: None };
+    let mut v = Operation { id: new_id(), title: String::new(), steps: Vec::new(), changes: Vec::new(), status: "planned".into(), message: String::new(), kind: String::new(), phase: 0, cleanup: None, finished: None };
     let mut seen = std::collections::HashSet::new();
     if crate::apple_photos::in_photos_library(target_dir) {
         return Err("Nie in die Bibliothek von Apple Fotos verschieben".into());
@@ -466,7 +488,9 @@ pub fn plan_folder(db: &Db, folder: i64, new_name: &str) -> Result<Operation, St
         status: "planned".into(),
         message: String::new(),
         kind: String::new(),
+        phase: 0,
         cleanup: None,
+        finished: None,
     };
     check(&v)?;
     Ok(v)
@@ -606,6 +630,15 @@ pub(crate) fn apply_tx(tx: &rusqlite::Transaction, a: &[Change], reverse: bool) 
                     create_root(tx, p, n, "own")?;
                 }
             }
+            Change::Excluded(root, old, new) => {
+                let (from, to) = if reverse { (new, old) } else { (old, new) };
+                tx.execute("UPDATE OR REPLACE excluded_path SET rel = ?3 WHERE root = ?1 AND rel = ?2", params![root, from, to]).map_err(f)?;
+            }
+            Change::Copied { file, root, rel, name } => {
+                if !reverse {
+                    crate::photo_copy::enter(tx, *file, *root, rel, name)?;
+                }
+            }
             Change::DropRoot(p, n, o) => {
                 if reverse {
                     create_root(tx, p, n, o)?;
@@ -735,6 +768,7 @@ pub fn execute_with(db: &Db, v: &mut Operation, cancel: Option<&std::sync::atomi
         };
     }
     v.status = if v.cleanup.is_some() { "cleanup".into() } else { "done".into() };
+    v.finished = Some(crate::now());
     v.save()?;
     Ok(())
 }
@@ -845,6 +879,12 @@ fn undo_stopped(v: &mut Operation, why: String, trash: Trash) -> Result<(), Stri
 /// the copy at the target then goes to the trash. Not for folder moves between locations (the source is in the trash
 /// then; "Move to …" back is the way).
 pub fn undo(db: &Db, v: &mut Operation, dispose: Dispose) -> Result<(), String> {
+    if v.kind == crate::batch_rename::KIND {
+        return crate::batch_rename::undo(db, v);
+    }
+    if v.kind == crate::photo_copy::KIND {
+        return crate::photo_copy::undo(db, v, dispose);
+    }
     crate::backup_view::refuse()?;
     if v.status != "done" {
         return Err("nur abgeschlossene Vorgänge lassen sich rückgängig machen".into());
@@ -872,12 +912,13 @@ pub fn journals() -> Vec<Operation> {
 pub fn resume(db: &Db, dispose: Dispose) -> Vec<String> {
     let mut m = Vec::new();
     // folder moves between locations need the trash of the app: [`crate::move_folder::resume`]
-    for mut v in journals().into_iter().filter(|v| v.kind.is_empty() && matches!(v.status.as_str(), "running" | "planned" | "rolling_back" | "undoing")) {
+    for mut v in journals().into_iter().filter(|v| (v.kind.is_empty() || v.kind == crate::photo_copy::KIND) && matches!(v.status.as_str(), "running" | "planned" | "rolling_back" | "undoing")) {
         match execute_step(db, &mut v, dispose) {
             Ok(()) => m.push(format!("fortgesetzt: {}", v.title)),
             Err(e) => m.push(format!("{}: {e}", v.title)),
         }
     }
+    m.extend(crate::batch_rename::resume(db));
     m
 }
 
@@ -938,7 +979,7 @@ mod tests {
     }
 
     fn operation(steps: Vec<Step>) -> Operation {
-        Operation { id: new_id(), title: "Test".into(), steps, changes: Vec::new(), status: "planned".into(), message: String::new(), kind: String::new(), cleanup: None }
+        Operation { id: new_id(), title: "Test".into(), steps, changes: Vec::new(), status: "planned".into(), message: String::new(), kind: String::new(), phase: 0, cleanup: None, finished: None }
     }
 
     #[test]

@@ -480,6 +480,12 @@ fn write_state(tx: &rusqlite::Connection, collection: i64, old: &State, new: &St
             }
         }
     }
+    // the places kept for photos that left the library stay where they are on the axis (`crate::collection_keep`)
+    let mut moved: Vec<(f64, f64)> = new.photos.iter().filter_map(|n| old.photos.iter().find(|o| o.0 == n.0).map(|o| (o.1, n.1))).collect();
+    moved.extend(new.chapters.iter().filter_map(|n| old.chapters.iter().find(|o| o.id == n.id).map(|o| (o.position, n.position))));
+    if moved.iter().any(|m| m.0 != m.1) {
+        crate::collection_keep::follow(tx, collection, &moved)?;
+    }
     Ok(())
 }
 

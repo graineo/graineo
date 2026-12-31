@@ -28,8 +28,6 @@ pub enum ToolTab {
     Sensor,
     /// virtual copies of the photo
     Versions,
-    /// merged (HDR) photo: ghost level, "Quelle malen"
-    Merge,
     /// Global activity tray
     Activity,
     /// Global fach VERLAUF: the steps of the open photo, the last imports and exports (`history_tray.rs`)
@@ -97,6 +95,17 @@ impl App {
         self.tab == Tab::Library
     }
 
+    /// Can "Markierte auswählen" choose something: does the grid, or the filmstrip of a single view, show a picked photo?
+    pub(crate) fn shows_picked(&self) -> bool {
+        if self.lib.import_open() || self.print_room.open || self.in_people() {
+            false
+        } else if self.in_grid() {
+            self.lib.shows_picked()
+        } else {
+            self.entries.iter().any(|e| e.meta.flag == engine::meta::Flag::Pick)
+        }
+    }
+
     /// The people view is open in the grid: the chosen face's photo is the current photo of the app.
     pub(crate) fn in_people(&self) -> bool {
         self.in_grid() && crate::people_ui::is_open()
@@ -152,6 +161,11 @@ impl App {
         if self.lib.people_pending() {
             self.save_current();
         }
+        // (out of the merge area: to where it was entered from, not to the photo looked at last)
+        if let Some(back) = self.merge_area.back.take().filter(|_| self.merge_area.active) {
+            self.leave_merge_area();
+            return self.merge_back_go(back, true);
+        }
         // the photo just shown becomes the active one in the grid (and is scrolled to): the one selected in the
         // filmstrip, also while it is still loading (otherwise the grid went back to the photo loaded last)
         if let Some(b) = self.loading.or(self.current.as_ref().map(|c| c.index)).or(self.not_developable).and_then(|i| self.entries.get(i)).map(|e| e.image) {
@@ -165,7 +179,13 @@ impl App {
                 self.lib.set_selection(b, &images);
             }
         }
+        self.grid_as_left();
+    }
+
+    /// The grid as the library remembers it.
+    pub(crate) fn grid_as_left(&mut self) {
         self.leave_darkroom();
+        self.leave_merge_area();
         self.end_photo_modes();
         self.entries.iter_mut().for_each(|e| e.selected = false);
         self.grid = false;
@@ -235,7 +255,7 @@ impl App {
         }
         // Panels as in common photo apps (in the library and single image; Print takes Tab in `print_panel_keys`, the darkroom has its own Tab/F6–F8 in darkroom.rs):
         // Tab = side panels, ⇧Tab = all panels, F6–F8 individually
-        let darkroom = self.darkroom_active();
+        let darkroom = self.own_area();
         // while the full preview is open these keys end it and bring their panels back (`reveal_from_preview`)
         use crate::full_preview::Reveal;
         if let Some(shift) = self.tab_pressed.take_if(|_| !darkroom && !self.print_room.open) {
@@ -287,11 +307,10 @@ impl App {
         }
         // Del / ⌫: delete selected photos (confirmation), in a collection only take them out of it (no question, ⌘Z);
         // not in crop, while drawing a mask, in the darkroom
-        if crate::shortcuts::which(ctx, "delete_selected").is_some() && !self.confirm_delete && self.crop_mode.is_none() && !crate::masks_ui::painting(ctx) && !crate::masks_ui::takes_delete(ctx) && !crate::key_claim::delete_claimed(ctx) && !crate::retouch_ui::has_selection(ctx) && !self.darkroom_active() {
+        if crate::shortcuts::which(ctx, "delete_selected").is_some() && !self.confirm_delete && self.crop_mode.is_none() && !crate::masks_ui::painting(ctx) && !crate::masks_ui::takes_delete(ctx) && !crate::key_claim::delete_claimed(ctx) && !crate::retouch_ui::has_selection(ctx) && !self.own_area() {
             if self.lib.removable_collection().is_some() && !(self.in_grid() && self.lib.not_in_catalog_view()) {
                 let ids = self.delete_targets();
-                let a = self.lib.remove_from_collection_external(ids);
-                self.library_actions(a);
+                self.lib.remove_from_collection(ids);
             } else {
                 self.request_delete();
             }
@@ -331,7 +350,7 @@ impl App {
             // Multi-selection: hint only when several images are selected
             // in single image view the sliders only affect the shown photo: no hint there
             // (editing tools: the band "Selection: n photos" below the histogram, see multi_edit.rs)
-            let n = if self.in_grid() && !self.in_people() { self.selection_count() } else { 0 };
+            let n = if self.in_grid() && !self.in_people() { self.lib.photos_among(self.lib.target_images()) } else { 0 };
             let text = if n > 1 && active == ToolTab::Info { crate::trf!("{n} Fotos ausgewählt", n = n) } else { String::new() };
             if !text.is_empty() {
                 ui.add(egui::Label::new(egui::RichText::new(crate::menu::i18n::tr_msg(&text)).small().color(crate::lr::ui_accent(Color32::from_rgb(0xe0, 0xc0, 0x70)))).truncate());
@@ -490,7 +509,6 @@ impl App {
             match tool {
                 ToolTab::Crop => self.crop_panel(ui),
                 ToolTab::Versions => self.versions_panel(ui),
-                ToolTab::Merge => self.merge_panel(ui),
                 part => self.develop_controls(ui, part),
             }
         }));
@@ -605,9 +623,9 @@ impl App {
                         self.open_export()
                     }
                     // all photos of the shown grid (at most nine) in the HDR dialog
-                    "hdr" => crate::hdr_ui::ask(self.lib.hdr_test_candidates()),
-                    // every bracket of the library in the dialog "Alle Reihen zusammenfügen"
-                    "hdr-all" => crate::hdr_batch::open(self.lib.hdr_test_groups()),
+                    "hdr" => crate::hdr_ui::ask(crate::merge_kind::Kind::Hdr, self.lib.hdr_test_candidates()),
+                    // the merge area, as "Alle Reihen zusammenfügen …" opens it
+                    "hdr-all" => crate::hdr_ui::open_area_next(),
                     "copy" => self.copy_dialog = true,
                     "transfer" => self.open_transfer_dialog(),
                     "shortcuts" => self.show_shortcuts = true,
@@ -847,7 +865,6 @@ impl App {
                     if single {
                         self.select(pos, false);
                     }
-                    self.status = crate::trf!("Virtuelle Kopie angelegt: {a}", a = self.entries[pos].name);
                 }
             }
             Err(e) => self.status = crate::trf!("Kopie: {e}", e = e),
@@ -857,9 +874,15 @@ impl App {
     /// Context menu on an image or thumbnail (single image, film strip).
     pub(crate) fn image_context_menu(&mut self, ui: &mut egui::Ui) {
         let Some(i) = self.current.as_ref().map(|c| c.index).or(self.loading) else { return };
-        if let Some(m) = self.lib.photo_menu_for(ui, self.entries[i].image, self.entries[i].state == 0) {
+        if let Some(m) = self.lib.photo_menu_for(ui, self.entries[i].image, self.menu_images(i)) {
             self.photo_command(ui.ctx(), i, m);
         }
+    }
+
+    /// The photos the menu of entry `i` (filmstrip, single image) acts on: the selection if it belongs to it, else it alone.
+    pub(crate) fn menu_images(&self, i: usize) -> Vec<i64> {
+        let sel = self.selection();
+        if sel.contains(&i) { sel.iter().map(|&k| self.entries[k].image).collect() } else { vec![self.entries[i].image] }
     }
 
     /// Command from the context menu of a photo in the filmstrip or the single image (same menu as the grid): it applies
@@ -867,8 +890,15 @@ impl App {
     pub(crate) fn photo_command(&mut self, ctx: &egui::Context, i: usize, m: crate::library_ui::Menu) {
         let image = self.entries[i].image;
         let sel = self.selection();
-        let images: Vec<i64> = if sel.contains(&i) { sel.iter().map(|&k| self.entries[k].image).collect() } else { vec![image] };
+        let images = self.menu_images(i);
         self.lib.set_selection(image, &images);
+        // these act on the selection of the strip, which always contains the open photo: a photo clicked beside the
+        // selection is opened first, or they would act on the one open before
+        use crate::library_ui::Menu;
+        if !self.in_grid() && !sel.contains(&i) && matches!(m, Menu::Export | Menu::Print | Menu::Slideshow | Menu::SlideshowOn(_) | Menu::PasteSettings | Menu::UpdateProcess | Menu::Delete) {
+            let shown = self.visible();
+            self.click_entry(i, &shown, false, false);
+        }
         let a = self.lib.menu_external(m, ctx);
         self.library_actions(a);
     }
@@ -878,16 +908,15 @@ impl App {
         if self.in_grid() || !self.show_filmstrip { 16.0 } else { self.strip_height + 8.0 }
     }
 
-    /// Messages (`status`) go to the one status in the title bar (activity.rs): errors stay there until closed,
-    /// everything else is a short success. Taken once, so the same error a second time is reported again.
+    /// Messages (`status`) go to the activity list (`activity::Notes::message`): errors stay there until closed,
+    /// everything else is listed under "Erledigt". Taken once, so the same error a second time is reported again.
     pub(crate) fn take_status(&mut self, ctx: &egui::Context) {
         if self.status.is_empty() {
             return;
         }
         let s = std::mem::take(&mut self.status);
         let now = ctx.input(|i| i.time);
-        let name = self.active_entry().and_then(|i| self.entries.get(i)).map(|e| e.name.clone()).unwrap_or_default();
-        self.notes.message(&s, &name, now);
+        self.notes.message(&s, now);
     }
 
     /// Key I: the info bar in the photo, 1 row → 2 rows → 4 rows → off (info_bar.rs).
@@ -927,6 +956,9 @@ impl App {
         for a in actions {
             match a {
                 library_ui::Action::Develop => self.to_single_image(),
+                library_ui::Action::OpenMerged { image, frame } => self.look_into_merged(image, frame),
+                library_ui::Action::PickFor(image) => self.merge_pick_for(image),
+                library_ui::Action::PickEnd { take } => self.merge_pick_end(take),
                 library_ui::Action::OpenOrder => self.open_order_tray(),
                 // the selection changed: the sync above is all it needs (a click in the library changes no fach)
                 library_ui::Action::Selection => {}
@@ -935,7 +967,16 @@ impl App {
                 library_ui::Action::Rated(w) => self.adopt_values(&w),
                 library_ui::Action::Status(t) => self.status = t,
                 library_ui::Action::ActivityDone { text, target } => self.notes.complete(text, self.egui_ctx.input(|i| i.time), target),
-                library_ui::Action::VirtualCopy(b) => self.create_virtual_copy(Some(b)),
+                library_ui::Action::VirtualCopy(b) => self.copies_of_photos(b),
+                library_ui::Action::CopiesCreated(made, error) => self.copies_done(made, error),
+                library_ui::Action::Treat(t) => self.treat_photos(t),
+                library_ui::Action::AllLooks => {
+                    // the looks belong to the open photo; the selection goes along as the marks of the filmstrip
+                    if self.in_grid() {
+                        self.to_single_image();
+                    }
+                    self.choose_tool(ToolTab::FilmLook);
+                }
                 library_ui::Action::Delete => self.request_delete(),
                 library_ui::Action::CopyCreated(source, r) => self.copy_done(source, r),
                 library_ui::Action::FacesChanged => self.faces_cache = None,
@@ -953,6 +994,12 @@ impl App {
                     let now = self.egui_ctx.input(|i| i.time);
                     self.run_auto_library(autos, now);
                 }
+                library_ui::Action::BatchRename => {
+                    self.save_current();
+                    let ctx = self.egui_ctx.clone();
+                    self.lib.batch_rename_start(&ctx);
+                }
+                library_ui::Action::PathsChanged(moved) => self.paths_changed(&moved),
                 library_ui::Action::UpdateProcess => self.update_process_selection(),
                 library_ui::Action::Turn(clockwise) => self.rotate_selection(clockwise),
                 library_ui::Action::ShowFolder(image) => {

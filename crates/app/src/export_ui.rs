@@ -35,6 +35,8 @@ pub(crate) struct Scope {
     pub has_hdr: bool,
     /// a finished image is written (JPEG, JPEG XL, TIFF 16, PNG; not the originals)
     pub finished: bool,
+    /// the chosen format does not exist for these photos (`export_fit.rs`)
+    pub misfit: Option<crate::export_fit::Misfit>,
 }
 
 thread_local! {
@@ -194,7 +196,8 @@ impl App {
         (items.into_iter().filter(|&i| self.entries[i].state != 2).collect(), unreachable)
     }
 
-    /// What the photos `items` allow (formats, HDR, Foveon); a format they do not allow falls back to JPEG.
+    /// What the photos `items` allow (formats, HDR, Foveon). The chosen format stays, also when it does not fit them
+    /// ([`Scope::misfit`]).
     pub(crate) fn export_scope_facts(&mut self, ui: &egui::Ui, items: Vec<usize>, unreachable: usize) -> Scope {
         let x3f_only = !items.is_empty() && items.iter().all(|&i| image_kind::of(&self.entries[i].path) == image_kind::ImageKind::Foveon);
         let has_x3f = items.iter().any(|&i| image_kind::of(&self.entries[i].path) == image_kind::ImageKind::Foveon);
@@ -240,12 +243,9 @@ impl App {
         // scene-linear formats (TIFF 32 bit, OpenEXR, linear DNG) for every developable RAW: Sigma X3F and the
         // other cameras; the camera-profile DNG and the sensor layers stay Sigma only
         let raw_ok = !items.is_empty() && items.iter().all(|&i| matches!(engine::image_kind::of(&self.entries[i].path), engine::image_kind::ImageKind::Foveon | engine::image_kind::ImageKind::Raw));
-        let allowed = self.export_format.is_finished_image() || (raw_ok && (self.export_format.is_scene_linear() || self.export_format == Format::Dng)) || x3f_only;
-        if !allowed {
-            self.export_format = Format::Jpeg { quality: 92 };
-        }
+        let misfit = if items.is_empty() || self.export_original { None } else { crate::export_fit::misfit(self.export_format, raw_ok, x3f_only) };
         let finished = self.export_format.is_finished_image() && !self.export_original;
-        Scope { items, unreachable, has_x3f, x3f_only, raw_ok, has_hdr, finished }
+        Scope { items, unreachable, has_x3f, x3f_only, raw_ok, has_hdr, finished, misfit }
     }
 
     /// The kind of the current format (the format menu's entry).
@@ -274,7 +274,8 @@ impl App {
         let further = matches!(kind, Kind::Dng | Kind::Linear | Kind::Exr);
         let mut menu_kind = if further { Kind::Linear } else { kind };
         let mut kinds = vec![(Kind::Jpeg, "JPEG"), (Kind::Tiff, "TIFF"), (Kind::Png, "PNG"), (Kind::Webp, "WebP"), (Kind::Jxl, "JPEG XL")];
-        if raw_ok || x3f_only {
+        // (a chosen kind stays in its list also when it does not fit the photos)
+        if raw_ok || x3f_only || further {
             kinds.push((Kind::Linear, "Raw (DNG, EXR)"));
         }
         kinds.push((Kind::Original, "Original"));
@@ -290,11 +291,11 @@ impl App {
         };
         if matches!(kind, Kind::Dng | Kind::Linear | Kind::Exr) {
             let mut kinds = Vec::new();
-            if x3f_only {
+            if x3f_only || kind == Kind::Dng {
                 kinds.push((Kind::Dng, crate::tr("DNG Kameraprofil")));
             }
             kinds.push((Kind::Linear, crate::tr("Lineares DNG")));
-            if raw_ok {
+            if raw_ok || kind == Kind::Exr {
                 kinds.push((Kind::Exr, "OpenEXR"));
             }
             let tips: Vec<&str> = kinds.iter().map(|(k, _)| self.export_kind_tip(*k, x3f_only)).collect();
@@ -320,8 +321,7 @@ impl App {
                 _ => Format::WEBP_DEFAULT,
             },
             Kind::Tiff => match self.export_format {
-                Format::TiffFloat if raw_ok => self.export_format,
-                Format::RawLayers if x3f_only => self.export_format,
+                Format::TiffFloat | Format::RawLayers => self.export_format,
                 _ => Format::Tiff16,
             },
             Kind::Png => Format::Png16,
@@ -570,10 +570,10 @@ impl App {
                     _ => Depth::B16,
                 };
                 let mut depths = vec![(Depth::B16, crate::tr("16 Bit"))];
-                if raw_ok {
+                if raw_ok || d == Depth::Float {
                     depths.push((Depth::Float, crate::tr("32 Bit linear")));
                 }
-                if x3f_only {
+                if x3f_only || d == Depth::Layers {
                     depths.push((Depth::Layers, crate::tr("Sensorschichten (unbearbeitet)")));
                 }
                 row(ui, "Bit-Tiefe", |ui| {

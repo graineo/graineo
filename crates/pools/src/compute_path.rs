@@ -7,10 +7,16 @@
 //! counted, so a preview computed meanwhile does not count for the export.
 //!
 //! Use: [`Watch::start`] before a photo, [`Watch::finish`] after it.
+//!
+//! Finer than the whole job is the list of the computing steps ([`steps`]): every stage that ran on the processor, with
+//! its reason and time, for every purpose.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::card::Purpose;
+
+mod steps;
+pub use steps::{all, cause, collect, first_seen, on_card, on_processor, ran, refusal, refuse, sheet, since, Cause, Row, Sheet, Step, Way};
 
 /// Why work computed on the processor although a graphics card path exists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -93,6 +99,7 @@ pub fn note_fallback(r: Reason) {
 
 /// [`note_fallback`] with the purpose of the job.
 pub fn note_fallback_for(p: Purpose, r: Reason) {
+    steps::noted(r);
     if p == Purpose::Export {
         FALLBACKS[index(r)].fetch_add(1, Ordering::Relaxed);
     }
@@ -141,6 +148,8 @@ pub struct Outcome {
     pub card: bool,
     /// why (some of) its work ran on the processor; empty = all on the card
     pub reasons: Vec<Reason>,
+    /// the computing steps of export work meanwhile ([`steps`]), card and processor
+    pub steps: Vec<Row>,
 }
 
 impl Outcome {
@@ -173,11 +182,12 @@ pub struct Watch {
     turns: u64,
     errors: u64,
     losses: u64,
+    steps: Vec<Row>,
 }
 
 impl Watch {
     pub fn start() -> Watch {
-        Watch { fallbacks: std::array::from_fn(|i| FALLBACKS[i].load(Ordering::Relaxed)), turns: CARD_TURNS.load(Ordering::Relaxed), errors: crate::gpu_errors(), losses: crate::gpu_health::losses() }
+        Watch { fallbacks: std::array::from_fn(|i| FALLBACKS[i].load(Ordering::Relaxed)), turns: CARD_TURNS.load(Ordering::Relaxed), errors: crate::gpu_errors(), losses: crate::gpu_health::losses(), steps: all() }
     }
 
     /// Where the job computed since [`Watch::start`].
@@ -191,7 +201,8 @@ impl Watch {
             // caught GPU errors (any purpose: they are global)
             reasons.push(Reason::GpuError);
         }
-        combine(turns > 0, session_reason(), reasons)
+        let steps = since(&self.steps).into_iter().filter(|r| r.purpose == Purpose::Export).collect();
+        Outcome { steps, ..combine(turns > 0, session_reason(), reasons) }
     }
 }
 
@@ -205,7 +216,7 @@ pub fn combine(card: bool, session: Option<Reason>, mut reasons: Vec<Reason>) ->
     if !card && reasons.is_empty() {
         reasons.push(Reason::NoCardStage);
     }
-    Outcome { card, reasons }
+    Outcome { card, reasons, steps: Vec::new() }
 }
 
 #[cfg(test)]
@@ -227,7 +238,7 @@ mod tests {
 
     #[test]
     fn only_export_work_counts() {
-        let w = Watch { fallbacks: std::array::from_fn(|i| FALLBACKS[i].load(Ordering::Relaxed)), turns: CARD_TURNS.load(Ordering::Relaxed), errors: u64::MAX, losses: u64::MAX };
+        let w = Watch { fallbacks: std::array::from_fn(|i| FALLBACKS[i].load(Ordering::Relaxed)), turns: CARD_TURNS.load(Ordering::Relaxed), errors: u64::MAX, losses: u64::MAX, steps: Vec::new() };
         note_fallback_for(Purpose::Display, Reason::CardBusy);
         note_card(Purpose::Display);
         assert!(FALLBACKS[index(Reason::CardBusy)].load(Ordering::Relaxed) == w.fallbacks[index(Reason::CardBusy)]);

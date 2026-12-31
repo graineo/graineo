@@ -739,7 +739,7 @@ fn measure_sigma(ctx: &mut Ctx, photo: &mut Photo, fam: Family, path: &Path, gpu
         session.install_spp_base(base);
         let out = ctx.tmp.join(format!("measure-{}.jpg", photo.index));
         let r = ctx.time(photo, "export_jpeg", "export JPEG (quality 90, sRGB)", "CPU", || {
-            develop::export::color::export(&mut session, &s, develop::export::Format::Jpeg { quality: 90 }, develop::export::Engine::Spp, &out, graineo_color::Space::Srgb, &develop::export::Options::default())
+            develop::export::export_with_opts(&mut session, &s, develop::export::Format::Jpeg { quality: 90 }, develop::export::Engine::Spp, &out, graineo_color::Space::Srgb, &develop::export::Options::default())
         })?;
         let _ = sysdirs::vfs::remove_file(&out);
         r.map_err(|e| Stop::Failed(e.to_string()))?;

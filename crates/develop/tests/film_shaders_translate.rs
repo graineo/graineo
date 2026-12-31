@@ -5,8 +5,8 @@
 fn film_shaders_validate_and_translate() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../third_party/spektrafilm-rs/crates/spektrafilm-shaders/wgsl");
     let mut names = Vec::new();
-    for entry in std::fs::read_dir(&dir).unwrap() {
-        let path = entry.unwrap().path();
+    let own = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/film/on_card.wgsl");
+    for path in std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).chain([own]) {
         if path.extension().is_none_or(|e| e != "wgsl") {
             continue;
         }
@@ -23,7 +23,7 @@ fn film_shaders_validate_and_translate() {
         naga::back::msl::write_string(&module, &info, &Default::default(), &Default::default()).unwrap_or_else(|e| panic!("{name} MSL: {e:?}"));
         names.push(name);
     }
-    for expected in ["gaussian_sum_h", "gaussian_sum_v", "upsample_add"] {
+    for expected in ["gaussian_sum_h", "gaussian_sum_v", "upsample_add", "on_card"] {
         assert!(names.iter().any(|n| n == expected), "{expected} not checked");
     }
 }

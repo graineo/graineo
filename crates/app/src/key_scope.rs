@@ -13,7 +13,7 @@ use std::sync::Mutex;
 
 /// A window above the app has the keyboard: an egui modal, or the preferences (a window of their own, not a modal).
 pub(crate) fn window_above(ctx: &egui::Context) -> bool {
-    ctx.memory(|m| m.top_modal_layer().is_some()) || crate::prefs::opened()
+    crate::main_focus::modal(ctx) || crate::prefs::opened()
 }
 
 /// Who a menu command meets.

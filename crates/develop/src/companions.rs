@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use crate::analysis_gpu::{run_rgb, FillMap, HazeCells, ToneCells};
 use crate::dehaze::HazeField;
 use crate::tone_eq::{Grid, ToneEq};
+use pools::compute_path;
 
 /// Interleaved linear RGB of a whole picture.
 #[derive(Clone, Copy)]
@@ -28,39 +29,46 @@ impl<'a> Picture<'a> {
 
 /// Fill Light log gain map of Sigma's counts ([`crate::filllight::log_gain_map_counts`]).
 pub fn fill_map_counts(lin: &crate::Linear) -> Vec<f32> {
-    if !x3f_core::merrill_new::active("filllight") {
-        if let Some(m) = run_rgb(&FillMap { weights: FillMap::COUNTS }, &lin.data, lin.width, lin.height) {
-            return m;
-        }
-    }
-    crate::filllight::log_gain_map_counts(lin)
+    fill_map(|| run_rgb(&FillMap { weights: FillMap::COUNTS }, &lin.data, lin.width, lin.height), || crate::filllight::log_gain_map_counts(lin))
 }
 
 /// Fill Light log gain map of the own pipeline ([`crate::filllight::log_gain_map`]).
 pub fn fill_map_own(lin: &crate::Linear, cal: &crate::Calibration) -> Vec<f32> {
-    if !x3f_core::merrill_new::active("filllight") {
-        if let Some(m) = run_rgb(&FillMap { weights: FillMap::own(cal) }, &lin.data, lin.width, lin.height) {
-            return m;
-        }
+    fill_map(|| run_rgb(&FillMap { weights: FillMap::own(cal) }, &lin.data, lin.width, lin.height), || crate::filllight::log_gain_map(lin, cal))
+}
+
+/// A Fill Light map from the card or the processor; its test form exists on the processor only.
+fn fill_map(card: impl FnOnce() -> Option<Vec<f32>>, processor: impl FnOnce() -> Vec<f32>) -> Vec<f32> {
+    if x3f_core::merrill_new::active("filllight") {
+        let _step = compute_path::on_processor(pools::Stage::Analysis, Some(compute_path::Cause::Planned("test form of Fill Light")));
+        return processor();
     }
-    crate::filllight::log_gain_map(lin, cal)
+    analysis(card, processor)
+}
+
+/// An analysis on the card, else (the reference) on the processor, either way in the list of computing steps.
+fn analysis<T>(card: impl FnOnce() -> Option<T>, processor: impl FnOnce() -> T) -> T {
+    if let Some(done) = compute_path::on_card(pools::Stage::Analysis, card) {
+        return done;
+    }
+    let _step = compute_path::on_processor(pools::Stage::Analysis, None);
+    processor()
 }
 
 /// Dehaze analysis ([`HazeField::analyze`]).
 pub fn haze(p: Picture<'_>) -> HazeField {
-    if let Some(cells) = run_rgb(&HazeCells, p.data, p.width, p.height) {
+    let card = || {
+        let cells = run_rgb(&HazeCells, p.data, p.width, p.height)?;
         let (gw, gh) = crate::analysis_gpu::haze_grid_size(p.width, p.height);
-        return HazeField::from_cells(p.width, p.height, gw, gh, &cells);
-    }
-    HazeField::analyze(p.data, p.width, p.height, 1.0)
+        Some(HazeField::from_cells(p.width, p.height, gw, gh, &cells))
+    };
+    analysis(card, || HazeField::analyze(p.data, p.width, p.height, 1.0))
 }
 
 /// Tone equalizer grid ([`Grid::analyze`]) for white `white` and the mask settings of `t`.
 pub fn toneq(p: Picture<'_>, white: f32, t: &ToneEq) -> Grid {
-    if let Some(g) = run_rgb(&ToneCells { white }, p.data, p.width, p.height) {
-        return Grid::from_cell_means(g, p.width, p.height, white, t);
-    }
-    Grid::analyze(p.data, p.width, p.height, white, t)
+    let card = || Some(Grid::from_cell_means(run_rgb(&ToneCells { white }, p.data, p.width, p.height)?, p.width, p.height, white, t));
+    analysis(card, || Grid::analyze(p.data, p.width, p.height, white, t))
 }
 
 /// The analyses of one picture, each computed on first use and kept.

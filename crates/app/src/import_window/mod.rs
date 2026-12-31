@@ -130,8 +130,9 @@ pub(super) fn show(ctx: &egui::Context, imp: &mut Import, f: &Frame) -> Out {
     // Esc: first what lies over the window (placeholder editor, large view), then the window; never while it runs
     let esc = !modal.any_popup_open && ctx.input(|i| i.key_pressed(egui::Key::Escape));
     if esc && out.answer == Answer::Open {
-        if imp.subfolder_editor.is_some() || imp.cameras_sheet {
+        if imp.subfolder_editor.is_some() || imp.names.editor.is_some() || imp.cameras_sheet {
             imp.subfolder_editor = None;
+            imp.names.editor = None;
             imp.cameras_sheet = false;
         } else if imp.big.is_some() && !f.running && !f.done {
             imp.big = None;
@@ -143,7 +144,7 @@ pub(super) fn show(ctx: &egui::Context, imp: &mut Import, f: &Frame) -> Out {
         }
     }
     // ↩ = the gold button (not while typing, not while the editor is open)
-    if out.answer == Answer::Open && !typing && imp.subfolder_editor.is_none() && ctx.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.is_none()) && (can || f.done) {
+    if out.answer == Answer::Open && !typing && imp.subfolder_editor.is_none() && imp.names.editor.is_none() && ctx.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.is_none()) && (can || f.done) {
         out.answer = Answer::Primary;
     }
     out
@@ -164,7 +165,9 @@ fn head_row(ui: &mut egui::Ui, imp: &mut Import, f: &Frame, out: &mut Out) {
     let max_w = (ui.available_width() - 90.0).max(120.0);
     ui.add_enabled_ui(!f.running && !f.done, |ui| {
         let r = sources::head_button(ui, imp, max_w);
-        egui::Popup::menu(&r).align(egui::RectAlign::BOTTOM_START).show(|ui| sources::menu(ui, imp, &mut out.pick));
+        // with the copy button of a missing library in it, the menu decides itself what closes it (`sources::menu`)
+        let closing = if imp.cameras.missing().is_some() { egui::PopupCloseBehavior::CloseOnClickOutside } else { egui::PopupCloseBehavior::CloseOnClick };
+        egui::Popup::menu(&r).align(egui::RectAlign::BOTTOM_START).close_behavior(closing).show(|ui| sources::menu(ui, imp, &mut out.pick));
     });
     ui.add_space(8.0);
     crate::help::info(ui, "import", "Fotos importieren", &crate::help::IMPORT);
@@ -200,15 +203,17 @@ pub(super) fn folder_name(p: &Path) -> String {
 }
 
 /// Photos the placeholder editor shows its result at: the first and the last chosen photo and one that lacks what
-/// the pattern needs (no capture date or no camera name), as far as there are any.
-pub(super) fn samples(imp: &Import) -> Vec<crate::token_editor::pattern::Sample> {
+/// the pattern needs (no capture date or no camera name), as far as there are any; with their place in the import.
+///
+/// `named`: for file names, where a photo without a capture time takes the day of the file, as the import does.
+pub(super) fn samples(imp: &Import, named: bool) -> Vec<(crate::token_editor::pattern::Sample, u32)> {
     let cells: Vec<usize> = imp.chosen().collect();
     let cells = if cells.is_empty() { (0..imp.cells.len()).collect() } else { cells };
     let sample = |ci: usize| {
         let k = &imp.cand[imp.cells[ci].members[0]];
         crate::token_editor::pattern::Sample {
             file: k.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-            capture: k.capture.clone(),
+            capture: k.capture.clone().or_else(|| (named && library::card_import::is_day(&k.tag)).then(|| k.tag.clone())),
             camera: imp.camera_names.vars(k.body.as_ref(), &k.format),
             title: None,
             mono: false,
@@ -217,21 +222,18 @@ pub(super) fn samples(imp: &Import) -> Vec<crate::token_editor::pattern::Sample>
             copyright: None,
         }
     };
-    let mut v = Vec::new();
-    if let Some(&a) = cells.first() {
-        v.push(sample(a));
-    }
-    if let Some(&b) = cells.last().filter(|&&b| Some(&b) != cells.first()) {
-        v.push(sample(b));
-    }
-    let odd = cells.iter().copied().find(|&ci| {
+    let last = cells.len().saturating_sub(1);
+    let odd = cells.iter().position(|&ci| {
         let k = &imp.cand[imp.cells[ci].members[0]];
         k.capture.is_none() || k.body.is_none()
     });
-    if let Some(o) = odd.filter(|o| Some(o) != cells.first() && Some(o) != cells.last()) {
-        v.push(sample(o));
+    let mut at: Vec<usize> = Vec::new();
+    for i in [Some(0), Some(last), odd].into_iter().flatten() {
+        if i < cells.len() && !at.contains(&i) {
+            at.push(i);
+        }
     }
-    v
+    at.into_iter().map(|i| (sample(cells[i]), i as u32)).collect()
 }
 
 /// The folders the first chosen photo goes to below the target ("2026/2026-12-14"), `None` without "by date".

@@ -318,7 +318,7 @@ pub(crate) fn replace(tmp: &Path, target: &Path, backup: &Path) -> Result<(), Fa
 }
 
 #[cfg(windows)]
-mod win {
+pub(crate) mod win {
     use super::Fail;
     use std::os::windows::ffi::OsStrExt;
     use std::os::windows::io::AsRawHandle;

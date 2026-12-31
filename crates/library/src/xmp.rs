@@ -13,6 +13,7 @@
 //! same-named RAW in the folder (RAW+JPEG as two images) – then `NAME.JPG.xmp`, so that the
 //! two do not share the same file. Originals are never modified.
 
+use photo_meta::capture_detail::CaptureDetail;
 use std::path::{Path, PathBuf};
 
 /// Own XMP namespace (English field names, prefix `graineo`).
@@ -65,6 +66,9 @@ pub struct Values {
     /// corrected capture time (new, original) as 'YYYY-MM-DDThh:mm:ss': `exif:DateTimeOriginal`
     /// (which Lightroom reads too) and `graineo:OriginalDateTime` (for restoring). `None`: no correction.
     pub time_correction: Option<(String, String)>,
+    /// fraction of the second of the corrected time, written behind it ([`crate::capture_detail`]; a time zone is not:
+    /// it belongs to the camera time)
+    pub time_fraction: CaptureDetail,
     /// copyright given in graineo (`dc:rights`); `None`: a `dc:rights` already in the file stays untouched
     pub copyright: Option<String>,
     /// title, description, creator set in graineo (`dc:title`, `dc:description`, `dc:creator`); `None`: one already in
@@ -318,6 +322,7 @@ pub fn read_text(text: &str) -> Option<Values> {
         let short = |s: &str| s.trim().chars().take(19).collect::<String>();
         if short(&new).len() == 19 && short(&orig).len() == 19 {
             w.time_correction = Some((short(&new), short(&orig)));
+            w.time_fraction = CaptureDetail::from_iso_tail(new.trim().get(19..).unwrap_or("")).fraction_only();
         }
     }
     let here = element(&text, "lr:hierarchicalSubject").map(li_texts).unwrap_or_default();
@@ -533,7 +538,8 @@ fn one_block(old: &str) -> std::borrow::Cow<'_, str> {
     joined_blocks(old).map_or(old.into(), Into::into)
 }
 
-fn joined_blocks(old: &str) -> Option<String> {
+/// [`one_block`] with its answer: `None` when there is nothing to join or joining is not safe.
+pub(crate) fn joined_blocks(old: &str) -> Option<String> {
     const RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
     let doc = roxmltree::Document::parse(old).ok()?;
     let rdf = doc.descendants().find(|n| n.has_tag_name((RDF, "RDF")))?;
@@ -615,7 +621,7 @@ pub fn insert_into(old: &str, w: &Values) -> Option<String> {
         if !old.contains("xmlns:exif=") && !tag.contains("xmlns:exif=") {
             tag.push_str("\n    xmlns:exif=\"http://ns.adobe.com/exif/1.0/\"");
         }
-        tag.push_str(&format!("\n   exif:DateTimeOriginal=\"{}\"\n   graineo:OriginalDateTime=\"{}\"", esc_attr(new), esc_attr(orig)));
+        tag.push_str(&format!("\n   exif:DateTimeOriginal=\"{}\"\n   graineo:OriginalDateTime=\"{}\"", esc_attr(&w.time_fraction.iso(new)), esc_attr(orig)));
     }
     for a in OUR_ATTRS {
         tag = without_attr(&tag, a);

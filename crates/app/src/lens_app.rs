@@ -68,7 +68,6 @@ impl App {
             Ok(()) => {
                 // photos that are open render again (the default is not part of their settings)
                 self.rendered_for = None;
-                self.status = crate::tr("Vorgabe für das Objektiv gespeichert").to_string();
             }
             Err(e) => self.status = crate::trf!("Vorgabe nicht gespeichert: {err}", err = e),
         }

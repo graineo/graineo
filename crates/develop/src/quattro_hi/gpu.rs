@@ -40,6 +40,17 @@ impl Exec {
     }
 }
 
+/// The processor computes a part of the chain that has a card path, held while it does ([`pools::compute_path`]).
+pub(super) fn on_processor(exec: Exec) -> pools::compute_path::Step {
+    let chosen = (exec == Exec::Processor).then_some(pools::compute_path::Cause::Planned("exact way chosen"));
+    pools::compute_path::on_processor(pools::Stage::QuattroHi, chosen)
+}
+
+/// `run` tries a part of the chain on the card.
+pub(super) fn on_card<T>(run: impl FnOnce() -> Option<T>) -> Option<T> {
+    pools::compute_path::on_card(pools::Stage::QuattroHi, run)
+}
+
 /// May the chain use the graphics card at all? (setting "Grafikkarte verwenden", device not lost, card answered)
 pub(super) fn allowed() -> bool {
     pools::gpu_allowed() && !GAVE_UP.load(Ordering::Relaxed)

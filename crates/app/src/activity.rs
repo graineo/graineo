@@ -1,8 +1,7 @@
-//! One status for all work, in the title bar right next to logo and app name: running work (a small spinner and
-//! the most important job, "+2" when more are running), short successes ("Export fertig · 12 Fotos", a few seconds)
-//! and errors of actions (red dot, "Export fehlgeschlagen" / "2 Fehler", until closed). It has a fixed width, so
-//! nothing moves when it appears or disappears. A click opens a small window attached to it: the errors with cause,
-//! file and buttons, then the running work.
+//! One status for all work: running work (a small spinner and the most important job, "+2" when more are running) and
+//! errors of actions (red dot, "Export fehlgeschlagen" / "2 Fehler", until closed). A click opens the list (the
+//! compartment "Aktivität" in Photos, elsewhere a small window): the errors with cause, file and buttons, the running
+//! work and what was done, which includes every message of the app ([`Notes::message`]; no other surface shows them).
 //!
 //! When nothing is to be shown the place holds a grey activity symbol (no spinner), so the list can always be found:
 //! a click, Window → Activities or [`SHORTCUT`] opens it, then with "Nichts läuft".
@@ -447,6 +446,8 @@ impl App {
         if self.lib.pairs_running() {
             v.push(Task::new(Rank::Delete, crate::tr("Doppelte JPEGs entfernen").to_string()));
         }
+        v.extend(crate::hdr_ui::checking_text().map(|t| Task::new(Rank::Merge, t)));
+        v.extend(crate::photo_copy::working_text().map(|t| Task::new(Rank::Export, t)));
         for (t, _, row) in crate::hdr_ui::activities() {
             v.push(Task::new(Rank::Merge, t).with_row(row));
         }
@@ -739,6 +740,8 @@ impl App {
             crate::scoring_activity::list_row(ui, task);
         } else if crate::foreign_ui_jobs::is_ours(task) {
             crate::foreign_ui_jobs::list_row(ui, task);
+        } else if crate::library_ui::photo_copy_ui::is_ours(task) {
+            self.lib.photo_copy_row(ui, task);
         } else if crate::apple_photos_off::is_ours(task) {
             crate::apple_photos_off::list_row(ui, task);
         } else if task.rank == Rank::Merge {
@@ -813,9 +816,6 @@ fn reread_text() -> Option<String> {
     let (done, total) = crate::library_ui::metadata_reread_ui::progress()?;
     Some(crate::trf!("Metadaten neu einlesen: {k} von {n}", k = crate::library_ui::thousands(done), n = crate::library_ui::thousands(total)))
 }
-
-/// How long a success stays in the status (seconds).
-const DONE_SECS: f64 = 5.0;
 
 /// Width of the activity symbol (points).
 const SYMBOL: f32 = 16.0;
@@ -912,8 +912,6 @@ pub struct Notes {
     seen_import: Option<String>,
     /// errors, oldest first; they stay until closed
     pub faults: Vec<Fault>,
-    /// last success and when it came
-    pub done: Option<(String, f64)>,
     /// the window below the status is open
     pub open: bool,
     test_opened: bool,
@@ -924,6 +922,11 @@ pub struct Notes {
 impl Notes {
     pub(crate) fn unseen(&self, import: Option<&str>) -> bool {
         self.unseen_fault || self.history.unseen() || import.is_some_and(|s| self.seen_import.as_deref() != Some(s))
+    }
+    /// The newest entry under "Erledigt", as shown.
+    #[cfg(test)]
+    pub(crate) fn last_done(&self) -> Option<String> {
+        self.history.entries().next_back().map(|e| crate::show_text(&e.text))
     }
     pub(crate) fn mark_seen(&mut self, import: Option<String>) {
         self.unseen_fault = false;
@@ -943,28 +946,22 @@ impl Notes {
 
     pub(crate) fn complete(&mut self, text: impl Into<engine::text::Text>, now: f64, target: Option<crate::activity_done::Target>) {
         let text = text.into();
-        let shown = crate::show_text(&text);
         self.history.push(crate::activity_done::Entry { text, at: now, target });
-        self.done(shown, now);
     }
 
-    pub fn done(&mut self, text: impl Into<String>, now: f64) {
-        self.done = Some((text.into(), now));
-    }
-
-    /// A free message from the app (`App::status`): errors stay, everything else is a short success. File names
-    /// and "Loading …" are not messages.
-    pub fn message(&mut self, text: &str, name: &str, now: f64) {
+    /// A free message from the app (`App::status`): errors stay under "Fehler", everything else is listed under
+    /// "Erledigt". Every message is seen there, so only what the surface does not show anyway is worth one (why nothing
+    /// happened, what was left out, what the app did by itself) – never progress and no mere confirmation.
+    pub fn message(&mut self, text: &str, now: f64) {
         let s = text.trim();
-        if s.is_empty() || s == name || s.starts_with("Lade ") || s.starts_with("Load ") {
+        if s.is_empty() {
             return;
         }
         let s = crate::menu::i18n::tr_msg(s).to_string();
-        // This summary accompanies a detailed error dialog; do not record a second, context-free fault.
-        if is_error(&s) && s != crate::tr("Ordner nicht hinzugefügt") {
+        if is_error(&s) {
             self.fault(Fault::from_message(&s));
         } else {
-            self.done(s, now);
+            self.complete(s, now, None);
         }
     }
 }
@@ -1141,15 +1138,16 @@ mod tests {
     }
 
     #[test]
-    fn messages_errors_stay_success_is_short() {
+    fn every_message_is_listed_errors_stay() {
         let mut n = Notes::default();
-        n.message("Lade X.X3F …", "", 1.0);
-        n.message("X.X3F", "X.X3F", 1.0);
-        assert!(n.faults.is_empty() && n.done.is_none());
-        n.message("3 Bilder: ★★★", "", 1.0);
-        assert_eq!(n.done.as_ref().map(|d| d.0.as_str()), Some("3 Bilder: ★★★"));
-        n.message("Einstellungen nicht gespeichert: keine Schreibrechte", "", 2.0);
-        n.message("Einstellungen nicht gespeichert: keine Schreibrechte", "", 3.0);
+        n.message(" ", 1.0);
+        assert!(n.faults.is_empty() && n.last_done().is_none());
+        n.message("Erst ein Foto auswählen", 1.0);
+        assert_eq!(n.last_done().as_deref(), Some("Erst ein Foto auswählen"));
+        assert!(n.unseen(None), "the rail marks it");
+        n.message("Einstellungen nicht gespeichert: keine Schreibrechte", 2.0);
+        n.message("Einstellungen nicht gespeichert: keine Schreibrechte", 3.0);
+        assert_eq!(n.history.entries().count(), 1, "an error is no success");
         assert_eq!(n.faults.len(), 1);
         assert_eq!(n.faults[0].title, "Einstellungen nicht gespeichert");
         assert_eq!(n.faults[0].cause, "Keine Schreibrechte");

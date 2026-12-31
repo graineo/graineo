@@ -16,7 +16,8 @@
 //! finished ([`may_overlap`]). In the browser's computing core (a fixed address space, [`finish_beside`]) nothing is
 //! opened ahead and each photo is finished right after its development on the job's own thread. Every photo's messages arrive in order (the finisher owns the counters and
 //! sends all of them), "Abbrechen" stops before the next photo and lets the one being finished end, and the result
-//! of every file is what the export wrote before (same encoder, same pixels; `rawdev::export::develop_for_file`).
+//! of every file is what the export wrote before (same encoder, same pixels). The pictures come from [`crate::picture`], the exact
+//! one or, when the user exports a draft, the quick development of a Sigma photo.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -24,12 +25,13 @@ use std::sync::mpsc::{sync_channel, Receiver};
 use sysdirs::clock::Instant;
 
 use develop::export::{Engine, Format};
-use develop::{Session, Settings};
+use develop::Settings;
 use photo_meta::export_meta::{ExportFields, Shot};
 
 use crate::export_diagnosis::Photo;
 use crate::jobs::{JobResult, OutputSource, EXPORT_CANCEL};
 use crate::meta::Meta;
+use crate::picture::{render, Opened, Origin, Output, Part, Photo as Subject, Quality, Refused, Request, Size, Source};
 use crate::text::Text;
 
 /// What a batch export is asked for (the fields of `Job::Export`).
@@ -60,9 +62,9 @@ struct Developed {
     out: PathBuf,
     target_name: PathBuf,
     replace: bool,
-    /// developed (Sigma: whether the SPP engine was used), or the error
-    result: Result<bool, String>,
-    /// encoding still to do (RAW and finished images; Sigma writes while it develops)
+    /// developed (whether from Sigma's exact base), or the error
+    result: Result<bool, Text>,
+    /// encoding still to do (RAW and finished images; a Sigma file is written already)
     pending: Option<rawdev::export::Pending>,
     /// the size-limited export wrote file and metadata already
     limited: Option<crate::size_limit::Outcome>,
@@ -250,94 +252,133 @@ fn develop_all<'s>(b: &'s Batch, scope: &'s sysdirs::thread::Scope<'s, '_>, hand
     }
 }
 
+/// The quality the user chose for the file ("Beste Qualität" or "Entwurf").
+fn quality(engine: Engine) -> Quality {
+    match engine {
+        Engine::Spp => Quality::Exact,
+        Engine::Own => Quality::Draft,
+    }
+}
+
 /// The development of one photo (stage 2): fills `d` (result, the encoding still to do, HDR, shooting data).
-fn develop_one(b: &Batch, d: &mut Developed, s: &Settings, opened: Option<sysdirs::thread::ScopedJoinHandle<'_, Opened>>, size_limit: Option<u64>, meta_overhead: &mut Option<u64>) {
-    let (format, color_space) = (b.format, if b.format.is_finished_image() { b.color_space } else { graineo_color::Space::Srgb });
-    let metadata_on = b.options.metadata != develop::export::Metadata::None;
-    let Developed { path, shot: shot_file, out, image, meta, result, pending, limited, hdr_on, hdr_possible, no_hdr_data, hdr_scene, decoder_shot, photo, .. } = d;
+fn develop_one(b: &Batch, d: &mut Developed, s: &Settings, ahead: Option<sysdirs::thread::ScopedJoinHandle<'_, Decoded>>, size_limit: Option<u64>, meta_overhead: &mut Option<u64>) {
+    let space = if b.format.is_finished_image() { b.color_space } else { graineo_color::Space::Srgb };
+    d.result = develop_photo(b, d, s, space, ahead, size_limit, meta_overhead).map_err(|e| e.message());
+}
+
+/// Whether the picture came from Sigma's exact base.
+fn develop_photo(b: &Batch, d: &mut Developed, s: &Settings, space: graineo_color::Space, ahead: Option<sysdirs::thread::ScopedJoinHandle<'_, Decoded>>, size_limit: Option<u64>, meta_overhead: &mut Option<u64>) -> Result<bool, Refused> {
+    let (format, quality) = (b.format, quality(b.engine));
     // "Abbrechen" ends the wait for the neural denoising in the middle of a photo
     let keep_going = || !EXPORT_CANCEL.load(Ordering::SeqCst);
-    let (path, shot_file, out, image, meta): (&Path, &Path, &Path, i64, &Meta) = (path, shot_file, out, *image, meta);
+    let opened = match ahead {
+        Some(h) => {
+            d.photo.ahead = true;
+            let doc = h.join().unwrap_or_else(|_| Err("abgebrochen".to_string()));
+            Opened::of(doc.map_err(Refused::Failed)?.ok_or(Refused::Superseded)?, s, &keep_going)?
+        }
+        None => Opened::open(&OutputSource { path: d.path.clone(), shot: d.shot.clone(), stem: d.stem.clone(), settings: s.clone() }, Size::Full, &keep_going)?,
+    };
+    d.photo.open = Some(d.photo.elapsed());
+    match &opened {
+        Opened::Other(doc) => {
+            d.photo.family = rawdev::facts::family(doc);
+            d.photo.megapixels = Some((doc.info.width * doc.info.height) as f64 / 1e6);
+            d.decoder_shot = Some(rawdev::export::shot(&doc.info)).filter(|s| !s.is_empty());
+        }
+        Opened::Sigma(_) => {
+            let sess = opened.session().expect("a Sigma photo");
+            d.photo.family = if sess.cal.is_quattro() { "Quattro" } else if sess.cal.is_classic() { "Classic" } else { "Merrill" }.into();
+            let [w, h] = sess.cal.full_size();
+            d.photo.megapixels = Some((w * h) as f64 / 1e6);
+        }
+    }
+    // every picture of this photo
+    let base = std::cell::Cell::new(false);
+    let picture = |settings: &Settings, part, output| {
+        let r = Request { photo: Subject::Output(&opened), settings, part, size: Size::Full, quality, output, purpose: pools::card::purpose() };
+        let p = render(&r, &keep_going)?;
+        base.set(matches!(p.source, Source::Base { .. }));
+        if p.origin != Origin::Exact {
+            crate::log(&format!("export {}: {:?}", d.out.display(), p.origin));
+        }
+        Ok::<_, Refused>(p)
+    };
+    let text = |e: String| Refused::Failed(e);
+    // 2×: checked with the size actually written, crop and border included (`develop::export::finish_output`, message
+    // `upscale::TOO_LARGE`)
+    if let Some(limit) = size_limit {
+        let img = picture(&crate::size_limit::base_settings(s), Part::Whole, Output::Space(space))?.into_rgb16()?;
+        let (shot_file, image, meta, shot) = (d.shot.as_path(), d.image, &d.meta, d.decoder_shot.clone());
+        let mut add = |p: &Path| write_export_metadata(p, shot_file, image, meta, &b.options, shot.clone());
+        let metadata_on = b.options.metadata != develop::export::Metadata::None;
+        d.limited = Some(crate::size_limit::write(&img, s, format, space, limit, &d.out, metadata_on, meta_overhead, &mut add).map_err(text)?);
+    } else if format.is_finished_image() {
+        let output = opened.output_for(s, quality, format, space, &b.options);
+        d.pending = Some(match &opened {
+            Opened::Other(doc) => {
+                let develop = |part| {
+                    let part = match part {
+                        rawdev::export::Part::Whole => Part::Whole,
+                        rawdev::export::Part::Rows(r) => Part::Rows([r.start, r.end]),
+                    };
+                    picture(s, part, output).and_then(|p| p.into_rgb16()).map_err(|e| e.message().untranslated())
+                };
+                rawdev::export::file_from(doc, s, format, &d.out, space, &b.options, &develop).map_err(text)?
+            }
+            Opened::Sigma(_) => {
+                let img = picture(s, Part::Whole, output)?.into_rgb16()?;
+                develop::export::write_finished(&img, &d.out, format, space, &b.options).map_err(|e| text(e.to_string()))?;
+                Box::new(|| Ok(rawdev::export::Encoded::Written(None)))
+            }
+        });
+    } else if format.is_scene_linear() {
+        match &opened {
+            Opened::Other(doc) => rawdev::export::write_scene(doc, picture(s, Part::Whole, Output::Scene)?.into_scene()?, format, &d.out, &b.options).map_err(text)?,
+            Opened::Sigma(_) => {
+                let scene = picture(&develop::export::scene_settings(s, &b.options), Part::Whole, Output::Scene)?.into_scene()?;
+                let shot = opened.session().expect("a Sigma photo").shot_info();
+                develop::export::write_scene(scene, format, &d.out, &b.options, &shot.model, shot.date).map_err(|e| text(e.to_string()))?;
+            }
+        }
+    } else {
+        // no developed picture: a DNG or the sensor layers
+        match &opened {
+            Opened::Other(doc) if format == Format::Dng => rawdev::export::export_dng(doc, s, &d.out, &b.options).map_err(text)?,
+            Opened::Other(_) => return Err(text("Dieses Exportformat gibt es nur für Sigma-X3F (hier JPEG, TIFF oder PNG)".into())),
+            Opened::Sigma(_) => {
+                let mut sess = opened.session().expect("a Sigma photo");
+                crate::jobs::ensure_sigma_for(&sess, s, b.engine, &keep_going).map_err(text)?;
+                base.set(develop::export::write_data(&mut sess, s, format, b.engine, &d.out, &b.options).map_err(|e| text(e.to_string()))?);
+            }
+        }
+    }
+    let from_base = base.get();
+    d.photo.develop_encode = d.photo.open.map(|o| d.photo.elapsed().saturating_sub(o));
+    let t_hdr = Instant::now();
     // HDR gain map: JPEG in sRGB/Display P3 without border, the export option on, no size limit (the map would not fit
     // into the limit's search)
-    *hdr_possible = b.gain_map && size_limit.is_none() && s.output_watermark.is_none() && matches!(format, Format::Jpeg { .. }) && matches!(color_space, graineo_color::Space::Srgb | graineo_color::Space::DisplayP3) && develop::film::border_fractions(&s.film).is_none();
-    let outcome = if crate::image_kind::of(path) != crate::image_kind::ImageKind::Foveon {
-        // (a merged photo not computed yet is merged first: never its stand-in)
-        let doc = match opened {
-            Some(h) => {
-                photo.ahead = true;
-                h.join().unwrap_or_else(|_| Err("abgebrochen".to_string()))
-            }
-            None => rawdev::RawDoc::open_ahead_for_output(path, s, &keep_going),
-        };
-        doc.and_then(|d| d.ok_or_else(|| "abgebrochen".to_string())).and_then(|mut doc| {
-            // oriented as on opening (also rotated by hand in Lightroom): crop and rotation refer to it
-            rawdev::lightroom::apply_orientation(&mut doc);
-            photo.open = Some(photo.elapsed());
-            rawdev::ai_denoise::ensure(&doc, s, &keep_going)?;
-            photo.family = rawdev::facts::family(&doc);
-            photo.megapixels = Some((doc.info.width * doc.info.height) as f64 / 1e6);
-            *decoder_shot = Some(rawdev::export::shot(&doc.info)).filter(|s| !s.is_empty());
-            if let Some(limit) = size_limit {
-                let base = crate::size_limit::render_raw(&doc, s, color_space)?;
-                let shot = decoder_shot.clone();
-                let mut add = |p: &Path| write_export_metadata(p, shot_file, image, meta, &b.options, shot.clone());
-                *limited = Some(crate::size_limit::write(&base, s, format, color_space, limit, out, metadata_on, meta_overhead, &mut add)?);
-            } else {
-                *pending = Some(rawdev::export::develop_for_file(&doc, s, format, out, color_space, &b.options)?);
-            }
-            photo.develop_encode = photo.open.map(|o| photo.elapsed().saturating_sub(o));
-            let t_hdr = Instant::now();
-            let headroom = s.hdr.effective(rawdev::export::hdr_auto(&doc), s.film.is_active());
-            *hdr_on = headroom.is_some();
+    d.hdr_possible = b.gain_map && size_limit.is_none() && s.output_watermark.is_none() && matches!(format, Format::Jpeg { .. }) && matches!(space, graineo_color::Space::Srgb | graineo_color::Space::DisplayP3) && develop::film::border_fractions(&s.film).is_none();
+    let headroom = match &opened {
+        Opened::Other(doc) => {
+            let headroom = s.hdr.effective(rawdev::export::hdr_auto(doc), s.film.is_active());
             // a finished image without HDR data (no gain map, nothing above white) gets no map, also with HDR switched
             // on by hand: it would only stretch highlights the file already clipped
-            *no_hdr_data = *hdr_on && !rawdev::export::hdr_source(&doc);
-            if let (Some(h), true) = (headroom, *hdr_possible && !*no_hdr_data) {
-                match rawdev::export::hdr_plan(&doc, s) {
-                    Ok(plan) => *hdr_scene = Some((plan, h)),
-                    Err(e) => eprintln!("export {}: HDR scene: {e}", out.display()),
-                }
-            }
-            photo.gain_map += t_hdr.elapsed();
-            Ok(false)
-        })
-    } else {
-        Session::open_for(path, s).map_err(|e| e.to_string()).and_then(|mut sess| {
-            photo.open = Some(photo.elapsed());
-            photo.family = if sess.cal.is_quattro() { "Quattro" } else if sess.cal.is_classic() { "Classic" } else { "Merrill" }.into();
-            let [w, h] = sess.cal.full_size();
-            photo.megapixels = Some((w * h) as f64 / 1e6);
-            crate::jobs::ensure_sigma_for(&sess, s, b.engine, &keep_going)?;
-            // 2×: checked with the size actually written, crop and border included
-            // (`develop::export::finish_output`, message `upscale::TOO_LARGE`)
-            let spp = if let Some(limit) = size_limit {
-                let (base, spp) = crate::size_limit::render_sigma(&mut sess, s, b.engine, color_space)?;
-                let mut add = |p: &Path| write_export_metadata(p, shot_file, image, meta, &b.options, None);
-                *limited = Some(crate::size_limit::write(&base, s, format, color_space, limit, out, metadata_on, meta_overhead, &mut add)?);
-                spp
-            } else {
-                develop::export::color::export(&mut sess, s, format, b.engine, out, color_space, &b.options).map_err(|e| e.to_string())?
-            };
-            photo.develop_encode = photo.open.map(|o| photo.elapsed().saturating_sub(o));
-            let t_hdr = Instant::now();
-            // Foveon: the scene-linear stage of the same development; the Sigma image itself is untouched
-            let headroom = s.hdr.effective(develop::HdrOutput::default_on(), s.film.is_active());
-            *hdr_on = headroom.is_some();
-            if let (Some(h), true) = (headroom, *hdr_possible) {
-                match sess.render_full_scene(s, develop::export::engine_for(&sess, s, b.engine) == Engine::Spp) {
-                    Ok(scene) => {
-                        let scene = develop::geometry::apply_f32(scene, s, sess.cal.orientation);
-                        *hdr_scene = Some((rawdev::export::HdrPlan::Scene((rawdev::export::luminance(&scene.data), scene.width, scene.height)), h));
-                    }
-                    Err(e) => eprintln!("export {}: HDR scene: {e}", out.display()),
-                }
-            }
-            photo.gain_map += t_hdr.elapsed();
-            Ok(spp)
-        })
+            d.no_hdr_data = headroom.is_some() && !rawdev::export::hdr_source(doc);
+            headroom
+        }
+        Opened::Sigma(_) => s.hdr.effective(develop::HdrOutput::default_on(), s.film.is_active()),
     };
-    *result = outcome;
+    d.hdr_on = headroom.is_some();
+    if let (Some(h), true) = (headroom, d.hdr_possible && !d.no_hdr_data) {
+        // the light of the scene, from the same development; the picture itself is untouched
+        match picture(s, Part::Whole, Output::Light).and_then(|p| p.into_light()) {
+            Ok(plan) => d.hdr_scene = Some((plan, h)),
+            Err(e) => eprintln!("export {}: HDR scene: {e}", d.out.display()),
+        }
+    }
+    d.photo.gain_map += t_hdr.elapsed();
+    Ok(from_base)
 }
 
 /// The `{creator}` and `{copyright}` of the watermark text, read from the library per photo (only when the text has
@@ -439,13 +480,13 @@ fn target(b: &Batch, i: usize, path: &Path, source: &Path, stem: &str, s: &Setti
 }
 
 /// The decoded original of the next photo (or why it did not open).
-type Opened = Result<Option<rawdev::RawDoc>, String>;
+type Decoded = Result<Option<rawdev::RawDoc>, String>;
 
 /// The next photo, opened on a helper thread while the current one develops (stage 1).
 struct Ahead<'s> {
     index: usize,
     source: OutputSource,
-    handle: sysdirs::thread::ScopedJoinHandle<'s, Opened>,
+    handle: sysdirs::thread::ScopedJoinHandle<'s, Decoded>,
 }
 
 impl<'s> Ahead<'s> {
@@ -625,8 +666,8 @@ impl<'a> Finisher<'a> {
 
     /// Encoding, metadata, gain map, the one write, publishing, library, diagnosis and message of one photo.
     fn finish(&mut self, done: usize, d: Developed) {
-        let Developed { source, path, shot, stem, image, meta, out, target_name, replace, result, pending, mut limited, hdr_on, hdr_possible, no_hdr_data, watermarked, hdr_scene, mut export_sdr, decoder_shot, mut photo } = d;
-        let mut result = result.map_err(Text::message);
+        let Developed { source, path: _, shot, stem, image, meta, out, target_name, replace, result, pending, mut limited, hdr_on, hdr_possible, no_hdr_data, watermarked, hdr_scene, mut export_sdr, decoder_shot, mut photo } = d;
+        let mut result = result;
         // encoding (a JPEG stays in memory until metadata and gain map are added)
         let t_write = Instant::now();
         let mut file = File { out: &out, memory: None };

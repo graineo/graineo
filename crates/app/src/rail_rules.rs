@@ -3,8 +3,8 @@
 //! whole specification and a change of the drawing cannot silently drop a mark (it did once: the area stroke vanished
 //! while a global fach was open).
 //!
-//! Vocabulary. An *area* (Photos, Darkroom, Print) owns the middle and the right side; a *fach* owns only the left
-//! side: the home fach of the area (Source / Darkroom / Print, `tool == None`) or a global fach (Look, History,
+//! Vocabulary. An *area* (Photos, Darkroom, Print, Merge) owns the middle and the right side; a *fach* owns only the left
+//! side: the home fach of the area (Source / Darkroom / Print / Merge, `tool == None`) or a global fach (Look, History,
 //! Activity). Exactly one left fach is shown, or none while the side is closed.
 //!
 //! Marks. Exactly one mark, never two: while the left side is open, the blue block behind
@@ -13,7 +13,7 @@
 //!
 //! Click rules:
 //! - Own area point: opens the home fach, or closes the side when the home fach is already open.
-//! - Another area point: switches the middle. The darkroom and Print open their home fach; Photos opens again the fach
+//! - Another area point: switches the middle. The darkroom, Print and Merge open their home fach; Photos opens again the fach
 //!   the surface of Photos (grid or single image) had last, so a Look or History chosen there is still there (the left
 //!   fach is remembered per surface, never reset to the library by the way back).
 //! - Look: a fach of the open photo, never of an area. From the darkroom or Print it leads back to the single image of
@@ -97,7 +97,7 @@ pub(crate) fn rail_click(s: RailState, photos_tool: &dyn Fn(bool) -> Option<Tool
 #[cfg(test)]
 mod tests {
     use super::*;
-    use Area::{Darkroom, Photos, Print};
+    use Area::{Darkroom, Merge, Photos, Print};
     use ToolTab::{FilmLook as Look, History};
 
     fn st(area: Area, single: bool, tool: Option<ToolTab>, open: bool) -> RailState { RailState { area, single, tool, open } }
@@ -108,7 +108,7 @@ mod tests {
     /// Every start state the app can reach: area x shape x left fach x side open.
     fn starts() -> Vec<RailState> {
         let mut v = Vec::new();
-        for (area, single) in [(Photos, false), (Photos, true), (Darkroom, true), (Print, true), (Print, false)] {
+        for (area, single) in [(Photos, false), (Photos, true), (Darkroom, true), (Print, true), (Print, false), (Merge, true), (Merge, false)] {
             for tool in [None, Some(History), Some(Look)] {
                 // the look is a fach of the single image only
                 if tool == Some(Look) && (area != Photos || !single) { continue; }
@@ -153,6 +153,9 @@ mod tests {
             (st(Print, false, Some(History), true), Point::Area(Photos), st(Photos, false, Some(History), true)),
             (st(Print, true, None, true), Point::Area(Darkroom), st(Darkroom, true, None, true)),
             (st(Darkroom, true, None, true), Point::Area(Print), st(Print, true, None, true)),
+            (st(Photos, false, None, false), Point::Area(Merge), st(Merge, false, None, true)),
+            (st(Merge, false, Some(History), true), Point::Area(Photos), st(Photos, false, Some(History), true)),
+            (st(Merge, true, None, true), Point::Area(Merge), st(Merge, true, None, false)),
             // the look always leads back to the single image
             (st(Darkroom, true, None, true), Point::Tool(Look), st(Photos, true, Some(Look), true)),
             (st(Darkroom, true, Some(History), false), Point::Tool(Look), st(Photos, true, Some(Look), true)),
@@ -175,7 +178,7 @@ mod tests {
 
     #[test]
     fn rules_hold_for_every_start_and_point() {
-        let points = [Point::Area(Photos), Point::Area(Darkroom), Point::Area(Print), Point::Tool(Look), Point::Tool(History)];
+        let points = [Point::Area(Photos), Point::Area(Darkroom), Point::Area(Print), Point::Area(Merge), Point::Tool(Look), Point::Tool(History)];
         for s in starts() {
             for p in points {
                 let to = rail_click(s, &memory, p);
@@ -185,7 +188,7 @@ mod tests {
                     _ => { assert_eq!(to.area, s.area, "{s:?} {p:?}"); }
                 }
                 // the darkroom and Print are entered on their home fach
-                if let Point::Area(a @ (Darkroom | Print)) = p { if a != s.area { assert_eq!(to.tool, None, "{s:?} {p:?}"); } }
+                if let Point::Area(a @ (Darkroom | Print | Merge)) = p { if a != s.area { assert_eq!(to.tool, None, "{s:?} {p:?}"); } }
                 // the result carries exactly one mark
                 let m = rail_state(to);
                 assert_eq!(m.area.is_some() as u8 + m.tool.is_some() as u8, 1);

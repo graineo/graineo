@@ -118,10 +118,10 @@ fn usual_pictures_come_from_the_card() {
             let places: Vec<(&str, Draw)> = vec![
                 ("fast preview", Box::new(|_, wide| if wide { drop(fast.render_wide(&cal, s)) } else { drop(fast.render(&cal, s)) })),
                 ("exact preview", Box::new(|_, wide| if wide { drop(exact.render_wide(&cal, s)) } else { drop(exact.render(&cal, s)) })),
-                ("developed, whole", Box::new(|n, wide| if wide { drop(n.render_full_wide(s, true)) } else { drop(n.render_full(s)) })),
-                ("developed, crop", Box::new(|n, wide| if wide { drop(n.render_region_wide(s, region)) } else { drop(n.render_region(s, region)) })),
-                ("without noise reduction, whole", Box::new(|n, wide| if wide { drop(n.render_full_wide(&plain, true)) } else { drop(n.render_full(&plain)) })),
-                ("without noise reduction, crop", Box::new(|n, wide| if wide { drop(n.render_region_wide(&plain, region)) } else { drop(n.render_region(&plain, region)) })),
+                ("developed, whole", Box::new(|n, wide| if wide { drop(n.render_full_wide(s, true)) } else { drop(n.render_full(s).expect("exact base")) })),
+                ("developed, crop", Box::new(|n, wide| if wide { drop(n.render_region_wide(s, region)) } else { drop(n.render_region(s, region).expect("exact base")) })),
+                ("without noise reduction, whole", Box::new(|n, wide| if wide { drop(n.render_full_wide(&plain, true)) } else { drop(n.render_full(&plain).expect("exact base")) })),
+                ("without noise reduction, crop", Box::new(|n, wide| if wide { drop(n.render_region_wide(&plain, region)) } else { drop(n.render_region(&plain, region).expect("exact base")) })),
             ];
             for (place, mut draw) in places {
                 for wide in [false, true] {

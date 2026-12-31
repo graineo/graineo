@@ -207,7 +207,7 @@ impl crate::App {
 
     /// The questions before an export: the folder, "overwrite?".
     fn export_ask(&mut self, ctx: &egui::Context, items: Vec<usize>) -> bool {
-        if items.is_empty() {
+        if items.is_empty() || self.export_refuse_misfit(&items) {
             return false;
         }
         if self.export_target_dir().is_none() {

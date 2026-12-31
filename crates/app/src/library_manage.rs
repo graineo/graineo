@@ -38,7 +38,7 @@ pub(super) enum Ask {
     /// remove merged photos (HDR) that carry work of their own; `undo`: asked by ⌘Z of the step that made them
     RemoveMerge { files: Vec<i64>, name: String, lines: Vec<String>, undo: bool },
     /// `shown`: the photos are all that is shown, in the order shown ("Als Sammlung ordnen …"), not the selection
-    NewCollection { kind: i64, name: String, parent: Option<i64>, with_selection: bool, selected: Vec<i64>, rule: String, shown: bool },
+    NewCollection { kind: i64, name: String, parent: Option<i64>, with_selection: bool, selected: Vec<i64>, shown: bool },
     Rename { target: Target, name: String },
     /// renaming a keyword onto a name that exists at the same place: merge `from` into `into`
     MergeKeyword { from: i64, into: i64 },
@@ -68,12 +68,16 @@ pub(super) enum Undo {
     QuickRemoved { label: String, images: Vec<i64> },
     /// a change of series and stacks (library_series.rs)
     Stack { label: String, change: library::series::Change },
+    /// the user's own order of a series (library_series_order.rs); the one step here ⇧⌘Z does again
+    SeriesOrder { label: String, change: library::series::Change },
     /// a face named outside the people view (frame in the single image, Info): its state before
     Faces { label: String, snap: library::face_index::Snapshot },
     /// a merged photo (HDR) created: ⌘Z stops its computation, removes it and restores the stacks
     Merge { label: String, file: i64, key: String, change: Option<library::series::Change> },
     /// a batch of merged photos (HDR, all brackets): ⌘Z stops the batch, removes the merges and restores the stacks
     MergeBatch { label: String, items: Vec<(i64, String, Option<library::series::Change>)> },
+    /// photos added to a focus stack (library_merge_add.rs): its photos and the stack in the grid before
+    MergeSources { label: String, file: i64, name: String, before: super::library_merge_add::Before },
     /// merged photos taken out of the library (⌘Z puts them back; their cached results go when the step expires)
     MergeRemoved { label: String, snap: Snapshot, files: Vec<i64> },
     /// "Metadaten neu einlesen": the library's values before (metadata_reread_ui.rs)
@@ -88,6 +92,8 @@ pub(super) enum Undo {
     Viewed { label: String, images: Vec<i64>, before: Vec<library::viewed_meta::Before> },
     /// labels set by answers about foreign labels (`foreign_ui_jobs.rs`): (photo, before, after)
     ForeignLabels { label: String, program: library::foreign_label_map::Program, changes: Vec<library::foreign_questions::Change> },
+    /// the saved filters changed (my_filters.rs): the list before
+    MyFilters { label: String, before: super::my_filters::List },
 }
 
 #[derive(Default)]
@@ -96,6 +102,8 @@ pub(super) struct Manage {
     pub undo: Vec<Undo>,
     /// when each step was made (parallel to `undo`, [`crate::undo_order::tick`])
     pub undo_at: Vec<u64>,
+    /// ordering steps of a series taken back: (when, label, the change that does it again); gone with the next step
+    pub series_redo: Vec<(u64, String, library::series::Change)>,
     /// a rating step and a step of this stack that belong together (tournament "Übernehmen": ratings and cover):
     /// (time of the rating step, time of the step here) – ⌘Z of one takes the other back as well
     pub with_rating: Option<(u64, u64)>,
@@ -116,6 +124,7 @@ pub(super) struct Manage {
 impl Manage {
     /// A new undoable step of the management.
     pub(super) fn push(&mut self, u: Undo) {
+        self.series_redo.clear();
         self.undo.push(u);
         self.undo_at.push(crate::undo_order::tick());
     }
@@ -135,8 +144,9 @@ impl Undo {
             Undo::Snap { snap, .. } | Undo::Order { snap, .. } | Undo::Added { snap, .. } | Undo::MergeRemoved { snap, .. } => snap.size(),
             Undo::Quick { images, .. } | Undo::QuickRemoved { images, .. } => images.len(),
             Undo::Sequence { before, .. } => before.photos.len(),
-            Undo::Stack { .. } | Undo::Faces { .. } | Undo::Merge { .. } => 1,
+            Undo::Stack { .. } | Undo::SeriesOrder { .. } | Undo::Faces { .. } | Undo::Merge { .. } | Undo::MergeSources { .. } => 1,
             Undo::MergeBatch { items, .. } => items.len(),
+            Undo::MyFilters { before, .. } => before.filters.len().max(1),
             Undo::Reread { undo, .. } => undo.size(),
             Undo::Metadata { undo, .. } => undo.size(),
             Undo::Viewed { before, .. } => before.len(),
@@ -147,7 +157,8 @@ impl Undo {
     }
 }
 
-/// Loss as dialog lines ("12 Fotos", "3 bearbeitete Fotos" …), only what is there.
+/// Loss as dialog lines ("12 Fotos", "3 bearbeitete Fotos" …), only what is there. The places in collections are not
+/// among them: they are kept until the photos are in the library again (`library::collection_keep`).
 pub(super) fn loss_lines(l: &Loss) -> Vec<String> {
     use crate::dialog::count;
     let mut v = vec![count(l.photos, crate::tr("Foto"), crate::tr("Fotos"))];
@@ -156,7 +167,6 @@ pub(super) fn loss_lines(l: &Loss) -> Vec<String> {
         (l.edited, "bearbeitetes Foto (Entwicklung)", "bearbeitete Fotos (Entwicklung)"),
         (l.rated, "bewertetes Foto (Sterne, Markierung, Etikett)", "bewertete Fotos (Sterne, Markierung, Etikett)"),
         (l.keywords, "Stichwort-Zuordnung", "Stichwort-Zuordnungen"),
-        (l.collections, "Zuordnung zu einer Sammlung", "Zuordnungen zu Sammlungen"),
         (l.faces, "benanntes Gesicht", "benannte Gesichter"),
     ] {
         if n > 0 {
@@ -237,11 +247,10 @@ impl LibraryView {
         let with_selection = kind == manage::COLLECTION && !selected.is_empty();
         let name = match kind {
             manage::SET => crate::tr("Neuer Sammlungssatz"),
-            manage::SMART => crate::tr("Neue Smart-Sammlung"),
             _ => crate::tr("Neue Sammlung"),
         }
         .to_string();
-        self.manage.ask = Some(Ask::NewCollection { kind, name, parent, with_selection, selected, rule: self.filter.text.trim().to_string(), shown: false });
+        self.manage.ask = Some(Ask::NewCollection { kind, name, parent, with_selection, selected, shown: false });
     }
 
     /// "Als Sammlung ordnen …" in the sort menu: a new collection with every photo shown, in the order shown; it opens
@@ -250,7 +259,7 @@ impl LibraryView {
         let selected = self.arrange_photos();
         let name = self.arrange_name();
         let name = if name.trim().is_empty() { crate::tr("Neue Sammlung").to_string() } else { name };
-        self.manage.ask = Some(Ask::NewCollection { kind: manage::COLLECTION, name, parent: None, with_selection: !selected.is_empty(), selected, rule: String::new(), shown: true });
+        self.manage.ask = Some(Ask::NewCollection { kind: manage::COLLECTION, name, parent: None, with_selection: !selected.is_empty(), selected, shown: true });
     }
 
     pub fn ask_imports_external(&mut self) {
@@ -317,12 +326,15 @@ impl LibraryView {
                 self.ask_new_collection(manage::COLLECTION, Some(id));
             }
             if lr::menu_item(ui, crate::tr("Smart-Sammlung erstellen …"), "", true) {
-                self.ask_new_collection(manage::SMART, Some(id));
+                self.new_smart_rule(Some(id), "");
             }
             if lr::menu_item(ui, crate::tr("Sammlungssatz erstellen …"), "", true) {
                 self.ask_new_collection(manage::SET, Some(id));
             }
             lr_set(ui);
+        }
+        if c.kind == 2 && !c.duplicates && lr::menu_item(ui, crate::tr("Regel bearbeiten …"), "", true) {
+            self.edit_smart_rule(id);
         }
         if lr::menu_item(ui, crate::tr("Umbenennen …"), "", true) {
             self.manage.ask = Some(Ask::Rename { target: Target::Collection(id), name: c.name.clone() });
@@ -372,6 +384,7 @@ impl LibraryView {
         if c.kind != 1 && lr::menu_item(ui, crate::tr("Beste Fotos in dieser Sammlung …"), "", true) {
             self.best_request(Some(if c.kind == 2 { Source::Smart(id) } else { Source::Collection(id) }));
         }
+        self.collection_exchange_menu(ui, c);
         lr_set(ui);
         let text = match c.kind {
             1 => crate::tr("Sammlungssatz löschen …"),
@@ -446,7 +459,7 @@ impl LibraryView {
 
     // ───────────────────────────────────────── Jobs in the background
 
-    fn collection_job(&mut self, label: String, smart: bool, work: impl FnOnce(&Db) -> Result<Snapshot, String> + Send + 'static) {
+    pub(super) fn collection_job(&mut self, label: String, smart: bool, work: impl FnOnce(&Db) -> Result<Snapshot, String> + Send + 'static) {
         self.in_background(
             move |db| {
                 let snap = work(db)?;
@@ -456,10 +469,9 @@ impl LibraryView {
                 }
                 Ok(snap)
             },
-            move |b, actions, r| match r {
+            move |b, _, r| match r {
                 Ok(snap) => {
                     b.after_collections_changed();
-                    actions.push(Action::Status(label.clone()));
                     b.manage.push(Undo::Snap { label, snap, keywords: false, smart });
                     b.ops += 1;
                 }
@@ -478,7 +490,7 @@ impl LibraryView {
                     b.adopt_or_reload(loaded);
                     // rules of smart collections may have followed a rename or a merge
                     b.after_collections_changed();
-                    actions.push(Action::Status(keyword_status(&label, &snap)));
+                    actions.extend(keyword_status(&snap).map(Action::Status));
                     b.manage.push(Undo::Snap { label, snap, keywords: true, smart: true });
                     b.ops += 1;
                 }
@@ -518,6 +530,7 @@ impl LibraryView {
     pub(super) fn after_collections_changed(&mut self) {
         if let Some(db) = &self.db {
             let list = db.collections_shown(crate::apple_photos_ui::shown()).unwrap_or_default();
+            self.collection_pairs = super::library_photo_count::pairs_in_collections(db, &self.rows);
             self.set_collections(list);
         }
         let gone = match self.source {
@@ -613,6 +626,10 @@ impl LibraryView {
         let Some(u) = self.manage.undo.pop() else { return false };
         let at = self.manage.undo_at.pop().unwrap_or_else(crate::undo_order::tick);
         match u {
+            Undo::MyFilters { label, before } => {
+                self.put_my_filters(before);
+                self.manage_message = Some(crate::trf!("Rückgängig: {a}", a = label));
+            }
             Undo::ForeignLabels { label, program, changes } => {
                 self.in_background(
                     move |db| library::foreign_questions::restore(db, program, &changes).map(|_| ()),
@@ -651,6 +668,7 @@ impl LibraryView {
                     },
                 );
             }
+            Undo::SeriesOrder { label, change } => self.series_order_restore(label, change, at, false),
             Undo::Stack { label, change } => {
                 let kept = change.clone();
                 // the rating step made together with it (taken back with it, unless ⌘Z came from there)
@@ -679,6 +697,7 @@ impl LibraryView {
                     },
                 );
             }
+            Undo::MergeSources { label, file, name, before } => self.undo_merge_sources(label, file, name, before, at),
             Undo::Merge { label, file, key, change } => {
                 // its first computation still runs: cancelling it takes the photo out again (the job cleans up,
                 // hdr_ui::run) – unless a change is waiting to take over, then the photo is removed here
@@ -712,6 +731,7 @@ impl LibraryView {
                     return true;
                 }
                 let worked = !lines.is_empty();
+                let kind = self.merge_kind_of(file);
                 let kept = (key.clone(), change.clone());
                 self.in_background(
                     // the stack back and the photo out in one transaction
@@ -724,7 +744,7 @@ impl LibraryView {
                         Ok(snap) => {
                             if worked {
                                 // its work is not lost: one more ⌘Z brings the photo back
-                                b.manage.push(Undo::MergeRemoved { label: crate::tr("HDR entfernen").to_string(), snap, files: vec![file] });
+                                b.manage.push(Undo::MergeRemoved { label: kind.remove().to_string(), snap, files: vec![file] });
                             } else {
                                 crate::hdr_ui::forget_file(file);
                             }
@@ -734,7 +754,7 @@ impl LibraryView {
                         }
                         Err(e) => {
                             b.manage.put_back(Undo::Merge { label, file, key: kept.0, change: kept.1 }, at);
-                            actions.push(Action::Status(crate::trf!("HDR nicht entfernt: {e}", e = e)));
+                            actions.push(Action::Status(kind.not_removed(&e)));
                         }
                     },
                 );
@@ -828,7 +848,7 @@ impl LibraryView {
                         }
                         Err(e) => {
                             b.manage.put_back(Undo::MergeRemoved { label, snap: kept, files }, at);
-                            actions.push(Action::Status(crate::trf!("HDR nicht zurückgeholt: {e}", e = crate::menu::i18n::tr_msg(&e))));
+                            actions.push(Action::Status(crate::trf!("Foto nicht zurückgeholt: {e}", e = crate::menu::i18n::tr_msg(&e))));
                         }
                     },
                 );
@@ -953,7 +973,7 @@ impl LibraryView {
 
     /// Take `images` out of the collection shown (⌫ in a collection, context menu): only the assignment, the
     /// photos and their files stay; ⌘Z puts them back. Nothing happens outside a collection.
-    pub fn remove_from_collection(&mut self, images: Vec<i64>, actions: &mut Vec<Action>) {
+    pub fn remove_from_collection(&mut self, images: Vec<i64>) {
         let Some(name) = self.removable_collection() else { return };
         if images.is_empty() {
             return;
@@ -973,19 +993,17 @@ impl LibraryView {
                 }
                 self.source_changed();
                 self.quick_send(QuickJob::Set(inside.clone(), false));
-                actions.push(Action::Status(label.clone()));
                 self.manage.push(Undo::QuickRemoved { label, images: inside });
             }
             Source::Collection(id) => {
                 let ticket = self.load_ticket();
                 self.in_background(
                     move |db| manage::remove_from_collection(db, id, &images).map(|(n, snap)| (n, snap, ticket.load(db).ok())),
-                    move |b, actions, r| match r {
+                    move |b, _, r| match r {
                         Ok((0, _, _)) => {}
                         Ok((_, snap, loaded)) => {
                             b.after_collections_changed();
                             b.adopt_or_reload(loaded);
-                            actions.push(Action::Status(label.clone()));
                             b.manage.push(Undo::Snap { label, snap, keywords: false, smart: false });
                         }
                         Err(e) => b.dialog = Some(Dialog::Error(e)),
@@ -996,12 +1014,6 @@ impl LibraryView {
         }
     }
 
-    /// Like [`Self::remove_from_collection`] for a call from outside the grid (the ⌫ key in every view).
-    pub fn remove_from_collection_external(&mut self, images: Vec<i64>) -> Vec<Action> {
-        let mut a = Vec::new();
-        self.remove_from_collection(images, &mut a);
-        a
-    }
 
     // ───────────────────────────────────────── Drag and drop onto collections
 
@@ -1018,6 +1030,7 @@ impl LibraryView {
             move |b, actions, r| match r {
                 Ok((n, snap)) => {
                     b.after_collections_changed();
+                    crate::recent_picks::note_collection(id);
                     let text = if n == 0 {
                         crate::trf!("Schon in „{a}“", a = name)
                     } else {
@@ -1171,6 +1184,7 @@ impl LibraryView {
             // (the step this question belongs to was carried out or dropped meanwhile: nothing left to ask)
             Ask::RemoveMerge { files, undo: true, .. } if self.merge_step_of(files).is_none() => keep = false,
             Ask::RemoveMerge { files, name, lines, undo } => {
+                let kind = self.merge_kind_of(files.first().copied().unwrap_or(-1));
                 let title = if files.len() == 1 { crate::trf!("„{a}“ entfernen?", a = name) } else { crate::trf!("{a} entfernen?", a = name) };
                 let a = dialog::show(
                     ctx,
@@ -1178,10 +1192,10 @@ impl LibraryView {
                     &title,
                     dialog::WIDTH,
                     |ui| {
-                        dialog::text(ui, crate::tr("Die Quellen bleiben. Mit dem HDR verschwinden:"));
+                        dialog::text(ui, crate::tr("Die Quellen bleiben. Mit dem Foto verschwinden:"));
                         lines.iter().for_each(|t| dialog::chip(ui, t));
                     },
-                    Buttons::confirm(crate::tr("HDR entfernen"), true),
+                    Buttons::confirm(kind.remove(), true),
                 );
                 match a {
                     Answer::Primary => {
@@ -1227,14 +1241,13 @@ impl LibraryView {
                     Answer::Open => {}
                 }
             }
-            Ask::NewCollection { kind, name, parent, with_selection, selected, rule, shown } => {
+            Ask::NewCollection { kind, name, parent, with_selection, selected, shown } => {
                 let title = match *kind {
                     manage::SET => crate::tr("Sammlungssatz erstellen"),
-                    manage::SMART => crate::tr("Smart-Sammlung erstellen"),
                     _ => crate::tr("Sammlung erstellen"),
                 };
                 let sets = self.set_choices();
-                let can = !name.trim().is_empty() && (*kind != manage::SMART || !rule.trim().is_empty());
+                let can = !name.trim().is_empty();
                 let a = dialog::show(
                     ctx,
                     "bib-neue-sammlung",
@@ -1244,12 +1257,6 @@ impl LibraryView {
                         dialog::input(ui, crate::tr("Name"), name);
                         ui.add_space(4.0);
                         Self::set_choice(ui, "bib-neue-sammlung-satz", &sets, parent);
-                        if *kind == manage::SMART {
-                            ui.add_space(4.0);
-                            ui.label(egui::RichText::new(crate::tr("Regel")).small().color(lr::TEXT_DIM()));
-                            let rule_field = lr::edit_field(ui, egui::TextEdit::singleline(rule).desired_width(ui.available_width()));
-                            lr::hover_tip(ui, &rule_field, crate::tr("Suchausdruck"));
-                        }
                         if *kind == manage::COLLECTION {
                             ui.add_space(4.0);
                             let label = if *shown { crate::trf!("Gezeigte Fotos hinzufügen ({a})", a = selected.len()) } else { crate::trf!("Ausgewählte Fotos hinzufügen ({a})", a = selected.len()) };
@@ -1264,24 +1271,24 @@ impl LibraryView {
                     Answer::Primary => {
                         let (kind, name, parent, arranged) = (*kind, name.trim().to_string(), *parent, *shown);
                         let images = if *with_selection { selected.clone() } else { Vec::new() };
-                        let rule = (kind == manage::SMART).then(|| rule.trim().to_string());
+                        let filled = !images.is_empty();
                         if let Some(p) = parent {
                             self.open_collections.insert(p);
                         }
                         self.in_background(
                             move |db| {
-                                let id = manage::create_collection(db, kind, &name, parent, rule.as_deref())?;
+                                let id = manage::create_collection(db, kind, &name, parent, None)?;
                                 if !images.is_empty() {
                                     manage::add_to_collection(db, id, &images)?;
                                 }
-                                if kind == manage::SMART {
-                                    let _ = library::collection_file::write_if_enabled(db);
-                                }
-                                Ok((id, name))
+                                Ok(id)
                             },
-                            move |b, actions, r| match r {
-                                Ok((id, name)) => {
+                            move |b, _, r| match r {
+                                Ok(id) => {
                                     b.after_collections_changed();
+                                    if filled {
+                                        crate::recent_picks::note_collection(id);
+                                    }
                                     // in an ordered level it comes last: show it there
                                     b.open_parents_of(id);
                                     b.collection_drag.scroll_to = Some(id);
@@ -1291,7 +1298,6 @@ impl LibraryView {
                                         manage::SET => {
                                             b.open_collections.insert(id);
                                         }
-                                        manage::SMART => b.set_source(Source::Smart(id)),
                                         _ => {
                                             b.set_source(Source::Collection(id));
                                             if arranged {
@@ -1300,8 +1306,6 @@ impl LibraryView {
                                             }
                                         }
                                     }
-                                    let snap_label = crate::trf!("„{a}“ erstellt", a = name);
-                                    actions.push(Action::Status(snap_label));
                                 }
                                 Err(e) => b.dialog = Some(Dialog::Error(e)),
                             },
@@ -1491,7 +1495,7 @@ impl LibraryView {
                                     b.adopt_or_reload(loaded);
                                     b.after_collections_changed();
                                     let label = if skipped.is_empty() { crate::trf!("{n} Vorschläge angewendet", n = done) } else { crate::trf!("{n} Vorschläge angewendet, {m} übersprungen", n = done, m = skipped.len()) };
-                                    actions.push(Action::Status(keyword_status(&label, &snap)));
+                                    actions.push(Action::Status(std::iter::once(label.clone()).chain(keyword_status(&snap)).collect::<Vec<_>>().join(" · ")));
                                     if !snap.is_empty() {
                                         b.manage.push(Undo::Snap { label, snap, keywords: true, smart: true });
                                     }
@@ -1725,15 +1729,16 @@ mod tests {
     fn loss_lines_name_only_what_is_lost() {
         let l = Loss { photos: 3, copies: 0, edited: 2, rated: 0, keywords: 0, collections: 1, faces: 0 };
         let v = loss_lines(&l);
-        assert_eq!(v.len(), 3, "{v:?}");
+        assert_eq!(v.len(), 2, "the places in collections are kept, not lost: {v:?}");
         assert!(v[0].contains('3'));
     }
 }
 
 /// Status text after a keyword change: the label, the smart collections that followed or were kept unchanged
 /// (ambiguous terms), and a follow-up step that failed after the change was saved (the change stands, ⌘Z works).
-pub(crate) fn keyword_status(label: &str, snap: &Snapshot) -> String {
-    let mut parts = vec![label.to_string()];
+/// What a change of keywords brought along beyond itself (smart collections, files not written); `None`: nothing.
+pub(crate) fn keyword_status(snap: &Snapshot) -> Option<String> {
+    let mut parts = Vec::new();
     match snap.smart_changed() {
         0 => {}
         1 => parts.push(crate::tr("1 Smart-Sammlung angepasst").to_string()),
@@ -1745,7 +1750,7 @@ pub(crate) fn keyword_status(label: &str, snap: &Snapshot) -> String {
     if let Some(w) = snap.warnings().first() {
         parts.push(crate::trf!("Gespeichert, aber nicht alles nachgezogen: {e}", e = w));
     }
-    parts.join(" · ")
+    (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
 #[cfg(test)]

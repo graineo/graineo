@@ -1,6 +1,8 @@
 //! Shooting data of a photo in neutral form (camera, lens, exposure, date) and how it is written as XMP paths and
 //! image properties, and what goes into an exported file ([`ExportFields`], [`OwnFields`]). Reading it from X3F properties is in [`crate::x3f_shot`], from other file headers in `library::export_meta`.
 
+use crate::capture_detail::CaptureDetail;
+
 /// Shooting data of a photo (all optional).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Shot {
@@ -10,6 +12,8 @@ pub struct Shot {
     pub lens: Option<String>,
     /// "YYYY:MM:DD HH:MM:SS" (camera time, without time zone)
     pub date: Option<String>,
+    /// fraction of the second and time zone of `date`
+    pub date_detail: CaptureDetail,
     /// seconds
     pub exposure_time: Option<f64>,
     pub f_number: Option<f64>,
@@ -35,7 +39,10 @@ impl Shot {
     /// Fields of `self`, missing ones from `other`.
     pub fn or(self, other: Option<Shot>) -> Shot {
         let Some(o) = other else { return self };
+        // fraction and zone only beside the date they describe
+        let date_detail = if self.date.is_none() || self.date == o.date { self.date_detail.or(o.date_detail) } else { self.date_detail };
         Shot {
+            date_detail,
             make: self.make.or(o.make),
             model: self.model.or(o.model),
             lens_make: self.lens_make.or(o.lens_make),
@@ -64,7 +71,7 @@ impl Shot {
         // also given as image properties (see `exif_properties`); TIFF takes them from here, JPEG from there
         put("exifEX:LensMake", self.lens_make.clone());
         put("exifEX:LensModel", self.lens.clone());
-        let iso_date = self.date.as_deref().and_then(crate::image::exif_date);
+        let iso_date = self.date.as_deref().and_then(crate::image::exif_date).map(|d| self.date_detail.iso(&d));
         put("exif:DateTimeOriginal", iso_date.clone());
         put("exif:DateTimeDigitized", iso_date);
         put("exif:FocalLengthIn35mmFilm", self.focal_length_35mm.map(|f| f.to_string()));
@@ -87,6 +94,14 @@ impl Shot {
         if let Some(d) = &self.date {
             v.push(("DateTimeOriginal", Prop::Text(d.clone())));
             v.push(("DateTimeDigitized", Prop::Text(d.clone())));
+            if let Some(s) = self.date_detail.sub_sec() {
+                v.push(("SubsecTimeOriginal", Prop::Text(s.clone())));
+                v.push(("SubsecTimeDigitized", Prop::Text(s)));
+            }
+            if let Some(z) = self.date_detail.offset() {
+                v.push(("OffsetTimeOriginal", Prop::Text(z.clone())));
+                v.push(("OffsetTimeDigitized", Prop::Text(z)));
+            }
         }
         if let Some(f) = self.focal_length_35mm {
             v.push(("FocalLenIn35mmFilm", Prop::Number(f as f64)));

@@ -17,6 +17,7 @@ use std::time::Duration;
 use sysdirs::clock::Instant;
 
 use develop::{Settings, View};
+use engine::live::Cancel;
 
 /// Wait this long after the last change before developing.
 const DELAY: Duration = Duration::from_millis(1500);
@@ -235,26 +236,29 @@ pub const DENOISE_NOT_READY: &str = "neural denoising not computed yet";
 /// Develop at full resolution (with crop and rotation, without darkroom border) and reduce to `level`, for a picture
 /// that is stored ([`DENOISE_NOT_READY`]).
 pub fn render(path: &Path, settings: &Settings, level: u32) -> Result<image::RgbImage, String> {
-    render_with(path, settings, level, None)
+    render_with(path, settings, level, None, &Cancel::new())
 }
 
-/// [`render`] for an output (copy, slideshow, the browser's view): computes the neural denoising if it is missing;
-/// `keep_going` ends the wait.
+/// [`render`] for an output (copy, the browser's view): computes the neural denoising if it is missing; `keep_going`
+/// ends the wait.
 pub fn render_output(path: &Path, settings: &Settings, level: u32, keep_going: Going) -> Result<image::RgbImage, String> {
-    render_with(path, settings, level, Some(keep_going))
+    render_with(path, settings, level, Some(keep_going), &Cancel::new())
 }
 
 /// Asked again and again during a long wait: go on?
 pub type Going<'a> = &'a (dyn Fn() -> bool + Sync);
 
-pub(crate) fn render_with(path: &Path, settings: &Settings, level: u32, wait: Option<Going>) -> Result<image::RgbImage, String> {
+/// The way of both: `wait` as in [`render_output`] (`None`: never computes the neural denoising); stops at its next step
+/// once `cancel` asks for it (then an error).
+pub(crate) fn render_with(path: &Path, settings: &Settings, level: u32, wait: Option<Going>, cancel: &Cancel) -> Result<image::RgbImage, String> {
     use engine::image_kind::ImageKind;
     let path = &local_file(path)?;
     match engine::image_kind::of(path) {
         ImageKind::Other => Err(crate::tr("lässt sich nicht entwickeln").into()),
-        ImageKind::Foveon => render_foveon(path, settings, level, wait),
+        ImageKind::Foveon => render_foveon(path, settings, level, wait, cancel),
         ImageKind::Raw | ImageKind::Done => {
-            let mut doc = rawdev::RawDoc::open_for(path, settings, &|| true)?.ok_or("abgebrochen")?;
+            let mut doc = rawdev::RawDoc::open_for(path, settings, &|| !cancel.is_cancelled())?.ok_or("abgebrochen")?;
+            go_on(cancel)?;
             // oriented as on opening (also rotated by hand in Lightroom): the settings (crop, rotation) refer to it;
             // without it a photo rotated in Lightroom got a large preview lying on its side
             rawdev::lightroom::apply_orientation(&mut doc);
@@ -275,7 +279,7 @@ pub fn render_mask_space(path: &Path, settings: &Settings) -> Result<(develop::R
             // (a mask needs no neural denoising: never computed for it)
             let s = if rawdev::ai_denoise::sigma_pending(path, &s) { engine::jobs::without_denoising(&s) } else { s };
             let mut session = develop::Session::open_for(path, settings).map_err(|e| e.to_string())?;
-            let img = session.render_full(&s);
+            let img = session.render_full(&s)?;
             Ok((img, session.cal.orientation))
         }
         ImageKind::Raw | ImageKind::Done => {
@@ -296,16 +300,32 @@ fn to_rgb(img: develop::Rgb16, level: u32) -> Result<image::RgbImage, String> {
     Ok(library::preview::downscale(rgb, level))
 }
 
-fn render_foveon(path: &Path, settings: &Settings, level: u32, wait: Option<Going>) -> Result<image::RgbImage, String> {
+/// An error once `cancel` asks to stop.
+pub(crate) fn go_on(cancel: &Cancel) -> Result<(), String> {
+    if cancel.is_cancelled() { Err("abgebrochen".into()) } else { Ok(()) }
+}
+
+fn render_foveon(path: &Path, settings: &Settings, level: u32, wait: Option<Going>, cancel: &Cancel) -> Result<image::RgbImage, String> {
     let s = for_render(settings)?;
     if wait.is_none() && rawdev::ai_denoise::sigma_pending(path, &s) {
         return Err(DENOISE_NOT_READY.into());
     }
     let mut session = develop::Session::open_for(path, settings).map_err(|e| e.to_string())?;
+    go_on(cancel)?;
     if let Some(keep_going) = wait {
         rawdev::ai_denoise::ensure_sigma(&session, &s, keep_going)?;
     }
-    to_rgb(session.render_full_cropped(&s), level)
+    // Sigma's base takes most of the time: computed here, where it can stop, and used by the rendering below (which
+    // tries once more if this fails and then ends with its error: nothing else is stored as the photo)
+    let effective = s.effective();
+    if develop::Session::uses_spp(&effective) {
+        let key = effective.spp_key(path);
+        if let Ok(counts) = develop::diskcache::working_key(path, &key, cancel.flag()) {
+            session.install_spp(key, counts);
+        }
+        go_on(cancel)?;
+    }
+    to_rgb(session.render_full_cropped(&s)?, level)
 }
 
 /// Develop `doc` at full resolution and reduce to `level` – for previews that are stored ([`DENOISE_NOT_READY`]).
@@ -371,7 +391,7 @@ pub fn render_offline_timed(path: &Path, level: u32) -> (Result<image::RgbImage,
     let result = match engine::image_kind::of(path) {
         ImageKind::Foveon => pools::platform::background_run(|| {
             let own = crate::sidecar::own_settings(path);
-            render_foveon(path, &own.unwrap_or_default(), level, None)
+            render_foveon(path, &own.unwrap_or_default(), level, None, &Cancel::new())
         }),
         ImageKind::Raw => (|| {
             let t = Instant::now();

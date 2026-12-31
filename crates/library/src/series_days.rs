@@ -42,10 +42,10 @@ pub(crate) fn watch(conn: &Connection) -> rusqlite::Result<()> {
     let of_image = |id: &str| format!("SELECT substr(d.capture_time, 1, 10) AS day FROM image b JOIN file d ON d.id = b.file WHERE b.id = {id} AND d.capture_time IS NOT NULL");
     let stacks = mark(&format!("SELECT '{STACKS}' AS day"), "");
     conn.execute_batch(&format!(
-        "CREATE TEMP TRIGGER IF NOT EXISTS days_file AFTER UPDATE OF capture_time, folder, camera, aperture, time, status ON main.file
+        "CREATE TEMP TRIGGER IF NOT EXISTS days_file AFTER UPDATE OF capture_time, folder, camera, aperture, time, status, mtime ON main.file
          WHEN (OLD.capture_time IS NOT NEW.capture_time OR OLD.folder <> NEW.folder OR OLD.camera IS NOT NEW.camera
                OR (OLD.aperture IS NULL) <> (NEW.aperture IS NULL) OR (OLD.time IS NULL) <> (NEW.time IS NULL)
-               OR (OLD.status IN (3, 4)) <> (NEW.status IN (3, 4)))
+               OR (OLD.status IN (3, 4)) <> (NEW.status IN (3, 4)) OR OLD.mtime IS NOT NEW.mtime)
               AND NEW.id NOT IN (SELECT file FROM exported_file)
          BEGIN {old_day} {new_day} END;
          CREATE TEMP TRIGGER IF NOT EXISTS days_file_hidden AFTER UPDATE OF status ON main.file WHEN NEW.status = 4 AND OLD.status <> 4

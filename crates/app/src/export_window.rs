@@ -184,10 +184,10 @@ impl App {
         self.export_watermark.flush();
     }
 
-    /// The main button may start: photos in the scope, no folder choice waiting, the target answered (or is still
+    /// The main button may start: photos in the scope that the format fits, no folder choice waiting, the target answered (or is still
     /// being tested).
     fn export_can_start(&mut self, scope: &Scope) -> bool {
-        !scope.items.is_empty() && self.export_names_ui.pick.is_none() && !self.export_target_failed() && self.export_watermark.headers.is_none() && self.export_watermark_problem().is_none()
+        !scope.items.is_empty() && scope.misfit.is_none() && self.export_names_ui.pick.is_none() && !self.export_target_failed() && self.export_watermark.headers.is_none() && self.export_watermark_problem().is_none()
     }
 
     /// The write test of the current target failed (the folder does not answer or cannot be written).
@@ -252,6 +252,7 @@ impl App {
                 for h in hints.iter().filter(|h| h.top) {
                     lr::notice_line(ui, if h.warn { lr::NoticeKind::Warn } else { lr::NoticeKind::Info }, &h.text, None);
                 }
+                self.export_misfit_notice(ui, scope);
                 self.export_watermark_poll(&ctx);
                 self.export_watermark_notice(ui);
                 if self.export_target_failed() {
@@ -447,6 +448,8 @@ fn test_step(app: &mut App, ctx: &egui::Context) {
                 "tif" => app.export_format = Format::Tiff16,
                 "png" => app.export_format = Format::Png16,
                 "jpg" => app.export_format = Format::Jpeg { quality: 85 },
+                "dng" => app.export_format = Format::Dng,
+                "layers" => app.export_format = Format::RawLayers,
                 _ => {}
             }
         } else if let Some(w) = what.strip_prefix("watermark=") {

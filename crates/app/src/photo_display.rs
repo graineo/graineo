@@ -24,6 +24,8 @@ use eframe::egui;
 use eframe::egui_wgpu::{self, wgpu};
 use half::f16;
 
+use crate::native_window::Which;
+
 static RENDER_STATE: OnceLock<egui_wgpu::RenderState> = OnceLock::new();
 /// Texture ids to free at the start of the next frame (the frame being painted may still refer to them)
 static TO_FREE: Mutex<Vec<egui::TextureId>> = Mutex::new(Vec::new());
@@ -137,27 +139,8 @@ pub fn wide_active() -> bool {
     wide_on() && float_surface()
 }
 
-/// Largest headroom of the main display now or possible (1 = SDR only).
-pub fn screen_headroom() -> (f32, f32) {
-    // Test hook: GRAINEO_HDR_HEADROOM=<factor> pretends the display has this headroom
-    if let Some(h) = engine::env::var("GRAINEO_HDR_HEADROOM").ok().and_then(|v| v.parse::<f32>().ok()) {
-        return (h.max(1.0), h.max(1.0));
-    }
-    #[cfg(target_os = "macos")]
-    unsafe {
-        use objc2::runtime::AnyObject;
-        use objc2::{class, msg_send};
-        let s: *mut AnyObject = msg_send![class!(NSScreen), mainScreen];
-        if s.is_null() {
-            return (1.0, 1.0);
-        }
-        let now: f64 = msg_send![s, maximumExtendedDynamicRangeColorComponentValue];
-        let possible: f64 = msg_send![s, maximumPotentialExtendedDynamicRangeColorComponentValue];
-        (now.max(1.0) as f32, possible.max(1.0) as f32)
-    }
-    #[cfg(not(target_os = "macos"))]
-    (1.0, 1.0)
-}
+/// A screen counts as HDR from this headroom on.
+pub const HDR_FROM: f32 = 1.05;
 
 /// A photo as float texture (`Rgba16Float`, extended sRGB-encoded), registered with egui (draw it with its
 /// [`Self::id`] like any texture). Freed when dropped.
@@ -494,8 +477,7 @@ pub fn hdr_drawn() {
 /// Every frame (start of `App::ui`): free textures dropped in the last frame, hand the colour proof to egui's
 /// shader on change and ask the window for EDR while an HDR photo is shown. `hdr`: HDR versions may be drawn in
 /// this frame ([`State::hdr_shown`]).
-/// `frame`: eframe's window (`None` in the browser: no EDR switch there).
-pub fn frame(frame: Option<&eframe::Frame>, hdr: bool) {
+pub fn frame(hdr: bool) {
     HDR_FRAME.store(hdr, Ordering::Relaxed);
     let hdr_shown = HDR_DRAWN.swap(false, Ordering::Relaxed);
     let Some(rs) = RENDER_STATE.get() else { return };
@@ -510,13 +492,11 @@ pub fn frame(frame: Option<&eframe::Frame>, hdr: bool) {
             r.set_photo_proof(proof_uniform());
         }
     }
-    if let Some(frame) = frame {
-        crate::display_color::set_edr(frame, float_surface() && hdr_shown);
-    }
+    crate::display_color::set_edr(Which::Main, float_surface() && hdr_shown);
 }
 
-/// Monitor profile transform for egui's shader (Windows, Linux; `display_profile.rs`).
-#[cfg(not(target_os = "macos"))]
+/// Monitor profile transform for egui's shader (`display_profile.rs`).
+#[cfg(not(target_family = "wasm"))]
 pub fn set_display_profile(u: [f32; graineo_color::display::UNIFORM_LEN]) {
     if let Some(rs) = RENDER_STATE.get() {
         rs.renderer.write().set_display_profile(u);
@@ -661,8 +641,8 @@ impl State {
 
     /// New developed preview (8 bit sRGB) of a photo with gain map: the HDR version in the background.
     pub fn new_hdr_preview(&mut self, ctx: &egui::Context, index: usize, settings: develop::Settings, w: usize, h: usize, rgb: Vec<u8>, map: Arc<rawdev::doc::HdrMap>) {
-        let (now, possible) = screen_headroom();
-        self.hdr_possible = Some(possible > 1.05);
+        let (now, possible) = crate::display_color::headroom(Which::Main);
+        self.hdr_possible = Some(possible > HDR_FROM);
         let k = map.weight(now.max(possible));
         self.weight = k;
         if !float_surface() {
@@ -711,6 +691,19 @@ impl State {
     /// Is HDR shown for photos with a gain map (toggle on, display capable, float surface)?
     pub fn hdr_shown(&self) -> bool {
         self.hdr_on && self.hdr_possible != Some(false) && float_surface()
+    }
+
+    /// The HDR version of exactly the render with `rendered` settings while HDR is shown (made for the screen of the main
+    /// window).
+    pub fn hdr_preview(&self, index: usize, rendered: &develop::Settings) -> Option<&Arc<PhotoTex>> {
+        let (i, s, tex, hdr) = self.preview.as_ref()?;
+        (*i == index && s == rendered && *hdr && self.hdr_shown()).then_some(tex)
+    }
+
+    /// The wide version of exactly the render with `rendered` settings, for a window that shows no HDR.
+    pub fn wide_preview(&self, index: usize, rendered: &develop::Settings) -> Option<&Arc<PhotoTex>> {
+        let (i, s, tex, hdr) = self.preview.as_ref()?;
+        (*i == index && s == rendered && !*hdr && wide_active()).then_some(tex)
     }
 
     /// The texture of [`Self::preview_id`] itself, to keep it (`recent_views`), whatever the display shows now.

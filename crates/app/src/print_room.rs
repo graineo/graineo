@@ -54,6 +54,8 @@ struct RoomPhoto {
     file: i64,
     name: String,
     fields: PhotoFields,
+    /// heading of the chapter that begins with this photo
+    chapter: Option<String>,
 }
 
 /// The layout last computed and what it was computed from: recomputed only when one of these changes, so neither a
@@ -340,7 +342,7 @@ impl App {
             fields.lens = r.lens.clone().unwrap_or_default();
         }
         fields.title = self.print_room.titles.get(&e.image).cloned().unwrap_or_default();
-        RoomPhoto { pos: i, image: e.image, file: e.file, name: e.name.clone(), fields }
+        RoomPhoto { pos: i, image: e.image, file: e.file, name: e.name.clone(), fields, chapter: None }
     }
 
     /// Every frame: follow a changed view (the selection keeps the photos still in it) and rebuild the print list
@@ -375,7 +377,11 @@ impl App {
                     }
                 }
             }
-            let photos: Vec<RoomPhoto> = positions.into_iter().map(|i| self.room_photo(i)).collect();
+            let mut photos: Vec<RoomPhoto> = positions.into_iter().map(|i| self.room_photo(i)).collect();
+            let starts = self.lib.group_starts(photos.iter().map(|p| p.image));
+            for (p, key) in photos.iter_mut().zip(starts) {
+                p.chapter = key.map(|k| k.text(false));
+            }
             let room = &mut self.print_room;
             room.photos = photos;
             room.photos_key = Some(key);
@@ -463,7 +469,7 @@ impl App {
                     .or_else(|| self.entries.get(p.pos).filter(|e| e.image == p.image).map(|e| e.aspect).filter(|a| *a > 0.05 && *a < 20.0))
                     .unwrap_or(1.5);
                 let (w, h) = if aspect >= 1.0 { (3000.0, 3000.0 / aspect) } else { (3000.0 * aspect, 3000.0) };
-                PhotoSpec { width: w.round().max(1.0) as u32, height: h.round().max(1.0) as u32, caption: caption_with(mode, &pattern, &exif, &p.fields), offset: self.print_room.offsets.get(&p.image).copied().unwrap_or([0.0; 2]) }
+                PhotoSpec { width: w.round().max(1.0) as u32, height: h.round().max(1.0) as u32, caption: caption_with(mode, &pattern, &exif, &p.fields), offset: self.print_room.offsets.get(&p.image).copied().unwrap_or([0.0; 2]), chapter: p.chapter.clone() }
             })
             .collect();
         self.print_room.photos = photos;
@@ -1049,7 +1055,7 @@ impl App {
                     if over_y > 1e-6 {
                         o[1] = (o[1] - d.y as f64 / s as f64 / over_y).clamp(-1.0, 1.0);
                     }
-                } else if resp.drag_started() && !movable && image != 0 {
+                } else if resp.drag_started() && !movable && image != 0 && !l.by_chapters {
                     egui::DragAndDrop::set_payload(ui.ctx(), CellDrag { image, from: Some(p.slot) });
                 }
                 targets.push((rect(&p.cell), p.slot, Some(image), resp));
@@ -1094,7 +1100,10 @@ impl App {
                     label(c);
                 }
             }
-            self.print_cell_targets(ui, &targets);
+            // by chapters the cells follow the order of the collection: nothing is fixed to one
+            if !l.by_chapters {
+                self.print_cell_targets(ui, &targets);
+            }
         } else if l.notes.contains(&Note::NoRoom) {
             painter.text(page_rect.center(), egui::Align2::CENTER_CENTER, crate::tr("Kein Platz für eine Zelle: Ränder oder Abstände verkleinern"), egui::FontId::proportional(13.0), crate::lr::gray(0x60));
         } else if self.print_room.photos.is_empty() {
@@ -1322,7 +1331,7 @@ mod orientation_tests {
         assert_eq!((t.grid.rows, t.grid.columns), (2, 1));
         suggest_sheet_orientation(&mut t, false, [1.5, 1.5]);
         assert_eq!((t.grid.rows, t.grid.columns), (1, 2));
-        let l = print::layout(&t, &[print::layout::PhotoSpec { width: 6000, height: 4000, caption: String::new(), offset: [0.0; 2] }], None, "");
+        let l = print::layout(&t, &[print::layout::PhotoSpec { width: 6000, height: 4000, caption: String::new(), offset: [0.0; 2], chapter: None }], None, "");
         assert!(l.cell_w < l.cell_h * 1.0 + 200.0 && l.cell_w > 100.0 && l.cell_h > 150.0);
     }
 

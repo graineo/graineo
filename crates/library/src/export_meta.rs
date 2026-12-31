@@ -20,6 +20,7 @@ use std::path::Path;
 pub use crate::imageio_common::ExportFields;
 
 
+use photo_meta::capture_detail::CaptureDetail;
 use photo_meta::x3f_shot::text;
 
 pub use photo_meta::date::{exif_date_from_secs, normalize_date};
@@ -44,6 +45,7 @@ fn shot_from_header_data(h: crate::exif_header::Header) -> Option<Shot> {
         lens_make: text(h.lens_make.as_deref()),
         lens: text(p.lens.as_deref()),
         date: p.capture.as_deref().and_then(normalize_date),
+        date_detail: p.capture_detail,
         exposure_time: p.time,
         f_number: p.aperture,
         iso: p.iso.and_then(|v| u32::try_from(v).ok()),
@@ -87,7 +89,7 @@ pub fn write(target: &Path, original: &Path, fields: &ExportFields) -> Result<St
         // … and it writes the pixel size as SHORT, which libtiff refuses ("Wrong data type 3 for PixelXDimension")
         let shot = crate::imageio::original_shot(original).unwrap_or_default().or(f.shot.clone());
         let data = std::fs::read(target).map_err(|e| e.to_string())?;
-        if let Some(out) = tiff_exif_fix(&data, shot.date.as_deref())? {
+        if let Some(out) = tiff_exif_fix(&data, shot.date.as_deref().map(|d| (d, shot.date_detail)))? {
             replace_file(target, &out)?;
         }
         // … and no Artist/Copyright into IFD0: added there
@@ -281,11 +283,11 @@ fn jpeg_app1(data: &[u8]) -> (Option<Vec<u8>>, Option<String>) {
     (exif, xmp)
 }
 
-/// TIFF with an EXIF IFD: DateTimeOriginal and DateTimeDigitized added (if `date` and missing) and
+/// TIFF with an EXIF IFD: DateTimeOriginal and DateTimeDigitized added with fraction and zone (if `date` and missing) and
 /// PixelX/YDimension stored as LONG as EXIF asks (a copy of the EXIF IFD is appended, the pointer in IFD0 changed
 /// in place; everything else stays where it is). None: nothing to do (no EXIF IFD, nothing missing or wrong).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn tiff_exif_fix(data: &[u8], date: Option<&str>) -> Result<Option<Vec<u8>>, String> {
+fn tiff_exif_fix(data: &[u8], date: Option<(&str, CaptureDetail)>) -> Result<Option<Vec<u8>>, String> {
     let le = match data.get(..4) {
         Some(b"II*\0") => true,
         Some(b"MM\0*") => false,
@@ -319,9 +321,10 @@ fn tiff_exif_fix(data: &[u8], date: Option<&str>) -> Result<Option<Vec<u8>>, Str
             (tag, Val::Keep(typ, count, b))
         })
         .collect();
-    if let Some(date) = date {
-        new.push((0x9003, Val::Ascii(date.to_string())));
-        new.push((0x9004, Val::Ascii(date.to_string())));
+    if let Some((date, detail)) = date {
+        let own = date_entries(date, detail);
+        new.retain(|(tag, _)| !own.iter().any(|(t, _)| t == tag));
+        new.extend(own);
     }
     let mut out = data.to_vec();
     if out.len() % 2 == 1 {
@@ -467,6 +470,7 @@ mod tests {
 
     fn shot() -> Shot {
         Shot {
+            date_detail: Default::default(),
             make: Some("SIGMA".into()),
             model: Some("SIGMA DP2 Merrill".into()),
             lens_make: Some("SIGMA".into()),
@@ -809,12 +813,12 @@ mod tests {
         let no_date = OwnFields { fields: ExportFields { shot: Some(Shot { date: None, ..shot() }), ..Default::default() }, width: 2, height: 1 };
         let t2 = tiff_with(&t, &no_date, None).unwrap();
         assert_eq!(tag(&read_tags(&t2), 0x9003), None);
-        let t3 = tiff_exif_fix(&t2, Some("2014:07:16 14:02:02")).unwrap().unwrap();
+        let t3 = tiff_exif_fix(&t2, Some(("2014:07:16 14:02:02", CaptureDetail::default()))).unwrap().unwrap();
         let tags = read_tags(&t3);
         assert_eq!(tag(&tags, 0x9003).as_deref(), Some("2014:07:16 14:02:02"));
         assert_eq!(tag(&tags, 0xA434).as_deref(), Some("SIGMA 30mm f/2.8"));
         assert_eq!(&t3[8..14], &pixels);
-        assert!(tiff_exif_fix(&t3, Some("2014:07:16 14:02:02")).unwrap().is_none());
+        assert!(tiff_exif_fix(&t3, Some(("2014:07:16 14:02:02", CaptureDetail::default()))).unwrap().is_none());
         assert!(tiff_exif_fix(&t3, None).unwrap().is_none());
 
         // ImageIO writes PixelX/YDimension as SHORT: rewritten as LONG with the same value, the date not needed

@@ -21,9 +21,9 @@ use crate::exposure::proxy_map;
 use crate::frames::Frame;
 use crate::ghost;
 use crate::img::{max_filter, Lanczos};
-use crate::{Control, Error, Plan};
-use raw::development::{demosaic_mosaic, Demosaic};
-use raw::Sensor;
+use crate::origin::{Lead, Origin};
+use crate::{Control, Error, Merged, Plan};
+use merge_core::render::{binned_rgb, frame_rgb, sample_rgb};
 use rayon::prelude::*;
 
 /// Saturation ramp: full weight below 0.75 of clip, none above 0.92.
@@ -40,13 +40,9 @@ pub fn weight(sat: f32, k: f32, a: f32, b: f32, pilot: f32) -> f32 {
     sat * k * k / (a * s + b).max(1e-20)
 }
 
-/// Memory the merge may use (bytes); 0 = unlimited. The app sets it from the computer's memory; the merge then works
-/// in horizontal bands (accumulators of a band at a time) when the whole would not fit. The result is the same.
-static MEMORY_BUDGET: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-pub fn set_memory_budget(bytes: u64) {
-    MEMORY_BUDGET.store(bytes, std::sync::atomic::Ordering::Relaxed);
-}
+/// Memory the merge may use: when the whole would not fit, it works in horizontal bands (accumulators of a band at a
+/// time). The result is the same.
+pub use merge_core::set_memory_budget;
 
 /// Estimated peak memory of a full merge in bands (bytes): frames and per-frame work plus the accumulators and the
 /// output of one band. Measured (release, 4 threads): 24 MP × 5 frames with ghost handling 3.7 GB in one band, 3.15 GB in two, 2.8 GB in three.
@@ -61,7 +57,7 @@ pub fn bands_for(plan: &Plan) -> usize {
     if let Some(n) = std::env::var("GRAINEO_HDR_BANDS").ok().and_then(|v| v.parse::<usize>().ok()) {
         return n.clamp(1, 64);
     }
-    let budget = MEMORY_BUDGET.load(std::sync::atomic::Ordering::Relaxed);
+    let budget = merge_core::memory_budget();
     if budget == 0 {
         return 1;
     }
@@ -83,39 +79,24 @@ fn deliver(settings: &crate::Settings, m: Merged, ctl: &Control) -> Result<Merge
     }
 }
 
-/// Linear result of a merge.
-pub struct Merged {
-    /// white-balanced camera RGB of the reference, reference units (1.0 ≈ white of the reference), values > 1 allowed
-    pub px: Vec<[f32; 3]>,
-    pub w: usize,
-    pub h: usize,
-    /// noise model of the result per channel (`var = a·v + b`), analytic line fit (see [`crate::result_noise`])
-    pub noise: raw::noise::NoiseModel,
-}
-
-impl Merged {
-    /// Brightest value of the result (green) – the highlight headroom over the reference white.
-    pub fn peak(&self) -> f32 {
-        self.px.par_iter().map(|p| p[1]).reduce(|| 0.0, f32::max)
-    }
-}
-
 /// Accumulator of one output pixel.
 #[derive(Clone, Copy)]
-struct AccPx {
+pub(crate) struct AccPx {
     sum: [f32; 3],
-    ws: f32,
+    pub ws: f32,
     pilot: f32,
-    last: [f32; 3],
+    pub last: [f32; 3],
 }
 
 impl AccPx {
-    const EMPTY: AccPx = AccPx { sum: [0.0; 3], ws: 0.0, pilot: f32::NAN, last: [0.0; 3] };
+    pub const EMPTY: AccPx = AccPx { sum: [0.0; 3], ws: 0.0, pilot: f32::NAN, last: [0.0; 3] };
+    /// Nothing covers the pixel until a frame is added.
+    pub const OPEN: AccPx = AccPx { last: [f32::NAN; 3], ..AccPx::EMPTY };
 
     /// Add the value `x` (reference units) of a frame with factor `k`, noise model (`a`, `b`) and saturation ramp `hh`.
     /// Frames come bright → dark: the pilot is the green of the brightest frame that has weight here.
     #[inline]
-    fn add(&mut self, x: [f32; 3], hh: f32, k: f32, a: f32, b: f32) {
+    pub fn add(&mut self, x: [f32; 3], hh: f32, k: f32, a: f32, b: f32) {
         self.last = x;
         if self.pilot.is_nan() && hh * 255.0 >= 0.5 {
             self.pilot = x[1];
@@ -133,7 +114,7 @@ impl AccPx {
     }
 
     #[inline]
-    fn value(&self) -> [f32; 3] {
+    pub fn value(&self) -> [f32; 3] {
         if self.ws > 0.0 {
             self.sum.map(|v| v / self.ws)
         } else {
@@ -202,7 +183,7 @@ fn put(all: Option<&mut AccPx>, sel: Option<(&mut AccPx, bool)>, x: [f32; 3], hh
 }
 
 /// Frame indices bright → dark.
-fn bright_to_dark(ks: &[f64]) -> Vec<usize> {
+pub(crate) fn bright_to_dark(ks: &[f64]) -> Vec<usize> {
     let mut o: Vec<usize> = (0..ks.len()).collect();
     o.sort_by(|&a, &b| ks[b].total_cmp(&ks[a]));
     o
@@ -225,9 +206,7 @@ fn saturation_plane(f: &Frame) -> Vec<f32> {
     max_filter(&s, w, h, 2)
 }
 
-/// Demosaic of a scaled mosaic (values ≤ 1) elsewhere, e.g. on the GPU: `(mosaic, w, h, pattern, sensor)` → RGB, or
-/// `None` to compute on the CPU.
-pub type DemosaicHook = dyn Fn(&[f32], usize, usize, [[u8; 6]; 6], Sensor) -> Option<Vec<[f32; 3]>> + Sync;
+pub use merge_core::render::DemosaicHook;
 
 /// Ghost maps of the plan when they change anything (`None`: the plain merge is the result).
 fn ghost_maps(plan: &Plan) -> Option<ghost::Maps> {
@@ -277,7 +256,6 @@ pub fn full_banded(plan: &mut Plan, ctl: &Control, hook: Option<&DemosaicHook>, 
         return Err(Error::Internal("crop outside the sensor".into()));
     }
     let wb = plan.wb;
-    let smax = wb[0].max(wb[1]).max(wb[2]).max(1e-6);
     let ks: Vec<f64> = plan.k.clone();
     let order = bright_to_dark(&ks);
     let lz = Lanczos::new();
@@ -305,39 +283,8 @@ pub fn full_banded(plan: &mut Plan, ctl: &Control, hook: Option<&DemosaicHook>, 
         let base = (band as f32 + step as f32 / n as f32) / bands as f32;
         ctl.report(base);
         let sat = crate::profile("saturation", || saturation_plane(&plan.frames[i]));
-        let f = &mut plan.frames[i];
-        let sensor = f.info.sensor;
-        let pat = f.pattern;
         // (the mosaic stays for the next band)
-        let rgb: Vec<[f32; 3]> = if let Some(pl) = f.planar.as_mut() {
-            // Foveon: the three layers are the colour already; only the reference white balance is applied
-            let planes = if last_band { std::mem::take(pl) } else { pl.clone() };
-            f.mosaic = Vec::new();
-            if planes.is_empty() {
-                return Err(Error::Internal("planes already consumed".into()));
-            }
-            planes.into_par_iter().map(|p| [p[0] * wb[0], p[1] * wb[1], p[2] * wb[2]]).collect()
-        } else {
-            let mut m = if last_band { std::mem::take(&mut f.mosaic) } else { f.mosaic.clone() };
-            if m.is_empty() {
-                return Err(Error::Internal("mosaic already consumed".into()));
-            }
-            // reference white balance, scaled by 1/max(WB) so the demosaic input stays ≤ 1
-            m.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
-                for (x, v) in row.iter_mut().enumerate() {
-                    *v *= wb[pat[y % 6][x % 6] as usize] / smax;
-                }
-            });
-            ctl.check()?;
-            let dm = if sensor == Sensor::XTrans { Demosaic::Markesteijn3 } else { Demosaic::Rcd };
-            let mut rgb = crate::profile("demosaic", || match hook.and_then(|hk| hk(&m, w, h, pat, sensor)) {
-                Some(r) => r,
-                None => demosaic_mosaic(&m, w, h, pat, dm, sensor),
-            });
-            drop(m);
-            rgb.par_iter_mut().for_each(|p| *p = p.map(|v| v * smax));
-            rgb
-        };
+        let rgb = frame_rgb(&mut plan.frames[i], wb, !last_band, hook, &|| ctl.check())?;
 
         ctl.report(base + 0.6 / (n * bands) as f32);
         ctl.check()?;
@@ -373,41 +320,7 @@ pub fn full_banded(plan: &mut Plan, ctl: &Control, hook: Option<&DemosaicHook>, 
                     }
                     let (x0, y0) = (xs as usize, ys as usize);
                     let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
-                    let (fx, fy) = (xs - x0 as f64, ys - y0 as f64);
-                    let p00 = rgb[y0 * w + x0];
-                    let p10 = rgb[y0 * w + x1];
-                    let p01 = rgb[y1 * w + x0];
-                    let p11 = rgb[y1 * w + x1];
-                    let mut v = [0f32; 3];
-                    if fx < 1e-6 && fy < 1e-6 {
-                        v = p00;
-                    } else if x0 >= 2 && y0 >= 2 && x0 + 3 < w && y0 + 3 < h {
-                        let (wx, wy) = (lz.w(fx), lz.w(fy));
-                        for (jy, wyv) in wy.iter().enumerate() {
-                            let row = (y0 + jy - 2) * w;
-                            let mut s = [0f32; 3];
-                            for (jx, wxv) in wx.iter().enumerate() {
-                                let p = rgb[row + x0 + jx - 2];
-                                s[0] += wxv * p[0];
-                                s[1] += wxv * p[1];
-                                s[2] += wxv * p[2];
-                            }
-                            for c in 0..3 {
-                                v[c] += wyv * s[c];
-                            }
-                        }
-                        // de-ringing: clamp to the range of the 4 nearest samples
-                        for c in 0..3 {
-                            let lo = p00[c].min(p10[c]).min(p01[c]).min(p11[c]);
-                            let hi = p00[c].max(p10[c]).max(p01[c]).max(p11[c]);
-                            v[c] = v[c].clamp(lo, hi);
-                        }
-                    } else {
-                        let (fx, fy) = (fx as f32, fy as f32);
-                        for c in 0..3 {
-                            v[c] = (p00[c] * (1.0 - fx) + p10[c] * fx) * (1.0 - fy) + (p01[c] * (1.0 - fx) + p11[c] * fx) * fy;
-                        }
-                    }
+                    let v = sample_rgb(&rgb, w, h, &lz, xs, ys);
                     let s = sat[y0 * w + x0].max(sat[y0 * w + x1]).max(sat[y1 * w + x0]).max(sat[y1 * w + x1]);
                     (v, s)
                 };
@@ -454,6 +367,11 @@ pub fn full_banded(plan: &mut Plan, ctl: &Control, hook: Option<&DemosaicHook>, 
 /// Quick merge at proxy resolution (per-colour binning of each mosaic instead of a demosaic, bilinear warp on the
 /// proxy grid), downscaled to `max_edge`. Needs the mosaics (call before [`full`]).
 pub fn preview(plan: &Plan, max_edge: usize, ctl: &Control) -> Result<Merged, Error> {
+    preview_with(plan, max_edge, ctl, None)
+}
+
+/// [`preview`], and which frame each of its pixels comes from (`origin`).
+pub fn preview_with(plan: &Plan, max_edge: usize, ctl: &Control, origin: Option<&mut Origin>) -> Result<Merged, Error> {
     let ri = plan.reference;
     let fr = &plan.frames[ri];
     let pf = fr.pf;
@@ -473,9 +391,12 @@ pub fn preview(plan: &Plan, max_edge: usize, ctl: &Control) -> Result<Merged, Er
     let order = bright_to_dark(ks);
     let maps = ghost_maps(plan);
     let fine = maps.as_ref().is_some_and(|m| m.level == ghost::Level::Fine);
-    let mut acc = (!fine).then(|| Acc::new(qw * qh));
+    // (the map tells by all frames what the series lacks)
+    let mut acc = (!fine || origin.is_some()).then(|| Acc::new(qw * qh));
     let mut sel = maps.as_ref().map(|m| Select { maps: m, acc: Acc::new(qw * qh), cell: 2 });
     let fill = fr.clip[1] * wb[1];
+    // (the plain merge, the selective one)
+    let mut lead = vec![[Lead::NONE; 2]; if origin.is_some() { qw * qh } else { 0 }];
     for &i in &order {
         ctl.check()?;
         let f = &plan.frames[i];
@@ -483,30 +404,7 @@ pub fn preview(plan: &Plan, max_edge: usize, ctl: &Control) -> Result<Merged, Er
             return Err(Error::Internal("mosaic already consumed".into()));
         }
         // binned RGB per proxy block, white-balanced
-        let mut rgb = vec![[0f32; 3]; pw * ph];
-        rgb.par_chunks_mut(pw).enumerate().for_each(|(y, row)| {
-            for (x, o) in row.iter_mut().enumerate() {
-                let mut s = [0f32; 3];
-                let mut n = [0f32; 3];
-                for dy in 0..pf {
-                    for dx in 0..pf {
-                        let (xx, yy) = (pf * x + dx, pf * y + dy);
-                        if let Some(pl) = &f.planar {
-                            let p = pl[yy * f.w + xx];
-                            for c in 0..3 {
-                                s[c] += p[c];
-                                n[c] += 1.0;
-                            }
-                        } else {
-                            let c = f.color_at(xx, yy);
-                            s[c] += f.mosaic[yy * f.w + xx];
-                            n[c] += 1.0;
-                        }
-                    }
-                }
-                *o = std::array::from_fn(|c| s[c] / n[c].max(1.0) * wb[c]);
-            }
-        });
+        let rgb = binned_rgb(f, wb);
         let k = ks[i] as f32;
         let kc = plan.factor(i);
         let (a, b) = plan.noise[i];
@@ -520,8 +418,9 @@ pub fn preview(plan: &Plan, max_edge: usize, ctl: &Control) -> Result<Merged, Er
             Some(s) => s.acc.px.chunks_mut(qw).map(Some).collect(),
             None => (0..qh).map(|_| None).collect(),
         };
+        let mut lead_rows: Vec<Option<&mut [[Lead; 2]]>> = if lead.is_empty() { (0..qh).map(|_| None).collect() } else { lead.chunks_mut(qw).map(Some).collect() };
         let maps_ref = maps.as_ref();
-        all_rows.par_iter_mut().zip(sel_rows.par_iter_mut()).enumerate().for_each(|(yo, (arow, srow))| {
+        all_rows.par_iter_mut().zip(sel_rows.par_iter_mut()).zip(lead_rows.par_iter_mut()).enumerate().for_each(|(yo, ((arow, srow), lrow))| {
             let y = qy + yo;
             for xo in 0..qw {
                 let x = qx + xo;
@@ -546,13 +445,49 @@ pub fn preview(plan: &Plan, max_edge: usize, ctl: &Control) -> Result<Merged, Er
                     let q = m.cell_at(x, y, 2);
                     (&mut r[xo], m.include(i, q) && (ident || !m.is_hole(q)))
                 });
+                let before = [all_px.as_ref().map_or(0.0, |p| p.ws), sel_px.as_ref().map_or(0.0, |p| p.0.ws)];
                 put(all_px, sel_px, x_ref, hh, k, a, b);
+                if let Some(l) = lrow.as_deref_mut().map(|r| &mut r[xo]) {
+                    if let Some(p) = arow.as_deref() {
+                        l[0].add(i, p[xo].ws - before[0]);
+                    }
+                    if let Some(p) = srow.as_deref() {
+                        l[1].add(i, p[xo].ws - before[1]);
+                    }
+                }
             }
         });
     }
-    let px = combine(acc, sel, qw, qh, qx, qy, fill);
+    let mut found = origin.is_some().then(|| {
+        let mask = match (&acc, &sel) {
+            (Some(_), Some(s)) if !fine => ghost::upsample(&s.maps.mask, s.maps.qw, s.maps.qh, s.cell, qx, qy, qw, qh),
+            _ => Vec::new(),
+        };
+        let of = |q: usize| {
+            // (what the series lacks is told by all of its frames: where something moved the reference stands alone, and
+            // one more exposure would not help there)
+            let series = |own: u8| acc.as_ref().map_or(own, |a| lead[q][0].settle(a.px[q].ws, a.px[q].value()[1]).1);
+            let selective = fine || mask.get(q).is_some_and(|m| *m >= 0.5);
+            match (&acc, &sel) {
+                (_, Some(s)) if selective => {
+                    // (a hole keeps the blown reference)
+                    let hole = s.acc.px[q].ws <= 0.0 && s.maps.is_hole(s.maps.cell_at(qx + q % qw, qy + q / qw, s.cell));
+                    let (frame, own) = if hole { (ri as u8, crate::origin::WHITE) } else { lead[q][1].settle(s.acc.px[q].ws, s.acc.px[q].value()[1]) };
+                    (frame, series(own))
+                }
+                (Some(a), _) => lead[q][0].settle(a.px[q].ws, a.px[q].value()[1]),
+                _ => (ri as u8, crate::origin::CLEAN),
+            }
+        };
+        let (frame, state) = (0..qw * qh).into_par_iter().map(of).unzip();
+        Origin { w: qw, h: qh, frame, state }
+    });
+    let px = combine(acc.filter(|_| !fine), sel, qw, qh, qx, qy, fill);
     let f = (max_edge as f32 / qw.max(qh) as f32).min(1.0);
     let (nw, nh) = (((qw as f32 * f).round() as usize).max(1), ((qh as f32 * f).round() as usize).max(1));
+    if let (Some(o), Some(f)) = (origin, found.take()) {
+        *o = f.sized(nw, nh);
+    }
     let px = raw::development::downscale(&px, qw, qh, nw, nh);
     deliver(&plan.settings, Merged { px, w: nw, h: nh, noise: plan.result_noise() }, ctl)
 }
@@ -572,33 +507,7 @@ pub fn preview_frames(plan: &Plan, max_edge: usize, ctl: &Control) -> Result<Vec
     let (qw, qh) = ((r.w / pf).min(pw - qx), (r.h / pf).min(ph - qy));
     let f = (max_edge as f32 / qw.max(qh) as f32).min(1.0);
     let (nw, nh) = (((qw as f32 * f).round() as usize).max(1), ((qh as f32 * f).round() as usize).max(1));
-    let binned = |fm: &Frame| -> Vec<[f32; 3]> {
-        let mut rgb = vec![[0f32; 3]; pw * ph];
-        rgb.par_chunks_mut(pw).enumerate().for_each(|(y, row)| {
-            for (x, o) in row.iter_mut().enumerate() {
-                let (mut s, mut n) = ([0f32; 3], [0f32; 3]);
-                for dy in 0..pf {
-                    for dx in 0..pf {
-                        let (xx, yy) = (pf * x + dx, pf * y + dy);
-                        if let Some(pl) = &fm.planar {
-                            let p = pl[yy * fm.w + xx];
-                            for c in 0..3 {
-                                s[c] += p[c];
-                                n[c] += 1.0;
-                            }
-                        } else {
-                            let c = fm.color_at(xx, yy);
-                            s[c] += fm.mosaic[yy * fm.w + xx];
-                            n[c] += 1.0;
-                        }
-                    }
-                }
-                *o = std::array::from_fn(|c| s[c] / n[c].max(1.0) * wb[c]);
-            }
-        });
-        rgb
-    };
-    let reference = binned(fr);
+    let reference = binned_rgb(fr, wb);
     let mut out = Vec::with_capacity(plan.frames.len());
     for (i, fm) in plan.frames.iter().enumerate() {
         ctl.check()?;
@@ -609,7 +518,7 @@ pub fn preview_frames(plan: &Plan, max_edge: usize, ctl: &Control) -> Result<Vec
         let rgb = if i == ri {
             &reference
         } else {
-            own = binned(fm);
+            own = binned_rgb(fm, wb);
             &own
         };
         let kc = plan.factor(i);

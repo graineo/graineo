@@ -1,12 +1,13 @@
-//! One pass over the file headers after a sync: shooting data ([`crate::exif`]), text fields ([`crate::textmeta`])
-//! and GPS position ([`crate::places`]) of every file that still lacks one of them, each file looked at once.
+//! One pass over the file headers after a sync: shooting data ([`crate::exif`]), text fields ([`crate::textmeta`]),
+//! GPS position ([`crate::places`]) and what the capture time says beyond the second ([`crate::capture_detail`]) of
+//! every file that still lacks one of them, each file looked at once.
 //! Before 1.9 three passes opened every new file three times (measured with 25 000 photos: about 1 GB read per
 //! pass, 160 s of 225 s post-processing).
 //!
 //! Each block of files is committed on its own; what is stored is the state per file (`file.exif`,
-//! `file.text_read`, a row in `place`), so a stopped pass simply continues at the next run. Before each block the
-//! caller sets the pace ([`Pace`]): the priority of the pass and of its reader threads, and a short yield to the
-//! foreground.
+//! `file.text_read`, a row in `place` and in `capture_detail`), so a stopped pass simply continues at the next run.
+//! Before each block the caller sets the pace ([`Pace`]): the priority of the pass and of its reader threads, and a
+//! short yield to the foreground.
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -32,6 +33,8 @@ pub struct Pass {
     pub done: usize,
     /// files whose shooting data were stored (the grid may reload to show capture dates)
     pub exif: usize,
+    /// files whose capture time got a fraction or a zone while its shooting data were there already
+    pub refined: usize,
     /// files that got a place name (they go into the search index)
     pub named: Vec<i64>,
     /// files whose texts say where they were taken (the place filters follow)
@@ -45,6 +48,8 @@ struct Open {
     exif: bool,
     text: bool,
     place: bool,
+    /// fraction and zone of the capture time; reading the shooting data brings them along
+    detail: bool,
 }
 
 /// How many files are still to be looked at (for the counter "n of N").
@@ -53,12 +58,13 @@ pub fn open_count(db: &Db) -> usize {
 }
 
 fn select(limit: Option<usize>) -> String {
-    let exif = crate::exif::OPEN_CONDITION;
+    let (exif, detail) = (crate::exif::OPEN_CONDITION, crate::capture_detail::OPEN_CONDITION);
+    // files that lack more than fraction and zone first: a new photo does not wait until an old library is through
     format!(
-        "SELECT d.id, s.path || o.path || d.name, d.format, {exif}, d.text_read = 0, (p.file IS NULL AND d.format <> 'X3F')
-         FROM file d JOIN folder o ON o.id = d.folder JOIN root_folder s ON s.id = o.root LEFT JOIN place p ON p.file = d.id
-         WHERE d.status = 0 AND d.format <> 'VIDEO' AND ({exif} OR d.text_read = 0 OR (p.file IS NULL AND d.format <> 'X3F')){}",
-        limit.map(|n| format!(" LIMIT {n}")).unwrap_or_default()
+        "SELECT d.id, s.path || o.path || d.name, d.format, {exif}, d.text_read = 0, (p.file IS NULL AND d.format <> 'X3F'), {detail}
+         FROM file d JOIN folder o ON o.id = d.folder JOIN root_folder s ON s.id = o.root LEFT JOIN place p ON p.file = d.id LEFT JOIN capture_detail t ON t.file = d.id
+         WHERE d.status = 0 AND d.format <> 'VIDEO' AND ({exif} OR d.text_read = 0 OR (p.file IS NULL AND d.format <> 'X3F') OR {detail}){}",
+        limit.map(|n| format!(" ORDER BY NOT ({exif} OR d.text_read = 0 OR p.file IS NULL) LIMIT {n}")).unwrap_or_default()
     )
 }
 
@@ -74,10 +80,11 @@ pub fn run(db: &Db, max: usize, cancel: &AtomicBool, pace: &dyn Fn() -> Pace, pr
     crate::textmeta::retry_unreadable_once(db);
     crate::text_fields::mark_reread_once(db);
     let _ = crate::places::retry_unreadable(db, crate::now() as u64);
+    let _ = crate::capture_detail::retry_unreadable(db, crate::now() as u64);
     let open: Vec<Open> = {
         let mut st = db.conn.prepare(&select(Some(max))).map_err(f)?;
         let r = st
-            .query_map([], |r| Ok(Open { id: r.get(0)?, path: r.get(1)?, format: r.get(2)?, exif: r.get(3)?, text: r.get(4)?, place: r.get(5)? }))
+            .query_map([], |r| Ok(Open { id: r.get(0)?, path: r.get(1)?, format: r.get(2)?, exif: r.get(3)?, text: r.get(4)?, place: r.get(5)?, detail: r.get(6)? }))
             .map_err(f)?
             .collect::<rusqlite::Result<_>>()
             .map_err(f)?;
@@ -100,11 +107,14 @@ pub fn run(db: &Db, max: usize, cancel: &AtomicBool, pace: &dyn Fn() -> Pace, pr
                 .collect();
             parts.into_iter().flat_map(|t| t.join().unwrap_or_default()).collect()
         });
-        let named = db.write_block(|tx, _| -> Result<Vec<i64>, String> {
-        let mut named = Vec::new();
+        let (named, refined) = db.write_block(|tx, _| -> Result<(Vec<i64>, usize), String> {
+        let (mut named, mut refined) = (Vec::new(), 0);
         for r in &read {
             if let Some(a) = r.exif.clone() {
                 crate::exif::store(tx, r.id, r.x3f, a, r.readable).map_err(f)?;
+            }
+            if let Some(found) = &r.detail {
+                refined += usize::from(crate::capture_detail::store(tx, r.id, r.readable.then_some(found)).map_err(f)?);
             }
             if let Some(t) = r.text.clone() {
                 crate::textmeta::store(tx, r.id, t, r.readable).map_err(f)?;
@@ -115,9 +125,10 @@ pub fn run(db: &Db, max: usize, cancel: &AtomicBool, pace: &dyn Fn() -> Pace, pr
                 }
             }
         }
-        Ok(named)
+        Ok((named, refined))
         })?;
         out.named.extend(named);
+        out.refined += refined;
         out.exif += read.iter().filter(|r| r.exif.is_some()).count();
         out.located += read.iter().filter(|r| r.text.as_ref().is_some_and(|t| t.fields.texts.iter().any(|(id, _)| crate::geo::is_location_field(*id)))).count();
         out.done += read.len();
@@ -137,6 +148,7 @@ struct Read {
     exif: Option<Option<crate::exif::Capture>>,
     text: Option<crate::textmeta::Read>,
     place: Option<Option<(f64, f64)>>,
+    detail: Option<crate::capture_detail::Found>,
 }
 
 fn read_one(o: &Open) -> Read {
@@ -158,6 +170,7 @@ fn read_one(o: &Open) -> Read {
         exif: o.exif.then(|| crate::exif::read_from(header.properties, path, &o.format)),
         text: o.text.then(|| crate::textmeta::read_with(path, if crate::textmeta::uses_imageio(&o.format) { header.texts } else { Vec::new() })),
         place: o.place.then_some(header.gps),
+        detail: (o.detail && !o.exif).then(|| if readable { crate::capture_detail::read(path, &o.format) } else { Default::default() }),
     }
 }
 

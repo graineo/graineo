@@ -140,10 +140,7 @@ impl SearchJob {
         let id = (Arc::as_ptr(rows) as usize, rows.len());
         if self.capture_rank.as_ref().is_none_or(|(k, _)| *k != id) {
             let mut order: Vec<usize> = (0..rows.len()).collect();
-            order.sort_by(|&a, &b| {
-                let (za, zb) = (&rows[a], &rows[b]);
-                za.capture.is_none().cmp(&zb.capture.is_none()).then_with(|| zb.capture.cmp(&za.capture)).then_with(|| za.name.cmp(&zb.name)).then_with(|| za.copy.is_some().cmp(&zb.copy.is_some()))
-            });
+            order.sort_by(|&a, &b| rows[a].cmp_newest_first(&rows[b]));
             let mut rank = vec![0u32; rows.len()];
             for (r, i) in order.into_iter().enumerate() {
                 rank[i] = r as u32;

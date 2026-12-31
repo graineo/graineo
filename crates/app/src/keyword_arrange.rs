@@ -365,10 +365,12 @@ impl LibraryView {
         if modal.is_top_modal && !ctx.memory(|m| m.focused().is_some()) {
             arrange_keys(ctx, a, &tree, &rows, &mut request);
         }
-        if modal.is_top_modal && a.mode == Mode::None && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            done = true;
-        } else if modal.is_top_modal && a.mode != Mode::None && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            a.mode = Mode::None;
+        if crate::dialog::esc_pressed(ctx, &modal) {
+            if a.mode == Mode::None {
+                done = true;
+            } else {
+                a.mode = Mode::None;
+            }
         }
         drop(tree);
         self.keywords = keywords;
@@ -1134,7 +1136,7 @@ impl LibraryView {
                 }
             });
         });
-        if modal.is_top_modal && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if crate::dialog::esc_pressed(ctx, &modal) {
             close = true;
         }
         if close {

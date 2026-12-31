@@ -78,7 +78,7 @@ impl App {
         if targets.len() + 1 > RIGHT_AWAY_MAX {
             // many photos: the background writer of "Apply to the selection", block by block. The active photo has its
             // new settings already (an older block must not overwrite a newer change), it only joins the command
-            let list = targets.iter().map(|&i| Target { image: self.entries[i].image, copy: self.entries[i].copy.clone(), path: self.entries[i].path.clone(), set: None, patch: None }).collect();
+            let list = targets.iter().map(|&i| Target { image: self.entries[i].image, copy: self.entries[i].copy.clone(), path: self.entries[i].path.clone(), set: None, patch: None, own: None }).collect();
             self.history_command(index, before, after, &cmd, false);
             self.multi_submit_with(vec![apply], list, cmd, active);
         } else {
@@ -92,11 +92,9 @@ impl App {
         }
         self.multi_base = base;
         self.lib.rating_not_recent();
-        self.status = if unreachable > 0 {
-            crate::trf!("Auf {n} Fotos übertragen; {a} übersprungen: Original nicht erreichbar", n = targets.len() + 1, a = unreachable)
-        } else {
-            crate::trf!("Auf {n} Fotos übertragen", n = targets.len() + 1)
-        };
+        if unreachable > 0 {
+            self.status = crate::trf!("Auf {n} Fotos übertragen; {a} übersprungen: Original nicht erreichbar", n = targets.len() + 1, a = unreachable);
+        }
         crate::log(&format!("auto-sync: step of {name} to {} photos", targets.len()));
         true
     }
@@ -184,6 +182,8 @@ mod tests {
         after.crop = [0.4, 0.4, 0.5, 0.5];
         after.crop_angle = 3.0;
         after.local = Some(masks::Document { version: 4, layers: Vec::new() });
+        after.spots = vec![develop::spots::Spot { clone: true, center: [0.5, 0.5], source: [0.6, 0.6], radius: 0.02, opacity: 1.0 }];
+        after.red_eyes = vec![develop::spots::RedEye { center: [0.5, 0.4], size: [0.01, 0.01], angle: 0.0, density: 1.0, darken: 0.5 }];
         assert_eq!(carried(&before, &after), before, "nothing of this travels");
         after.exposure = 1.0;
         let r = step(&before, &carried(&before, &after), Mode::Relative)(&before);

@@ -5,6 +5,7 @@
 //! No platform code, no files, no database: only types and pure functions, so the engine can use them without the
 //! library (browser version) and both sides keep one definition instead of a copy each.
 
+pub mod capture_detail;
 pub mod date;
 pub mod exif_header;
 pub mod export_meta;

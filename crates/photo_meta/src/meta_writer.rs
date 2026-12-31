@@ -4,6 +4,7 @@
 //! writes files with it (`library::export_meta`, also macOS for JPEG XL/WebP containers); the computing core in the
 //! browser writes the exported file in memory with it.
 
+use crate::capture_detail::CaptureDetail;
 use crate::export_meta::{exposure_rational, rat, srat, OwnFields};
 
 /// Program name for EXIF Software / XMP CreatorTool.
@@ -138,8 +139,7 @@ pub fn ifd0_and_exif(f: &OwnFields) -> (Vec<(u16, Val)>, Vec<(u16, Val)>) {
             exif.push((0x8827, Val::Short(v.min(65535) as u16)));
         }
         if let Some(d) = &s.date {
-            exif.push((0x9003, Val::Ascii(d.clone())));
-            exif.push((0x9004, Val::Ascii(d.clone())));
+            exif.extend(date_entries(d, s.date_detail));
         }
         if let Some(v) = s.exposure_bias {
             exif.push((0x9204, Val::SRational(srat(v))));
@@ -158,6 +158,20 @@ pub fn ifd0_and_exif(f: &OwnFields) -> (Vec<(u16, Val)>, Vec<(u16, Val)>) {
         }
     }
     (ifd0, exif)
+}
+
+/// EXIF entries of the capture time `date` ("YYYY:MM:DD HH:MM:SS") and what is known beyond the second:
+/// DateTimeOriginal and DateTimeDigitized, their SubSecTime and OffsetTime tags.
+pub fn date_entries(date: &str, detail: CaptureDetail) -> Vec<(u16, Val)> {
+    let text = |tag: u16, v: &str| (tag, Val::Ascii(v.to_string()));
+    let mut out = vec![text(0x9003, date), text(0x9004, date)];
+    if let Some(z) = detail.offset() {
+        out.extend([text(0x9011, &z), text(0x9012, &z)]);
+    }
+    if let Some(s) = detail.sub_sec() {
+        out.extend([text(0x9291, &s), text(0x9292, &s)]);
+    }
+    out
 }
 
 /// GPS IFD of the location (only with the option "GPS" on and a location in the original): version 2.3, latitude and

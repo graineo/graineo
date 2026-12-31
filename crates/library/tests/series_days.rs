@@ -121,10 +121,11 @@ fn changes_mark_their_days() {
         open.days
     };
     let none: [&str; 0] = [];
-    assert_eq!(marked("UPDATE file SET size = 5, mtime = 6, lens = 'x', sha256 = 'y'; UPDATE image SET stars = 3"), none);
+    assert_eq!(marked("UPDATE file SET size = 5, lens = 'x', sha256 = 'y'; UPDATE image SET stars = 3"), none);
     assert_eq!(marked("UPDATE file SET status = 2; UPDATE file SET status = 0"), none, "a volume comes and goes");
     assert_eq!(marked("UPDATE file SET capture_time = '2010-01-04T10:00:01' WHERE id = 1"), ["2010-01-01", "2010-01-04"], "both days");
     assert_eq!(marked("UPDATE file SET camera = 'Other' WHERE id = 2"), ["2010-01-02"]);
+    assert_eq!(marked("UPDATE file SET mtime = 6 WHERE id = 1"), ["2010-01-04"], "decides which of two photos of the same second is the newer one");
     assert_eq!(marked("UPDATE file SET status = 4 WHERE id = 3"), ["2010-01-03"]);
     assert_eq!(marked("DELETE FROM file WHERE id = 5"), ["2010-01-05"]);
     assert_eq!(marked("DELETE FROM file WHERE capture_time LIKE '2010-01-06%'"), ["2010-01-06"], "a day without photos");

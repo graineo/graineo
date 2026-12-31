@@ -1552,3 +1552,53 @@ fn a_collection_ordered_in_graineo_keeps_its_sequence_on_reimport() {
     assert_eq!(r.json()["own_sequence_kept"], 1);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The rule of a Lightroom smart collection: changed in graineo it stays, changed only in Lightroom it comes over – also at
+/// the first import after an update, when the import state does not know the rule yet.
+#[test]
+fn a_smart_rule_changed_in_graineo_survives_the_next_import() {
+    let dir = tmp("smart-regel");
+    let photos = dir.join("Fotos");
+    std::fs::create_dir_all(&photos).unwrap();
+    disk(&photos);
+    let cat = dir.join("Test.lrcat");
+    catalog(&cat, &photos);
+    let db = Db::open(&dir.join("library.sqlite")).unwrap();
+    let rule = || db.conn.query_row("SELECT search, translatable FROM collection WHERE lr_id=52", [], |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, i64>(1)?))).unwrap();
+    let in_lightroom = |criteria: &str, value: &str| {
+        let content = format!("s = {{ {{ criteria = \"{criteria}\", operation = \">=\", value = {value} }} }}");
+        Connection::open(&cat).unwrap().execute("UPDATE AgLibraryCollectionContent SET content=?1 WHERE collection=52", [content]).unwrap();
+    };
+    // as an older version left it: the import state without the rule
+    let older = || db.conn.execute("UPDATE lr_import_state SET value = json_remove(value, '$[2]') WHERE kind = 'collection'", []).unwrap();
+    let translated = |stars: i64| (Some(format!("rating:>={stars}")), 1);
+    lightroom::import(&db, &cat, &|_| {}).unwrap();
+    assert_eq!(rule(), translated(5));
+    for old_version in [false, true] {
+        let id = count_rows(&db, "SELECT id FROM collection WHERE lr_id=52");
+        // changed only in Lightroom: comes over
+        in_lightroom("rating", if old_version { "2" } else { "4" });
+        if old_version {
+            older();
+        }
+        let r = lightroom::import(&db, &cat, &|_| {}).unwrap();
+        assert_eq!((rule(), r.own_kept), (translated(if old_version { 2 } else { 4 }), 0));
+        // changed in graineo: stays, whether Lightroom changed or not, and also when its rule cannot be translated
+        let snap = library::manage::change_smart(&db, id, "Fünf Sterne", None, Some("iso:>=800")).unwrap();
+        for (criteria, value) in [("rating", "2"), ("rating", "3"), ("somethingNew", "3")] {
+            in_lightroom(criteria, value);
+            if old_version {
+                older();
+            }
+            let r = lightroom::import(&db, &cat, &|_| {}).unwrap();
+            assert_eq!((rule(), r.own_kept), ((Some("iso:>=800".into()), 1), 1), "{criteria} {value}");
+        }
+        // taken back: follows Lightroom again
+        library::manage::undo(&db, &snap).unwrap();
+        db.conn.execute("UPDATE collection SET search = NULL, translatable = 0 WHERE id = ?1", [id]).unwrap();
+        in_lightroom("rating", "1");
+        lightroom::import(&db, &cat, &|_| {}).unwrap();
+        assert_eq!(rule(), translated(1));
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}

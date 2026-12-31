@@ -17,6 +17,7 @@
 //! the shared cache; only when they have to be measured is the luminance read back once. Removing lens blur measures
 //! its statistics on the card and reads back only those (see [`crate::look_detail_gpu`]).
 
+use pools::compute_path::Cause;
 use crate::look::Geo;
 use crate::look_gpu::{Params, Resident, F0, F1, F2, F3, F4, F5, F7, U0};
 use crate::{Rgb16, Settings};
@@ -89,31 +90,40 @@ pub struct Chain<'s> {
     grain: Option<crate::free_grain_gpu::Plan>,
 }
 
+/// Only the per-pixel loop of the stage is left, and the picture is not on the card: [`crate::look_pixel::run`] decides.
+pub(crate) const LOOP_ALONE: Cause = Cause::Planned("per-pixel loop alone, cheaper than the way to the card");
+
 impl<'s> Chain<'s> {
     /// The chain for these settings, or `None` when the processor path computes the whole stage.
-    pub fn plan(s: &'s Settings, geo: Geo, width: usize, height: usize) -> Option<Self> {
+    pub fn plan(s: &'s Settings, geo: Geo, width: usize, height: usize) -> Result<Self, Cause> {
         Self::plan_for(s, geo, width, height, false)
     }
 
     /// [`Self::plan`] for an image that is already on the card ([`Self::run_from`]): the chain then pays even with the
     /// per-pixel loop alone.
-    pub fn plan_resident(s: &'s Settings, geo: Geo, width: usize, height: usize) -> Option<Self> {
+    pub fn plan_resident(s: &'s Settings, geo: Geo, width: usize, height: usize) -> Result<Self, Cause> {
         Self::plan_for(s, geo, width, height, true)
     }
 
-    fn plan_for(s: &'s Settings, geo: Geo, width: usize, height: usize, resident: bool) -> Option<Self> {
-        if width * height < crate::look_pixel::GPU_MIN_PIXELS || width < 4 || height < 4 || !pools::gpu_allowed() || crate::look_gpu::cpu_disabled() || off() {
-            return None;
+    fn plan_for(s: &'s Settings, geo: Geo, width: usize, height: usize, resident: bool) -> Result<Self, Cause> {
+        if width * height < crate::look_pixel::GPU_MIN_PIXELS || width < 4 || height < 4 {
+            return Err(Cause::Planned("small picture"));
+        }
+        if !pools::gpu_allowed() {
+            return Err(pools::compute_path::cause(pools::Stage::Look));
+        }
+        if crate::look_gpu::cpu_disabled() || off() {
+            return Err(Cause::Planned("look stage switched off"));
         }
         // the film grain without a film is the last pass of the chain ([`crate::free_grain_gpu`]); kernels the card
         // cannot hold keep the stage on the processor
         let grain = crate::free_grain_gpu::Plan::new(s, geo);
         if crate::free_grain::active(s) && grain.is_none() {
-            return None;
+            return Err(Cause::Planned("grain kernels too large for the card"));
         }
         // ⌥ on a slider: a grey picture of a step inside the stage, on the processor ([`crate::reveal`])
         if crate::reveal::in_look(s) {
-            return None;
+            return Err(Cause::Planned("picture of a slider (option key)"));
         }
         let modern = crate::process::modern(s);
         let hsl_on = !s.monochrome && s.hsl.iter().flatten().any(|&v| v != 0.0);
@@ -123,7 +133,7 @@ impl<'s> Chain<'s> {
         // the weights need it too (rare legacy combinations: the processor path)
         let hsl1 = hsl_on && !modern;
         if hsl1 && (harmony || skin) {
-            return None;
+            return Err(Cause::Planned("colour mixer of process 1 with harmony or skin tones"));
         }
         let mixer = (hsl_on && modern).then(|| crate::color_eq::ColorEq::new(&s.hsl, &s.hsl_width, crate::process::smooth_mixer(s))).flatten();
         let clarity1 = if modern { 0.0 } else { s.clarity };
@@ -149,7 +159,7 @@ impl<'s> Chain<'s> {
         // without a stage with neighbourhoods only the per-pixel loop is left: it decides on its own whether the card
         // pays for the transfer ([`crate::look_pixel::run`])
         let neighbourhood = chain.defringe.is_some() || chain.contrast2 || chain.clarity1 != 0.0 || chain.deblur.active() || chain.sharpen.active() || chain.glow || chain.mixer.is_some() || chain.harmony || chain.skin || chain.grain.is_some();
-        (neighbourhood || resident).then_some(chain)
+        if neighbourhood || resident { Ok(chain) } else { Err(LOOP_ALONE) }
     }
 
     fn pre_on(&self) -> bool {

@@ -187,6 +187,13 @@ pub fn write_one(db: &Db, file: i64, how: Flush, timing: &mut Timing) -> Result<
     if crate::move_folder::touches_busy(&folder) || crate::relocate::touches(&folder) {
         return Err(Failure { word: "Verschieben", retry: true });
     }
+    let Some(_names) = crate::rename_watch::steady_names(std::path::Path::new(&folder)) else {
+        return Err(Failure { word: "Umbenennen", retry: true });
+    };
+    // named by the library once more: a rename may have ended between the first look and the guard
+    if crate::sync::file_info(db, file).map(|i| i.0) != Ok(path.clone()) {
+        return Err(Failure { word: "Umbenennen", retry: true });
+    }
     // what the file says is read by the library first (keywords, label and texts of the file would be replaced otherwise)
     if !embedded_read(db, file) || pair_undecided(db, file) {
         return Err(Failure { word: "Einlesen", retry: true });

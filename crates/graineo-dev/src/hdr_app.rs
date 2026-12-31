@@ -7,6 +7,10 @@
 //! - for an X3F reference also `PREFIX.counts.tif` (the result in the units of the Foveon linearisation of the
 //!   reference: white balance undone, × saturation count) and `PREFIX.srgb.tif` (that developed with the standard
 //!   Foveon rendering of the reference, as `hdr-foveon --render` does).
+//! With `--facts` none of these pictures: what the card of the series says (shares of the frames, blown, noisy, motion)
+//! goes to stdout, and `PREFIX.{preview,origin,motion}.png` are written (origin: grey = frame, dark to bright; red =
+//! blown, blue = noisy). `--ghost off|standard|fine` chooses the handling of motion, `--algo VERSION`
+//! an older version of the merge.
 //! Needs `GRAINEO_DATA_DIR` (the merge cache goes there).
 
 use anyhow::{bail, Context, Result};
@@ -19,16 +23,50 @@ fn write_rgb32(path: &str, w: usize, h: usize, data: &[f32]) -> Result<()> {
     Ok(())
 }
 
+/// What the card of the series says, and the maps behind it.
+fn tell(src: &rawdev::merged::MergedSource, out: &str) -> Result<()> {
+    let o = rawdev::merged::origin(src).context("no map of the origin")?;
+    let f = o.facts(src.sources.len());
+    let percent = |v: f32| format!("{:.2}", v * 100.0);
+    let motion = rawdev::merged::motion(&src.base_key);
+    let moved = motion.as_ref().map(|(m, ..)| m.iter().filter(|v| **v > 0.5).count() as f32 / m.len().max(1) as f32);
+    println!("shares % [{}] blown {} noisy {} motion {}", f.shares.iter().map(|s| percent(*s)).collect::<Vec<_>>().join(" "), percent(f.white), percent(f.noisy), moved.map_or("-".into(), percent));
+    let save = |name: &str, w: usize, h: usize, px: Vec<u8>| image::save_buffer(format!("{out}.{name}.png"), &px, w as u32, h as u32, image::ColorType::Rgb8);
+    let steps = src.sources.len().max(2) - 1;
+    let of = |(i, s): (&u8, &u8)| match *s {
+        hdr::origin::WHITE => [230, 40, 40],
+        hdr::origin::NOISY => [50, 90, 240],
+        _ => [(*i as usize * 215 / steps + 40) as u8; 3],
+    };
+    save("origin", o.w, o.h, o.frame.iter().zip(&o.state).flat_map(of).collect())?;
+    if let Some((m, w, h)) = motion {
+        save("motion", w, h, m.iter().flat_map(|v| [(v.clamp(0.0, 1.0) * 255.0) as u8; 3]).collect())?;
+    }
+    let p = rawdev::merged::read_preview(&src.key).context("no preview")?;
+    let tone = |v: f32| ((v.max(0.0) * 3.0 / (1.0 + v.max(0.0) * 3.0)).powf(1.0 / 2.2) * 255.0) as u8;
+    save("preview", p.w, p.h, p.px.iter().flat_map(|c| c.map(tone)).collect())?;
+    Ok(())
+}
+
 pub fn run(args: &[String]) -> Result<()> {
     if std::env::var_os("GRAINEO_DATA_DIR").is_none() {
         bail!("GRAINEO_DATA_DIR must be set (the merge cache is written there)");
     }
     let mut frames: Vec<PathBuf> = Vec::new();
     let mut out: Option<String> = None;
+    let (mut facts, mut ghost, mut algo) = (false, hdr::Settings::new_merge().ghost, hdr::ALGO_VERSION);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--out" => out = it.next().cloned(),
+            "--facts" => facts = true,
+            "--algo" => algo = it.next().and_then(|v| v.parse().ok()).context("--algo VERSION")?,
+            "--ghost" => ghost = match it.next().map(String::as_str) {
+                Some("off") => hdr::ghost::Level::Off,
+                Some("fine") => hdr::ghost::Level::Fine,
+                Some("standard") => hdr::ghost::Level::Standard,
+                _ => bail!("--ghost off|standard|fine"),
+            },
             _ => frames.push(PathBuf::from(a)),
         }
     }
@@ -37,9 +75,16 @@ pub fn run(args: &[String]) -> Result<()> {
         bail!("at least two frames needed");
     }
     // the settings of a new merge, delivered linear (no fusion), no areas
-    let settings = hdr::Settings { output: hdr::fusion::Output::Linear, ..hdr::Settings::new_merge() };
+    let settings = hdr::Settings { output: hdr::fusion::Output::Linear, ghost, ..hdr::Settings::new_merge() };
     let file = 990_000_001i64;
-    let src = rawdev::merged::MergedSource::new(file, frames.clone(), settings, format!("f{file}-{:016x}", 1), format!("f{file}-{:016x}", 2));
+    let id = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (&frames, format!("{ghost:?} {algo}")).hash(&mut h);
+        h.finish()
+    };
+    let mut src = rawdev::merged::MergedSource::new(file, frames.clone(), settings, format!("f{file}-{id:016x}"), format!("f{file}-{:016x}", !id));
+    src.algo = algo;
     let cancel = AtomicBool::new(false);
     let progress = |_: rawdev::merged::Phase, _: f32| {};
     let mut full: Option<hdr::Merged> = None;
@@ -51,6 +96,9 @@ pub fn run(args: &[String]) -> Result<()> {
     let m = full.context("no result")?;
     let base = rawdev::merged::read_base_meta(&src.base_key).context("base meta not written")?;
     eprintln!("hdr-app: {}x{} in {:.1} s, reference {}", m.w, m.h, t0.elapsed().as_secs_f64(), base.geometry.reference);
+    if facts {
+        return tell(&src, &out);
+    }
     write_rgb32(&format!("{out}.lin.tif"), m.w, m.h, &m.px.iter().flatten().copied().collect::<Vec<f32>>())?;
     let g = &base.geometry;
     let j = serde_json::json!({

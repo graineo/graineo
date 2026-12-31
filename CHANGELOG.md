@@ -1190,3 +1190,14 @@ Blown highlights in Sigma photos keep their color and can be brought back with a
 ### Updating
 - **Unedited Merrill and Quattro photos with very bright areas look slightly different,** because the new slider acts on them automatically. Set it to 0 to turn it off.
 - Previews from the Sigma cameras named above are renewed once in the background.
+
+## 1.13.0 · Unreleased
+
+### New
+- **Smart collections, condition by condition:** build the rule from rows with a field, a comparison and a value. Every row shows how many photos it finds, and the newest matches appear right in the window. Ask for all conditions or any of them, or combine both with groups.
+- **"In the last 30 days":** smart collections and the search can ask for recent photos (`date:<30d`).
+
+### Improved
+- The rule of the open smart collection is shown above the photos, with a button to edit it.
+- Imported smart collections that you change in graineo keep your rule at the next catalog import.
+- **Rating in a smart collection or with a filter set:** a photo that no longer matches stays until you move on, so the next key still applies to the same photo.

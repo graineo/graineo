@@ -5,6 +5,7 @@
 //! - **Ordner** is open at the start (not for "Hinzufügen"): the pattern of the subfolders as a menu with the example
 //!   path; **Stichwörter, Metadaten, Entwicklung, Bewertung, Sammlung** closed: keywords, creator and copyright, the
 //!   develop preset, rating and label, the collection;
+//! - **Dateiname** closed (not for "Hinzufügen"): the pattern of the file names ([`crate::name_pattern_ui`]);
 //! - **"Mehr …"** in a box: the rare values – own pattern, camera names, "auch für JPEG und HEIC", the set "Importe";
 //! - **Zweite Kopie, Neue Fotos später, Mitteilung** at the end, closed.
 //!
@@ -13,12 +14,15 @@
 
 use super::*;
 use crate::token_editor::{pattern, Outcome, TokenEditor};
+use crate::mark_fields::split_list as keywords;
+use library::meta_fields::FieldId;
+use metadata_copy_ui::metadata_templates;
 use template_ui::Group;
 
 /// Inner margin of the column.
 const PAD: f32 = 14.0;
 /// Labels of the rows inside the groups (one label column for all, measured in the current language).
-const LABELS: [&str; 7] = ["Muster", "Urheber", "Copyright", "Vorgabe", "Sterne", "Etikett", crate::meta_source_ui::LABEL];
+const LABELS: [&str; 9] = ["Vorlage", "Muster", crate::name_pattern_ui::START, "Urheber", "Copyright", "Vorgabe", "Sterne", "Etikett", crate::meta_source_ui::LABEL];
 /// Names of the "Mehr …" toggles inside the boxes.
 const MORE_FOLDER: &str = "import-folder-more";
 const MORE_DEVELOP: &str = "import-develop-more";
@@ -66,7 +70,7 @@ pub(super) fn show(ui: &mut egui::Ui, imp: &mut Import, f: &Frame, pick: &mut si
         egui::Frame::new().inner_margin(egui::Margin { left: PAD as i8, right: (PAD - 4.0) as i8, top: 14, bottom: 14 }).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 10.0;
-            if imp.subfolder_editor.is_some() || imp.cameras_sheet {
+            if imp.subfolder_editor.is_some() || imp.names.editor.is_some() || imp.cameras_sheet {
                 sheet(ui, imp);
                 return;
             }
@@ -159,6 +163,9 @@ fn pattern_words(imp: &Import) -> String {
 /// "Name · ©" of METADATEN.
 fn creator_words(imp: &Import) -> String {
     let mut parts = Vec::new();
+    if !imp.metadata.is_empty() {
+        parts.push(imp.metadata_template().map_or_else(|| crate::trf!("„{a}“ fehlt", a = imp.metadata), |t| t.name));
+    }
     if !imp.creator.trim().is_empty() {
         parts.push(imp.creator.trim().to_string());
     }
@@ -169,14 +176,22 @@ fn creator_words(imp: &Import) -> String {
     parts.join(" · ")
 }
 
+/// Stars and label the photos get: chosen here, else of the metadata template.
+fn rating(imp: &Import) -> (u8, u8) {
+    let t = imp.metadata_template().map(|t| t.values).unwrap_or_default();
+    let of = |own: u8, t: Option<u8>| if own > 0 { own } else { t.unwrap_or(0) };
+    (of(imp.stars, t.stars), of(imp.label, t.label))
+}
+
 /// "★★★ · Grün" of BEWERTUNG.
 fn rating_words(imp: &Import) -> String {
+    let (stars, label) = rating(imp);
     let mut parts = Vec::new();
-    if imp.stars > 0 {
-        parts.push("★".repeat(imp.stars as usize));
+    if stars > 0 {
+        parts.push("★".repeat(stars as usize));
     }
-    if (1..=5).contains(&imp.label) {
-        parts.push(crate::label_names_ui::list(1 << imp.label));
+    if (1..=5).contains(&label) {
+        parts.push(crate::label_names_ui::list(1 << label));
     }
     parts.join(" · ")
 }
@@ -204,10 +219,6 @@ fn on_off(on: bool) -> String {
     if on { crate::tr("an") } else { crate::tr("aus") }.to_string()
 }
 
-fn keywords(s: &str) -> Vec<String> {
-    s.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect()
-}
-
 /// The boxes ([`lr::fold_card`]): one per group; the usual ones first, the rare ones (second copy, later photos,
 /// notification) closed at the end.
 fn groups(ui: &mut egui::Ui, imp: &mut Import, f: &Frame, pick: &mut side::Picks) {
@@ -221,6 +232,11 @@ fn groups(ui: &mut egui::Ui, imp: &mut Import, f: &Frame, pick: &mut side::Picks
         if lr::fold_card(ui, "import-folder", "Ordner", true, changed, &pattern_words(imp), |ui| folder_body(ui, imp, lw)) {
             reset.push(Group::Where);
         }
+        let changed = template_ui::group_changed(imp, Group::Names);
+        let words = imp.names.words();
+        if lr::fold_card(ui, "import-names", "Dateiname", false, changed, &words, |ui| names_body(ui, imp, lw)) {
+            reset.push(Group::Names);
+        }
     }
     let changed = template_ui::group_changed(imp, Group::Keywords);
     if lr::fold_card(ui, "import-keywords", "Stichwörter", false, changed, &or_none(keywords(&imp.keywords).join(", ")), |ui| keyword_row(ui, imp)) {
@@ -228,14 +244,22 @@ fn groups(ui: &mut egui::Ui, imp: &mut Import, f: &Frame, pick: &mut side::Picks
     }
     let changed = template_ui::group_changed(imp, Group::Creator);
     if lr::fold_card(ui, "import-metadata", "Metadaten", false, changed, &or_none(creator_words(imp)), |ui| {
-        lr::card_row(ui, "Urheber", lw, |ui| {
-            let w = ui.available_width();
-            lr::edit_field(ui, egui::TextEdit::singleline(&mut imp.creator).desired_width(w - 8.0));
+        lr::card_row(ui, "Vorlage", lw, |ui| {
+            let w = ui.available_width() - 8.0;
+            if metadata_templates::import_choice(ui, &mut imp.metadata, w) {
+                imp.metadata_template_chosen();
+            }
         });
-        lr::card_row(ui, "Copyright", lw, |ui| {
-            let w = ui.available_width();
-            lr::edit_field(ui, egui::TextEdit::singleline(&mut imp.copyright).desired_width(w - 8.0));
-        });
+        // empty: what the template says (dim); typed here goes before it
+        let texts = imp.metadata_template().map(|t| t.values.texts).unwrap_or_default();
+        for (label, id) in [("Urheber", FieldId::Creator), ("Copyright", FieldId::Copyright)] {
+            let own = if id == FieldId::Creator { &mut imp.creator } else { &mut imp.copyright };
+            lr::card_row(ui, label, lw, |ui| {
+                let w = ui.available_width();
+                let hint = texts.get(&id).map(String::as_str).unwrap_or_default();
+                lr::edit_field(ui, egui::TextEdit::singleline(own).hint_text(hint).desired_width(w - 8.0));
+            });
+        }
         if lr::more_toggle(ui, MORE_METADATA) {
             lr::card_row(ui, crate::meta_source_ui::LABEL, lw, |ui| {
                 crate::meta_source_ui::choice(ui, &mut imp.meta_source);
@@ -330,6 +354,14 @@ fn folder_body(ui: &mut egui::Ui, imp: &mut Import, lw: f32) {
     }
 }
 
+/// DATEINAME: the pattern as a menu, the first number, the name the first photo gets.
+fn names_body(ui: &mut egui::Ui, imp: &mut Import, lw: f32) {
+    imp.names.rows(ui, "import-names", lw);
+    if let Some((s, n)) = samples(imp, true).first() {
+        imp.names.example(ui, s, *n);
+    }
+}
+
 /// The example path of the first photo and the quiet counts ("3 neue Ordner · 2 ohne Datum").
 fn example(ui: &mut egui::Ui, imp: &Import) {
     if let (Some(t), Some(sub)) = (imp.target.as_deref(), sub_folders(imp)) {
@@ -396,73 +428,24 @@ fn backup_body(ui: &mut egui::Ui, imp: &mut Import, pick: &mut side::Picks) {
 
 /// BEWERTUNG: stars and label.
 fn rating_body(ui: &mut egui::Ui, imp: &mut Import, lw: f32) {
+    let (stars, label) = rating(imp);
     lr::card_row(ui, "Sterne", lw, |ui| {
-        ui.spacing_mut().item_spacing.x = 2.0;
-        for s in 1..=5u8 {
-            let (rect, r) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::click());
-            lr::paint_rating_star(ui.painter(), rect.center(), 15.0, imp.stars >= s, r.hovered());
-            lr::hover_tip(ui, &r, &crate::trf!("{n} Sterne", n = s));
-            if r.clicked() {
-                imp.stars = if imp.stars == s { 0 } else { s };
-            }
+        if let Some(s) = crate::mark_fields::stars(ui, stars) {
+            imp.stars = if imp.stars == s { 0 } else { s };
         }
     });
     lr::card_row(ui, "Etikett", lw, |ui| {
-        let names = crate::label_names_ui::tips(false);
-        let cells: Vec<_> = (1..=5u8).map(|e| (lr::Cell::Color(lr::LABEL(e)), imp.label == e, names[e as usize - 1].as_str())).collect();
-        if let Some(i) = crate::label_names_ui::cells(ui, "import", |ui| lr::cell_group_sized(ui, "imp-etikett", &cells, 26.0, 22.0).0) {
-            let e = i as u8 + 1;
+        if let Some(e) = crate::mark_fields::labels(ui, "import", label) {
             imp.label = if imp.label == e { 0 } else { e };
         }
     });
 }
 
-/// STICHWÖRTER: the keywords as marks (a click removes one) and a field "+ hinzufügen" (↩ or comma adds).
+/// STICHWÖRTER: the keywords as marks and a field for more.
 fn keyword_row(ui: &mut egui::Ui, imp: &mut Import) {
-    let list = keywords(&imp.keywords);
-    let id = egui::Id::unique("import-keyword-new");
-    let mut new: String = ui.data(|d| d.get_temp(id)).unwrap_or_default();
-    let mut remove = None;
-    let mut add = false;
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
-        for (i, k) in list.iter().enumerate() {
-            let r = keyword_mark(ui, k);
-            lr::hover_tip(ui, &r, &crate::trf!("„{k}“ entfernen (Klick)", k = k));
-            if r.clicked() {
-                remove = Some(i);
-            }
-        }
-        let w = 110.0_f32.min(ui.available_width().max(60.0));
-        let r = lr::edit_field(ui, egui::TextEdit::singleline(&mut new).hint_text(crate::tr("+ hinzufügen")).desired_width(w));
-        add = (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) || new.contains(',');
-    });
-    let mut list = list;
-    if let Some(i) = remove {
-        list.remove(i);
+    if let Some(list) = crate::mark_fields::keywords(ui, "import", &keywords(&imp.keywords)) {
         imp.keywords = list.join(", ");
-    } else if add {
-        for k in keywords(&new) {
-            if !list.contains(&k) {
-                list.push(k);
-            }
-        }
-        imp.keywords = list.join(", ");
-        new.clear();
     }
-    ui.data_mut(|d| d.insert_temp(id, new));
-}
-
-/// A keyword as a round mark (the keyword itself, never translated).
-fn keyword_mark(ui: &mut egui::Ui, text: &str) -> egui::Response {
-    let (fill, fg) = lr::token_colors(lr::TokenGroup::Name);
-    let g = ui.painter().layout_no_wrap(text.to_string(), lr::token_font(), fg);
-    let size = egui::vec2(g.size().x + 16.0, 20.0);
-    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
-    let fill = if resp.hovered() { fill.lerp_to_gamma(fg, 0.12) } else { fill };
-    ui.painter().rect_filled(rect, rect.height() / 2.0, fill);
-    ui.painter().galley(rect.center() - g.size() / 2.0, g, fg);
-    resp
 }
 
 /// SAMMLUNG: none, a new one (name; "Mehr …": in the set "Importe") or an existing one.
@@ -514,7 +497,12 @@ fn sheet(ui: &mut egui::Ui, imp: &mut Import) {
         });
         return;
     }
-    let samples = samples(imp);
+    let (samples, places): (Vec<_>, Vec<u32>) = samples(imp, imp.names.editor.is_some()).into_iter().unzip();
+    if imp.names.editor.is_some() {
+        lr::subheading(ui, "Dateiname");
+        imp.names.edit(ui, &samples, &places);
+        return;
+    }
     lr::subheading(ui, "Unterordner");
     let Some(ed) = imp.subfolder_editor.as_mut() else { return };
     if let Outcome::Done(s) = ed.show(ui, &samples, None) {

@@ -615,7 +615,13 @@ impl Painter {
             stage(crate::PAINT_PREPARE);
             vsync_sec += start.elapsed().as_secs_f32();
             // graineo: test hook – this frame behaves as if the surface had reported another status
-            match crate::TEST_SURFACE_STATUS.swap(crate::TEST_SURFACE_NONE, std::sync::atomic::Ordering::Relaxed) {
+            // (only the root viewport: the hook and what it tests are about the app's main window)
+            let test_status = if viewport_id == ViewportId::ROOT {
+                crate::TEST_SURFACE_STATUS.swap(crate::TEST_SURFACE_NONE, std::sync::atomic::Ordering::Relaxed)
+            } else {
+                crate::TEST_SURFACE_NONE
+            };
+            match test_status {
                 crate::TEST_SURFACE_VALIDATION => wgpu::CurrentSurfaceTexture::Validation,
                 crate::TEST_SURFACE_TIMEOUT => wgpu::CurrentSurfaceTexture::Timeout,
                 crate::TEST_SURFACE_OCCLUDED => wgpu::CurrentSurfaceTexture::Occluded,
@@ -816,7 +822,10 @@ impl Painter {
             let start = web_time::Instant::now();
             stage(crate::PAINT_PRESENT);
             render_state.queue.present(output_frame);
-            crate::FRAMES_PRESENTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            // graineo: only the root viewport counts, a second window is no sign of life of the main one
+            if viewport_id == ViewportId::ROOT {
+                crate::FRAMES_PRESENTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
             vsync_sec += start.elapsed().as_secs_f32();
         }
 

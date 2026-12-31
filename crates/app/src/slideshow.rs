@@ -9,6 +9,7 @@
 //!   library), else at the brightest region of the preview, else the middle. The view never leaves the photo.
 //!   Off with the system's "reduce motion".
 //! - Two portraits in a row stand side by side on a landscape screen (pairs).
+//! - A collection with chapters: a calm title slide before the first photo of each chapter (option, not when shuffled).
 //! - Background: a strongly blurred, darkened version of the photo (a 24 px copy stretched) or black.
 //! - Rating with the usual keys (0–5, P/X/U, 6–9) with a small fading mark; in a pair on the photo under the pointer.
 //! - Moving the mouse shows a small bar (previous, pause, next, options, end); the pointer hides after 2 s.
@@ -17,8 +18,8 @@
 //! `GRAINEO_SLIDESHOW_SCREEN=<name>` runs it on another screen (`slideshow_external.rs`).
 //! `GRAINEO_SLIDESHOW_SHARP=0` shows the previews only (comparison).
 //! `GRAINEO_SLIDESHOW_TEST="info@2;next@4;rate=3@5;bar@6;options@7;black@9;pause@10"` (seconds after the start), also
-//! `screen=<Name|this>@<s>` (moves the show like the row "Bildschirm" of the options) and
-//! `remote=prev|pause|next|end@<s>` (the buttons of the control in the main window).
+//! `screen=<Name|this>@<s>` (moves the show like the row "Bildschirm" of the options),
+//! `titles@<s>` (switches the title slides) and `remote=prev|pause|next|end@<s>` (the buttons of the control in the main window).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc;
@@ -28,6 +29,7 @@ use egui::{Color32, Pos2, Rect, Vec2};
 use serde::{Deserialize, Serialize};
 
 use crate::external_screen::{self, Screen};
+use crate::screen_picture::{Request, ScreenPictures};
 use crate::{lr, App};
 
 /// Key of the options in `settings.json`.
@@ -40,14 +42,14 @@ const KB_ZOOM: f32 = 1.07;
 const IDLE_HIDE: f64 = 2.0;
 /// The rating mark stays this long (seconds).
 const TOAST: f64 = 1.4;
-/// Sharp versions kept (current and next slide, also pairs, and the one before for paging back).
-const SHARP_KEEP: usize = 6;
 /// How long (s) the slide on screen waits for a stored version being read before developing the photo after all; a
 /// coming slide waits longer (reading is far cheaper than developing, and the store reads other photos meanwhile).
 const STORED_WAIT: f64 = 1.5;
 const STORED_WAIT_AHEAD: f64 = 10.0;
 /// The sharp version fades in over the preview in this time (seconds).
 const SHARP_FADE: f64 = 0.5;
+/// A title slide stays as long as a photo, at most this long (seconds).
+const TITLE_MAX: f64 = 5.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Transition {
@@ -74,11 +76,13 @@ pub struct Options {
     pub info: bool,
     /// fill the screen (or each half of a pair) instead of fitting the whole photo
     pub fill: bool,
+    /// a title slide before each chapter of a collection
+    pub chapter_titles: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { seconds: 5.0, transition: Transition::Dissolve, ken_burns: true, shuffle: false, pairs: true, backdrop: Backdrop::Photo, info: false, fill: false }
+        Options { seconds: 5.0, transition: Transition::Dissolve, ken_burns: true, shuffle: false, pairs: true, backdrop: Backdrop::Photo, info: false, fill: false, chapter_titles: true }
     }
 }
 
@@ -107,20 +111,46 @@ pub fn request() {
 
 // ───────────────────────────────────────────── Pure logic (tested)
 
-/// One slide: one photo or two portraits side by side (indices into the show's photo list).
+/// One slide: one photo, two portraits side by side or the title of a chapter (indices into the show's photo list).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Slide {
     One(usize),
     Pair(usize, usize),
+    /// the title of the chapter that begins with this photo
+    Title(usize),
 }
 
 impl Slide {
+    /// The photos it needs; for a title the first of its chapter (its colours are the background, it comes next).
     pub fn photos(self) -> Vec<usize> {
         match self {
-            Slide::One(a) => vec![a],
+            Slide::One(a) | Slide::Title(a) => vec![a],
             Slide::Pair(a, b) => vec![a, b],
         }
     }
+
+    pub fn is_title(self) -> bool {
+        matches!(self, Slide::Title(_))
+    }
+}
+
+/// The slide `was` in slides built anew: the same one, else the one with its first photo.
+fn find_again(slides: &[Slide], was: Option<Slide>) -> usize {
+    let Some(was) = was else { return 0 };
+    let photo = was.photos()[0];
+    slides.iter().position(|s| *s == was).or_else(|| slides.iter().position(|s| !s.is_title() && s.photos().contains(&photo))).unwrap_or(0)
+}
+
+/// Seconds a slide stays when the photos stay `seconds`.
+fn stay(slide: Slide, seconds: f32) -> f64 {
+    let s = seconds.max(1.0) as f64;
+    if slide.is_title() { s.min(TITLE_MAX) } else { s }
+}
+
+/// "12 / 928" for the slide `cur`: title slides do not count.
+fn counter(slides: &[Slide], cur: usize) -> (usize, usize) {
+    let photos = |s: &[Slide]| s.iter().filter(|s| !s.is_title()).count();
+    (photos(&slides[..=cur]), photos(slides))
 }
 
 /// The entries a slideshow shows: everything but videos, in the given order.
@@ -157,14 +187,18 @@ pub fn is_portrait(aspect: f32) -> bool {
 }
 
 /// Slides from the order: with `pairs` on a landscape screen (aspect ≥ 1.2) two portraits in a row share a slide,
-/// if both fit side by side at least as large as alone. A single portrait between landscapes stays alone.
-pub fn slides(order: &[usize], aspect: impl Fn(usize) -> f32, pairs: bool, screen_aspect: f32) -> Vec<Slide> {
+/// if both fit side by side at least as large as alone. A single portrait between landscapes stays alone. Before a photo
+/// with a `title` stands the title slide of the chapter it begins; no pair reaches across one.
+pub fn slides(order: &[usize], aspect: impl Fn(usize) -> f32, title: impl Fn(usize) -> bool, pairs: bool, screen_aspect: f32) -> Vec<Slide> {
     let mut out = Vec::new();
     let pairing = pairs && screen_aspect >= 1.2;
     let mut i = 0;
     while i < order.len() {
         let a = order[i];
-        if pairing && i + 1 < order.len() {
+        if title(a) {
+            out.push(Slide::Title(a));
+        }
+        if pairing && i + 1 < order.len() && !title(order[i + 1]) {
             let b = order[i + 1];
             let (x, y) = (aspect(a), aspect(b));
             if is_portrait(x) && is_portrait(y) && x + y <= screen_aspect * 1.05 {
@@ -317,6 +351,19 @@ fn cover_uv(screen: Rect, aspect: f32) -> Rect {
     }
 }
 
+/// The title of a chapter in the middle of the screen: at most three lines, a longer one ends in "…".
+fn draw_title(painter: &egui::Painter, screen: Rect, title: &str, alpha: f32) {
+    let white = |a: f32| Color32::from_white_alpha((alpha * a * 255.0).round() as u8);
+    let font = egui::FontId::proportional((screen.height() * 0.055).clamp(18.0, 96.0));
+    let mut job = egui::text::LayoutJob::simple(title.to_string(), font, Color32::PLACEHOLDER, screen.width() * 0.7);
+    job.wrap.max_rows = 3;
+    job.halign = egui::Align::Center;
+    let galley = painter.layout_job(job);
+    let pos = Pos2::new(screen.center().x, screen.center().y - galley.size().y / 2.0);
+    painter.galley(pos + Vec2::splat(1.0), galley.clone(), Color32::from_black_alpha((alpha * 120.0) as u8));
+    painter.galley(pos, galley, white(0.92));
+}
+
 // ───────────────────────────────────────────── State
 
 #[derive(Clone)]
@@ -328,6 +375,8 @@ struct Photo {
     aspect: f32,
     name: String,
     rotate: u8,
+    /// title of the chapter that begins with this photo
+    chapter: Option<String>,
 }
 
 /// Background data of a photo, computed once from its small preview (off the UI thread).
@@ -340,24 +389,6 @@ struct Computed {
     file: i64,
     ambient: Option<image::RgbImage>,
     bright: Option<[f32; 2]>,
-}
-
-/// A photo developed in the screen's size (all settings, the same way as the copy for the clipboard).
-struct Sharp {
-    tex: egui::TextureHandle,
-    level: u32,
-    fingerprint: u64,
-    /// arrival (fade-in over the preview)
-    at: f64,
-}
-
-struct SharpDone {
-    image: i64,
-    level: u32,
-    fingerprint: u64,
-    result: Result<image::RgbImage, String>,
-    ms: u128,
-    name: String,
 }
 
 /// Long edge in physical pixels a photo shown in `rect` (points) needs at `ppp`: with the Ken Burns zoom when it
@@ -484,17 +515,6 @@ pub fn within(crop: Rect, inner: Rect) -> Rect {
     )
 }
 
-/// Least recently used order: `image` to the front; returns the images that fall out beyond `keep`.
-pub fn lru_touch(order: &mut Vec<i64>, image: i64, keep: usize) -> Vec<i64> {
-    order.retain(|&b| b != image);
-    order.insert(0, image);
-    if order.len() > keep {
-        order.split_off(keep)
-    } else {
-        Vec::new()
-    }
-}
-
 /// Is the main window in full screen (not the show's own window)? A test run with the background window counts as
 /// full already: it never takes the screen over.
 fn main_fullscreen(ctx: &egui::Context) -> bool {
@@ -549,17 +569,10 @@ pub(crate) struct Slideshow {
     last_drawn: Option<(usize, f64)>,
     /// the change to `want` was asked for by a key or the bar (changes as soon as the preview is there)
     want_manual: bool,
-    sharp: HashMap<i64, Sharp>,
-    sharp_order: Vec<i64>,
-    sharp_failed: HashSet<i64>,
-    /// one photo is developed at a time: (image, level)
-    sharp_busy: Option<(i64, u32)>,
-    sharp_rx: Option<mpsc::Receiver<SharpDone>>,
-    sharp_tx: Option<mpsc::Sender<SharpDone>>,
+    /// sharp versions in the screen's size
+    sharp: ScreenPictures,
     /// level each photo needs (from its rectangle on the screen, last frame)
     sharp_need: HashMap<i64, u32>,
-    /// since when a stored version is being read ([`STORED_WAIT`])
-    stored_wait: HashMap<i64, f64>,
     opened_at: f64,
     /// screen size of the last frame: the sizes needed are measured again when it changes
     last_screen: Vec2,
@@ -594,7 +607,11 @@ impl App {
             let e = &self.entries[i];
             // the shape of the thumbnail when it is there (the library's dimensions are only a first guess)
             let aspect = self.lib.thumbnail(e.file).map(|t| t.size_vec2()).filter(|s| s.y > 0.0).map(|s| s.x / s.y).unwrap_or(e.aspect);
-            photos.push(Photo { image: e.image, file: e.file, pos: i, aspect, name: e.name.clone(), rotate: if e.loaded { e.settings.rotate % 4 } else { 0 } });
+            photos.push(Photo { image: e.image, file: e.file, pos: i, aspect, name: e.name.clone(), rotate: if e.loaded { e.settings.rotate % 4 } else { 0 }, chapter: None });
+        }
+        let starts = self.lib.group_starts(photos.iter().map(|p| p.image));
+        for (p, key) in photos.iter_mut().zip(starts) {
+            p.chapter = key.and_then(|k| k.chapter_title());
         }
         let s = &mut self.slideshow;
         s.opts = Options::load();
@@ -621,15 +638,11 @@ impl App {
         let (tx, rx) = mpsc::channel();
         s.tx = Some(tx);
         s.rx = Some(rx);
-        let (tx, rx) = mpsc::channel();
-        s.sharp_tx = Some(tx);
-        s.sharp_rx = Some(rx);
+        s.sharp.open("slideshow");
         s.timer_at = None;
         s.last_drawn = None;
         s.want_manual = false;
-        s.sharp_failed.clear();
         s.sharp_need.clear();
-        s.stored_wait.clear();
         s.main_fs_by_show = false;
         s.external_fs_sent = false;
         s.expect_fs = s.external.as_ref().is_some_and(|sc| sc.is_real());
@@ -692,11 +705,7 @@ impl App {
         s.face_boxes.clear();
         s.rx = None;
         s.tx = None;
-        s.sharp.clear();
-        s.sharp_order.clear();
-        s.sharp_rx = None;
-        s.sharp_tx = None;
-        s.sharp_busy = None;
+        s.sharp.close();
         s.photos.clear();
         s.slides.clear();
         if let Some((image, pos)) = last {
@@ -729,10 +738,10 @@ impl App {
             self.slideshow.sharp_need.clear();
         }
         if (aspect - self.slideshow.screen_aspect).abs() > 0.05 && !self.slideshow.photos.is_empty() {
-            let current = self.slideshow.slides.get(self.slideshow.cur).map(|s| s.photos()[0]);
+            let current = self.slideshow.slides.get(self.slideshow.cur).copied();
             self.slideshow.screen_aspect = aspect;
             self.slideshow.rebuild();
-            self.slideshow.cur = current.and_then(|p| self.slideshow.slides.iter().position(|s| s.photos().contains(&p))).unwrap_or(0);
+            self.slideshow.cur = find_again(&self.slideshow.slides, current);
             self.slideshow.want = None;
         }
         self.slideshow_ahead();
@@ -863,36 +872,13 @@ impl App {
     fn slideshow_sharp_ready(&self, sl: usize) -> bool {
         let s = &self.slideshow;
         let Some(slide) = s.slides.get(sl) else { return false };
-        slide.photos().into_iter().all(|p| {
-            let image = s.photos[p].image;
-            s.sharp.contains_key(&image) || s.sharp_failed.contains(&image)
-        })
+        slide.is_title() || slide.photos().into_iter().all(|p| s.sharp.settled(s.photos[p].image))
     }
 
     /// Develop the photos of the current and the next slide in the screen's size, one at a time, in the background
     /// (current first). A large preview that is already large enough serves as it is.
     fn slideshow_sharp(&mut self, ctx: &egui::Context, now: f64) {
-        let done: Vec<SharpDone> = self.slideshow.sharp_rx.as_ref().map(|rx| rx.try_iter().collect()).unwrap_or_default();
-        for d in done {
-            self.slideshow.sharp_busy = None;
-            match d.result {
-                Ok(img) => {
-                    engine::log(&format!("slideshow sharp: {} {}x{} (level {}) in {} ms", d.name, img.width(), img.height(), d.level, d.ms));
-                    let size = [img.width() as usize, img.height() as usize];
-                    let tex = ctx.load_texture(format!("slideshow-sharp-{}", d.image), egui::ColorImage::from_rgb(size, img.as_raw()), egui::TextureOptions::LINEAR);
-                    let s = &mut self.slideshow;
-                    s.sharp.insert(d.image, Sharp { tex, level: d.level, fingerprint: d.fingerprint, at: now });
-                    for old in lru_touch(&mut s.sharp_order, d.image, SHARP_KEEP) {
-                        s.sharp.remove(&old);
-                    }
-                }
-                Err(e) => {
-                    engine::log(&format!("slideshow sharp: {} failed: {e}", d.name));
-                    self.slideshow.sharp_failed.insert(d.image);
-                }
-            }
-            ctx.request_repaint();
-        }
+        self.slideshow.sharp.receive(ctx, now);
         // not before the window has gone full screen: the size would be the window's, and the photo would be
         // developed twice
         let settling = self.slideshow.expect_fs && !ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)) && now - self.slideshow.opened_at < 2.0;
@@ -901,7 +887,7 @@ impl App {
             return;
         }
         // test hook GRAINEO_SLIDESHOW_SHARP=0: previews only (comparison screenshots)
-        if self.slideshow.sharp_busy.is_some() || self.slideshow.slides.is_empty() || engine::env::var("GRAINEO_SLIDESHOW_SHARP").is_ok_and(|v| v == "0") {
+        if self.slideshow.sharp.busy() || self.slideshow.slides.is_empty() || engine::env::var("GRAINEO_SLIDESHOW_SHARP").is_ok_and(|v| v == "0") {
             return;
         }
         // in order: the current slide, the one asked for, the next
@@ -933,81 +919,24 @@ impl App {
             }
         }
         for (p, need) in wanted {
-            if self.slideshow.sharp_failed.contains(&p.image) {
+            if self.slideshow.sharp.failed(p.image) {
                 continue;
             }
             if !self.entries.get(p.pos).is_some_and(|e| e.image == p.image) {
-                self.slideshow.sharp_failed.insert(p.image);
+                self.slideshow.sharp.give_up(p.image);
                 continue;
             }
             self.ensure_entry(p.pos);
-            let e = &self.entries[p.pos];
-            let fingerprint = engine::fingerprint::settings_fp(&e.settings);
-            // a version a little smaller than measured (within the Ken Burns reserve) is kept: no second render
-            if let Some(x) = self.slideshow.sharp.get(&p.image) {
-                if x.level * 100 >= need * 92 && x.fingerprint == fingerprint {
-                    lru_touch(&mut self.slideshow.sharp_order, p.image, SHARP_KEEP);
-                    continue;
-                }
-            }
-            // a stored version showing the current development, large enough (offline copy, developed large level, a
-            // render of an earlier slideshow): no development
-            let e = &self.entries[p.pos];
-            let expected = crate::browse::expected(&e.settings, e.stored, &e.path, e.copy.as_deref());
-            match self.lib.stored_version(p.image, expected, need) {
-                crate::stored_view::Version::Ready(tex) => {
-                    crate::log(&format!("slideshow stored: {} {}x{} for level {need}", p.name, tex.size()[0], tex.size()[1]));
-                    let s = &mut self.slideshow;
-                    s.stored_wait.remove(&p.image);
-                    s.sharp.insert(p.image, Sharp { tex, level: need, fingerprint, at: now });
-                    for old in lru_touch(&mut s.sharp_order, p.image, SHARP_KEEP) {
-                        s.sharp.remove(&old);
-                    }
-                    continue;
-                }
-                // being read: a moment, then developed after all (a file gone meanwhile never blocks the slide)
-                crate::stored_view::Version::Loading if now - *self.slideshow.stored_wait.entry(p.image).or_insert(now) < self.slideshow_stored_wait(p.image) => {
-                    ctx.request_repaint_after(std::time::Duration::from_millis(50));
-                    continue;
-                }
-                _ => {}
-            }
-            let target = self.lib.stored_target(p.image, expected);
-            if target.is_none() {
-                crate::log(&format!("slideshow sharp: {} not stored (virtual copy or no preview store)", p.name));
-            }
-            let e = &self.entries[p.pos];
-            let (path, settings, stored) = (e.path.clone(), e.settings.clone(), e.stored);
-            let Some(tx) = self.slideshow.sharp_tx.clone() else { return };
-            let current = self.slideshow.slides.get(self.slideshow.cur).is_some_and(|sl| sl.photos().iter().any(|&q| self.slideshow.photos[q].image == p.image));
-            self.slideshow.sharp_busy = Some((p.image, need));
-            let (image, name, ctx2) = (p.image, p.name.clone(), ctx.clone());
             // the photo on screen as a render the user waits for, the next one as work for the next moments
             // on another screen nobody waits at this window: the main window's renders go first
+            let current = self.slideshow.slides.get(self.slideshow.cur).is_some_and(|sl| sl.photos().iter().any(|&q| self.slideshow.photos[q].image == p.image));
             let lane = if current && self.slideshow.external.is_none() { engine::threads::Lane::Front } else { engine::threads::Lane::Ahead };
-            crate::ui_threads::spawn(lane, move || {
-                let t0 = sysdirs::clock::Instant::now();
-                let mut result = crate::photo_copy::develop_level(&path, &settings, stored, need, None);
-                let ms = t0.elapsed().as_millis();
-                let keep = result.as_ref().ok().cloned();
-                // the show starts no long computation: a photo whose neural denoising is missing shows without it, as
-                // in Develop, and that picture is not stored
-                if result.as_ref().err().is_some_and(|e| e == crate::large_preview::DENOISE_NOT_READY) {
-                    result = crate::photo_copy::develop_level(&path, &engine::jobs::without_denoising(&settings), stored, need, None);
-                }
-                let _ = tx.send(SharpDone { image, level: need, fingerprint, result, ms, name });
-                ctx2.request_repaint();
-                // stored as the photo's large version: the next show with the same state does not develop it again
-                if let (Some(img), Some(t)) = (keep, target) {
-                    // a thread of its own (the background pool may be busy with offline copies for minutes), "utility":
-                    // one JPEG of ≈ 1 MB; at background priority it took 10–20 s and was often lost when the show ended
-                    let _ = sysdirs::thread::Builder::new().name("slideshow-store".into()).spawn(move || {
-                        pools::platform::set_priority(pools::platform::Priority::Utility);
-                        crate::stored_view::store(&t, img);
-                    });
-                }
-            });
-            return;
+            let wait = self.slideshow_stored_wait(p.image);
+            let e = &self.entries[p.pos];
+            let request = Request { image: p.image, name: &p.name, path: &e.path, copy: e.copy.as_deref(), settings: &e.settings, stored: e.stored, need, wait, lane, develop: true };
+            if self.slideshow.sharp.want(ctx, now, &mut self.lib, &request) {
+                return;
+            }
         }
     }
 
@@ -1018,9 +947,13 @@ impl App {
         if on_screen { STORED_WAIT } else { STORED_WAIT_AHEAD }
     }
 
-    /// Is the first photo of slide `sl` there to be shown?
+    /// Are the photos of slide `sl` there to be shown (of a title: its background)?
     fn slideshow_ready(&mut self, sl: usize) -> bool {
         let Some(slide) = self.slideshow.slides.get(sl).copied() else { return false };
+        if let Slide::Title(p) = slide {
+            let s = &self.slideshow;
+            return s.opts.backdrop == Backdrop::Black || s.extras.contains_key(&s.photos[p].file);
+        }
         slide.photos().into_iter().all(|p| {
             let image = self.slideshow.photos[p].image;
             self.lib.large_preview(image).is_some()
@@ -1052,7 +985,7 @@ impl App {
             }
         }
         let s = &self.slideshow;
-        if s.want.is_none() && !s.paused && s.timer_at.is_some_and(|t| now - t >= s.opts.seconds.max(1.0) as f64) {
+        if s.want.is_none() && !s.paused && s.timer_at.is_some_and(|t| now - t >= stay(s.slides[s.cur], s.opts.seconds)) {
             self.slideshow.want = Some((s.cur + 1) % n);
             self.slideshow.want_manual = false;
             self.slideshow.timer_at = Some(now);
@@ -1084,34 +1017,47 @@ impl App {
         (target, s.face_boxes.get(&p.image).copied().flatten())
     }
 
+    /// Background of a slide: the blurred colours of `photo` or black.
+    fn slideshow_background(&self, painter: &egui::Painter, screen: Rect, photo: &Photo, alpha: f32) {
+        let s = &self.slideshow;
+        match s.extras.get(&photo.file).and_then(|e| e.ambient.as_ref()).filter(|_| s.opts.backdrop == Backdrop::Photo) {
+            Some(a) => {
+                let sz = a.size_vec2();
+                painter.image(a.id(), screen, cover_uv(screen, sz.x / sz.y.max(1.0)), Color32::from_white_alpha((alpha * 255.0).round() as u8));
+            }
+            None => {
+                painter.rect_filled(screen, 0.0, Color32::from_black_alpha((alpha * 255.0) as u8));
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     /// Returns: was it drawn (all its photos had a texture)?
     fn slideshow_draw(&mut self, painter: &egui::Painter, screen: Rect, sl: usize, t: f32, alpha: f32, current: bool, now: f64) -> bool {
         let Some(slide) = self.slideshow.slides.get(sl).copied() else { return false };
         let photos: Vec<Photo> = slide.photos().into_iter().map(|p| self.slideshow.photos[p].clone()).collect();
+        if slide.is_title() {
+            self.slideshow_background(painter, screen, &photos[0], alpha);
+            draw_title(painter, screen, photos[0].chapter.as_deref().unwrap_or_default(), alpha);
+            if current {
+                // no photo to rate
+                self.slideshow.rects.clear();
+            }
+            return true;
+        }
         let mut tex = Vec::new();
         for p in &photos {
             // the sharp version stands in when the library's texture was given up (memory)
-            match self.lib.large_preview_in_full(painter.ctx(), p.image).or_else(|| self.slideshow.sharp.get(&p.image).map(|x| x.tex.clone())) {
+            match self.lib.large_preview_in_full(painter.ctx(), p.image).or_else(|| self.slideshow.sharp.get(p.image).map(|x| x.tex.clone())) {
                 Some(t) => tex.push(t),
                 None => return false,
             }
         }
         let opts = self.slideshow.opts.clone();
         let tint = Color32::from_white_alpha((alpha * 255.0).round() as u8);
-        // background
-        let ambient = (opts.backdrop == Backdrop::Photo).then(|| self.slideshow.extras.get(&photos[0].file).and_then(|e| e.ambient.clone())).flatten();
-        match ambient {
-            Some(a) => {
-                let sz = a.size_vec2();
-                painter.image(a.id(), screen, cover_uv(screen, sz.x / sz.y.max(1.0)), tint);
-            }
-            None => {
-                painter.rect_filled(screen, 0.0, Color32::from_black_alpha((alpha * 255.0) as u8));
-            }
-        }
+        self.slideshow_background(painter, screen, &photos[0], alpha);
         // the sharp version's shape when it is there (the preview may differ by a pixel or two)
-        let sharp: Vec<Option<(egui::TextureHandle, f64)>> = photos.iter().map(|p| self.slideshow.sharp.get(&p.image).map(|x| (x.tex.clone(), x.at))).collect();
+        let sharp: Vec<Option<(egui::TextureHandle, f64)>> = photos.iter().map(|p| self.slideshow.sharp.get(p.image).map(|x| (x.tex.clone(), x.at))).collect();
         let aspects: Vec<f32> = tex.iter().zip(&sharp).map(|(t, sh)| sh.as_ref().map(|s| s.0.size_vec2()).unwrap_or(t.size_vec2())).map(|s| s.x / s.y.max(1.0)).collect();
         let margin = if opts.backdrop == Backdrop::Photo && !opts.fill { (screen.height() * 0.035).round() } else { 0.0 };
         let aims: Vec<_> = photos.iter().map(|p| self.slideshow_aim(p)).collect();
@@ -1177,7 +1123,7 @@ impl App {
         let font = egui::FontId::monospace(lr::UI_SIZE);
         // info line (I)
         if s.opts.info {
-            if let Some(slide) = s.slides.get(s.cur) {
+            if let Some(slide) = s.slides.get(s.cur).filter(|sl| !sl.is_title()) {
                 let mut parts = Vec::new();
                 for p in slide.photos() {
                     let ph = &s.photos[p];
@@ -1195,7 +1141,8 @@ impl App {
                     }
                     parts.push(t);
                 }
-                let text = format!("{}      {} / {}", parts.join("   |   "), s.cur + 1, s.slides.len());
+                let (at, of) = counter(&s.slides, s.cur);
+                let text = format!("{}      {at} / {of}", parts.join("   |   "));
                 let pos = Pos2::new(screen.left() + 22.0, screen.bottom() - 18.0);
                 painter.text(pos + Vec2::new(1.0, 1.0), egui::Align2::LEFT_BOTTOM, &text, font.clone(), Color32::from_black_alpha(160));
                 painter.text(pos, egui::Align2::LEFT_BOTTOM, &text, font.clone(), Color32::from_white_alpha(170));
@@ -1303,6 +1250,10 @@ impl App {
                 let r = lr::switch_label(ui, &mut o.pairs, crate::tr("Hochformate paarweise"));
                 lr::hover_tip(ui, &r, crate::tr("Zwei Hochformate nebeneinander auf einem Querformat-Bildschirm"));
                 lr::switch_label(ui, &mut o.shuffle, crate::tr("Zufällige Reihenfolge"));
+                if self.slideshow.photos.iter().any(|p| p.chapter.is_some()) {
+                    // shuffled there are no chapters
+                    ui.add_enabled_ui(!o.shuffle, |ui| lr::switch_label(ui, &mut o.chapter_titles, crate::tr("Kapiteltitel")));
+                }
                 let r = lr::switch_label(ui, &mut o.info, crate::tr("Infozeile"));
                 lr::tip_key(ui, &r, crate::tr("Infozeile"), &crate::shortcuts::display("slideshow_info"));
             });
@@ -1312,7 +1263,7 @@ impl App {
             self.slideshow_move(ctx, target);
         }
         if o != before {
-            let rebuild = o.pairs != before.pairs || o.shuffle != before.shuffle;
+            let rebuild = o.pairs != before.pairs || o.shuffle != before.shuffle || o.chapter_titles != before.chapter_titles;
             if o.fill != before.fill {
                 // the sizes needed change with the mode
                 self.slideshow.sharp_need.clear();
@@ -1325,15 +1276,15 @@ impl App {
         }
     }
 
-    /// Order or pairs changed: rebuild, the photo on screen stays.
+    /// Order, pairs or titles changed: rebuild, the photo on screen stays.
     fn slideshow_rebuild_keep(&mut self) {
         let s = &mut self.slideshow;
-        let current = s.slides.get(s.cur).map(|sl| sl.photos()[0]);
+        let current = s.slides.get(s.cur).copied();
         if let Some(c) = current {
-            s.start_photo = c;
+            s.start_photo = c.photos()[0];
         }
         s.rebuild();
-        s.cur = current.and_then(|p| s.slides.iter().position(|x| x.photos().contains(&p))).unwrap_or(0);
+        s.cur = find_again(&s.slides, current);
         s.want = None;
         s.prev = None;
     }
@@ -1458,6 +1409,10 @@ impl App {
                     self.slideshow.sharp_need.clear();
                 }
                 "photo" => self.slideshow.opts.backdrop = Backdrop::Photo,
+                "titles" => {
+                    self.slideshow.opts.chapter_titles = !self.slideshow.opts.chapter_titles;
+                    self.slideshow_rebuild_keep();
+                }
                 "end" => self.close_slideshow(ctx),
                 c if c.starts_with("remote=") => {
                     let n = ["prev", "pause", "next", "end"].iter().position(|k| *k == &c[7..]);
@@ -1527,7 +1482,7 @@ impl Slideshow {
     /// Run on `target` (`None`: the main window) with the shape `aspect`: the photo on screen stays, the sizes
     /// needed are measured again, the window asks for full screen anew.
     pub(crate) fn relocate(&mut self, target: Option<Screen>, aspect: f32) {
-        let current = self.slides.get(self.cur).map(|sl| sl.photos()[0]);
+        let current = self.slides.get(self.cur).copied();
         self.external = target;
         self.screen_aspect = aspect;
         self.external_fs_sent = false;
@@ -1535,7 +1490,7 @@ impl Slideshow {
         self.last_screen = Vec2::ZERO;
         // the same start photo and seed: the order stays, only pairs may fall differently on another shape
         self.rebuild();
-        self.cur = current.and_then(|p| self.slides.iter().position(|x| x.photos().contains(&p))).unwrap_or(0);
+        self.cur = find_again(&self.slides, current);
         self.want = None;
         self.prev = None;
         self.last_drawn = None;
@@ -1549,7 +1504,8 @@ impl Slideshow {
     fn rebuild(&mut self) {
         let o = order(self.photos.len(), self.opts.shuffle, self.order_seed, self.start_photo);
         let photos = &self.photos;
-        self.slides = slides(&o, |i| photos[i].aspect, self.opts.pairs, self.screen_aspect);
+        let titles = self.opts.chapter_titles && !self.opts.shuffle;
+        self.slides = slides(&o, |i| photos[i].aspect, |i| titles && photos[i].chapter.is_some(), self.opts.pairs, self.screen_aspect);
     }
 }
 
@@ -1563,7 +1519,7 @@ mod tests {
         assert_eq!(showable(&[0, 1, 2, 3], |i| f[i]), vec![0, 2]);
         assert!(showable(&[1, 3], |i| f[i]).is_empty());
         // the remaining photos loop on their own: the slide after the last is the first again
-        let sl = slides(&order(2, false, 1, 0), |_| 1.5, false, 1.6);
+        let sl = slides(&order(2, false, 1, 0), |_| 1.5, |_| false, false, 1.6);
         assert_eq!(sl.len(), 2);
     }
 
@@ -1598,15 +1554,15 @@ mod tests {
         let aspects = [1.5, 0.66, 0.75, 0.66, 1.5, 0.66];
         let a = |i: usize| aspects[i];
         let o: Vec<usize> = (0..6).collect();
-        assert_eq!(slides(&o, a, true, 16.0 / 9.0), vec![Slide::One(0), Slide::Pair(1, 2), Slide::One(3), Slide::One(4), Slide::One(5)]);
+        assert_eq!(slides(&o, a, |_| false, true, 16.0 / 9.0), vec![Slide::One(0), Slide::Pair(1, 2), Slide::One(3), Slide::One(4), Slide::One(5)]);
         // off, or a portrait screen: every photo alone
-        assert_eq!(slides(&o, a, false, 16.0 / 9.0).len(), 6);
-        assert_eq!(slides(&o, a, true, 9.0 / 16.0).len(), 6);
+        assert_eq!(slides(&o, a, |_| false, false, 16.0 / 9.0).len(), 6);
+        assert_eq!(slides(&o, a, |_| false, true, 9.0 / 16.0).len(), 6);
         // squares and landscapes never pair
-        assert_eq!(slides(&[0, 1], |_| 1.0, true, 1.78), vec![Slide::One(0), Slide::One(1)]);
+        assert_eq!(slides(&[0, 1], |_| 1.0, |_| false, true, 1.78), vec![Slide::One(0), Slide::One(1)]);
         // two portraits too wide together for a 4:3 screen stay alone
-        assert_eq!(slides(&[0, 1], |_| 0.85, true, 1.33).len(), 2);
-        assert_eq!(slides(&[0, 1], |_| 0.85, true, 1.2), vec![Slide::One(0), Slide::One(1)]);
+        assert_eq!(slides(&[0, 1], |_| 0.85, |_| false, true, 1.33).len(), 2);
+        assert_eq!(slides(&[0, 1], |_| 0.85, |_| false, true, 1.2), vec![Slide::One(0), Slide::One(1)]);
     }
 
     #[test]
@@ -1732,19 +1688,6 @@ mod tests {
     }
 
     #[test]
-    fn lru_keeps_the_newest() {
-        let mut o = Vec::new();
-        for b in 1..=4 {
-            assert!(lru_touch(&mut o, b, 4).is_empty());
-        }
-        // paging back to 2: it moves to the front, nothing falls out
-        assert!(lru_touch(&mut o, 2, 4).is_empty());
-        assert_eq!(o, vec![2, 4, 3, 1]);
-        assert_eq!(lru_touch(&mut o, 5, 4), vec![1]);
-        assert_eq!(o, vec![5, 2, 4, 3]);
-    }
-
-    #[test]
     fn layout_fits_and_pairs_share_height() {
         let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 900.0));
         let one = layout(screen, &[1.5], 0.0);
@@ -1758,12 +1701,62 @@ mod tests {
     }
 
     fn show_with(n: usize) -> Slideshow {
-        let photos: Vec<Photo> = (0..n).map(|i| Photo { image: i as i64, file: i as i64, pos: i, aspect: 1.5, name: format!("p{i}"), rotate: 0 }).collect();
+        let photos: Vec<Photo> = (0..n).map(|i| Photo { image: i as i64, file: i as i64, pos: i, aspect: 1.5, name: format!("p{i}"), rotate: 0, chapter: None }).collect();
         let mut s = Slideshow { open: true, photos, order_seed: 7, screen_aspect: 1.6, ..Default::default() };
         s.opts.shuffle = true;
         s.opts.pairs = false;
         s.rebuild();
         s
+    }
+
+    #[test]
+    fn a_title_slide_stands_before_each_chapter() {
+        use Slide::{One, Pair, Title};
+        // photos 1 and 3 begin chapters
+        let title = |i: usize| i == 1 || i == 3;
+        let of = |first: usize, aspect: f32| slides(&order(5, false, 1, first), |_| aspect, title, true, 1.6);
+        assert_eq!(of(0, 1.5), [One(0), Title(1), One(1), One(2), Title(3), One(3), One(4)]);
+        // begun in the middle of a chapter: its title comes with the loop
+        assert_eq!(of(2, 1.5), [One(2), Title(3), One(3), One(4), One(0), Title(1), One(1)]);
+        // portraits: no pair across a chapter
+        assert_eq!(of(0, 0.7), [One(0), Title(1), Pair(1, 2), Title(3), Pair(3, 4)]);
+    }
+
+    #[test]
+    fn titles_do_not_count_and_stay_no_longer_than_needed() {
+        let s = slides(&[0, 1, 2], |_| 1.5, |i| i != 1, true, 1.6);
+        assert_eq!(s, [Slide::Title(0), Slide::One(0), Slide::One(1), Slide::Title(2), Slide::One(2)]);
+        assert_eq!([1, 2, 4].map(|c| counter(&s, c)), [(1, 3), (2, 3), (3, 3)]);
+        assert_eq!([3.0, 5.0, 12.0].map(|d| stay(Slide::Title(0), d)), [3.0, 5.0, TITLE_MAX]);
+        assert_eq!(stay(Slide::One(0), 12.0), 12.0);
+    }
+
+    #[test]
+    fn titles_follow_the_options_and_the_slide_on_screen_stays() {
+        let mut s = show_with(6);
+        s.opts.shuffle = false;
+        s.photos[0].chapter = Some("A".into());
+        s.photos[3].chapter = Some("B".into());
+        s.rebuild();
+        assert_eq!(s.slides.iter().filter(|s| s.is_title()).count(), 2);
+        // the title on screen survives another screen; without titles its photo is shown
+        s.cur = s.slides.iter().position(|x| *x == Slide::Title(3)).unwrap();
+        s.relocate(None, 16.0 / 9.0);
+        assert_eq!(s.slides[s.cur], Slide::Title(3));
+        let was = s.slides.get(s.cur).copied();
+        s.opts.chapter_titles = false;
+        s.rebuild();
+        assert_eq!(s.slides[find_again(&s.slides, was)], Slide::One(3));
+        assert_eq!(s.slides.len(), 6);
+        // the photo on screen is not replaced by the title before it
+        s.opts.chapter_titles = true;
+        s.rebuild();
+        assert_eq!(s.slides[find_again(&s.slides, Some(Slide::One(3)))], Slide::One(3));
+        s.opts.shuffle = true;
+        s.rebuild();
+        assert!(!s.slides.iter().any(|s| s.is_title()), "shuffled: no chapters");
+        // options saved before 1.13 have titles on
+        assert!(serde_json::from_str::<Options>(r#"{"seconds":3.0}"#).unwrap().chapter_titles);
     }
 
     #[test]

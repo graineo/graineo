@@ -227,7 +227,7 @@ impl App {
         let kind = self.darkroom.probe.kind;
         // the kind of the strip is a menu (four values)
         let mut a = kind;
-        let mut opt: Vec<(Kind, &str)> = vec![(Kind::Brightness, "Helligkeit"), (Kind::Preflash, "Vorbelichtung")];
+        let mut opt: Vec<(Kind, &str)> = vec![(Kind::Brightness, "Abzugbelichtung"), (Kind::Preflash, "Vorbelichtung")];
         if has_grade {
             opt.push((Kind::Grad, "Papiergrad"));
         }

@@ -12,7 +12,8 @@
 //!
 //! Test hooks: `GRAINEO_FAKE_SCREEN="x,y,w,h"` and `GRAINEO_FAKE_SCREEN_GONE=<s>` (`external_screen.rs`),
 //! `GRAINEO_SLIDESHOW_SCREEN=Test` to start the show on that screen with `GRAINEO_SLIDESHOW=<s>`,
-//! `GRAINEO_SLIDESHOW_FRAMES=1` (stderr `slideshow-frames main=<n> show=<n>` once a second: frames of each window),
+//! `GRAINEO_SLIDESHOW_FRAMES=1` (stderr `slideshow-frames main=<n> show=<n> window=<x,y,w,h>` once a second: frames of
+//! each window, place of the show's window in units of the desktop),
 //! `GRAINEO_SLIDESHOW_TEST` with `screen=<Name|this>@<s>` and `remote=prev|pause|next|end@<s>`.
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -49,6 +50,8 @@ fn viewport_id() -> egui::ViewportId {
 /// Frames drawn since the last report (test hook `GRAINEO_SLIDESHOW_FRAMES`).
 static MAIN_FRAMES: AtomicU32 = AtomicU32::new(0);
 static SHOW_FRAMES: AtomicU32 = AtomicU32::new(0);
+/// Place of the show's window (units of the desktop).
+static SHOW_PLACE: Mutex<Option<egui::Rect>> = Mutex::new(None);
 /// Second of the last report (f64 bits).
 static REPORTED_AT: AtomicU64 = AtomicU64::new(0);
 
@@ -63,7 +66,8 @@ fn report_frames(now: f64) {
         REPORTED_AT.store(now.to_bits(), Ordering::Relaxed);
         let (m, s) = (MAIN_FRAMES.swap(0, Ordering::Relaxed), SHOW_FRAMES.swap(0, Ordering::Relaxed));
         if last > 0.0 {
-            eprintln!("slideshow-frames main={m} show={s}");
+            let place = SHOW_PLACE.lock().ok().and_then(|p| *p).map_or(String::new(), |r| format!(" window={:.0},{:.0},{:.0},{:.0}", r.min.x, r.min.y, r.width(), r.height()));
+            eprintln!("slideshow-frames main={m} show={s}{place}");
         }
     }
 }
@@ -89,7 +93,7 @@ impl App {
             return;
         }
         // the screen is gone: the show ends, nothing else (the main window was never touched)
-        match external_screen::still_there(screen.id) {
+        match external_screen::still_there(ctx, screen.id) {
             Some(now) if now != screen => self.slideshow.external = Some(now),
             Some(_) => {}
             None => {
@@ -112,6 +116,9 @@ impl App {
             let ctx = ui.ctx().clone();
             if hook {
                 SHOW_FRAMES.fetch_add(1, Ordering::Relaxed);
+                if let Ok(mut p) = SHOW_PLACE.lock() {
+                    *p = ctx.input(|i| i.viewport().outer_rect).map(|r| r * external_screen::unit(&ctx));
+                }
             }
             if ctx.input(|i| i.viewport().close_requested()) {
                 self.close_slideshow(&ctx);

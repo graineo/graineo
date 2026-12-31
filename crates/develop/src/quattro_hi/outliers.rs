@@ -303,9 +303,10 @@ pub fn top_singles(top: &mut [f32], w: usize, h: usize, exec: super::gpu::Exec) 
     if w < 7 || h < 7 {
         return 0;
     }
-    if let Some(n) = super::gpu::top_singles(exec, top, w, h, [DIM, DARK, RANGE, TOP[0], TOP[1], TOP[2]]) {
+    if let Some(n) = super::gpu::on_card(|| super::gpu::top_singles(exec, top, w, h, [DIM, DARK, RANGE, TOP[0], TOP[1], TOP[2]])) {
         return n;
     }
+    let _step = super::gpu::on_processor(exec);
     top_singles_cpu(top, w, h)
 }
 
@@ -315,7 +316,7 @@ pub(super) fn top_singles_kept(top: &[f32], w: usize, h: usize, lattice: Option<
     if w < 7 || h < 7 {
         return None;
     }
-    super::gpu::top_kept(exec, top, w, h, [DIM, DARK, RANGE, TOP[0], TOP[1], TOP[2]], lattice)
+    super::gpu::on_card(|| super::gpu::top_kept(exec, top, w, h, [DIM, DARK, RANGE, TOP[0], TOP[1], TOP[2]], lattice))
 }
 
 /// [`top_singles`] on the processor (the reference).

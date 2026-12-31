@@ -12,13 +12,13 @@ An overview for contributors. graineo is a Rust workspace; the interface is buil
 | `crates/develop` | Sigma development: the three-layer pipeline (black level, colour, noise reduction, Fill Light, sharpening), Quattro specifics, geometry, layer mixer, film stage. |
 | `crates/raw` | Non-Sigma RAW: decoding with rawler, demosaicing (RCD for Bayer, Markesteijn for X-Trans), highlight recovery, DNG colour, noise model and noise reduction, lens correction (own profiles, installed profiles, lensfun), camera looks (`looks/`, picture style from the maker notes). The processor versions here are the reference for the GPU versions in `rawdev`. |
 | `crates/rawdev` | Developing those formats in the app: preview (≈ 2.8 MP), visible region, full resolution, white balance, starting values from imported catalogs, export. GPU versions of demosaicing, noise reduction, lens correction and output (`gpu/`, `gpu*.wgsl`). |
+| `crates/merge_core`, `crates/hdr`, `crates/focus` | Merging several RAW files into one linear photo: the common core (loading frames, alignment, pyramid, demosaic and warp, cache file), exposure brackets (`hdr`) and focus stacks (`focus`). |
 | `crates/sensor_view` | Analyses on the sensor mosaic (histogram, clipping, demosaic comparison, noise, defects, lens, sharpness). |
 | `crates/legacy_names` | Names graineo 1.0 stored (German) and their translation: library migration to schema 20, old file names, old setting and report keys. The only place where the old names appear. |
 | `crates/library` | The library: SQLite store (`library.sqlite`), catalog import (read-only), folder sync (FSEvents), preview cache, XMP sidecars, search (FTS5 and search by meaning), filters, duplicates, moving files with a journal and undo, card import, backup, modules, settings, update check. |
 | `crates/masks` | Local adjustments (brush, gradients, ranges) with a GPU path and a CPU fallback. |
 | `crates/segment` | Selection masks from the image: subject, people, click selection, sky, depth. |
 | `crates/retouch` | Cloning and healing. |
-| `crates/hdr` | Merging exposure brackets of RAW files. |
 | `crates/gainmap` | HDR gain map JPEGs, writing and reading. |
 | `crates/photo_minify` | Draws a photo smaller than its texture so that it looks like a scaled export. |
 | `crates/watermark` | Watermark for export and its preview. |

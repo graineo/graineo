@@ -1,10 +1,15 @@
 //! The screens of the computer, for the slideshow on a second screen (`slideshow.rs`, `slideshow_external.rs`).
 //!
-//! egui offers no list of monitors, so macOS asks AppKit (`NSScreen`, the screen is known by its display number; AirPlay displays and a Mac used as a
-//! "separate display" show up there too). Windows/Linux: no list yet, so the entry "Diashow auf …" does not appear.
+//! egui offers no list of monitors, so macOS asks AppKit (`NSScreen`, the screen is known by its display number; AirPlay
+//! displays and a Mac used as a "separate display" show up there too) and Windows/Linux winit (the screen is known by
+//! the name of its output).
 //!
-//! Test switch (with `GRAINEO_DATA_DIR`): `GRAINEO_FAKE_SCREEN="x,y,w,h"` adds a second screen at this place in
-//! points (top-left origin, like window positions), so the window can be tried on a one-screen machine.
+//! The desktop is measured in points on macOS and in pixels elsewhere ([`desktop`]); a [`Screen`] of [`others`] is
+//! in the points of the main window ([`unit`]), as window options want it.
+//!
+//! Test switch (with `GRAINEO_DATA_DIR`): `GRAINEO_FAKE_SCREEN="x,y,w,h"` adds a second screen at this place (units of
+//! the desktop, top-left origin), so the window can be tried on a one-screen machine; `GRAINEO_FAKE_SCREEN_GONE=<s>` and
+//! `GRAINEO_FAKE_SCREEN_BACK=<s>` unplug it and plug it in again.
 
 use eframe::egui::{self, Pos2, Rect, Vec2};
 
@@ -12,7 +17,7 @@ use eframe::egui::{self, Pos2, Rect, Vec2};
 pub const FAKE_ID: u32 = u32::MAX;
 
 /// One screen: its id (the display number AppKit gives it, stays while it is plugged in), the name for the screen
-/// (two equal names become "Name (2)") and the frame in points, origin at the top left of the main screen, y down.
+/// (two equal names become "Name (2)") and the frame, origin at the top left of the main screen, y down.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Screen {
     pub id: u32,
@@ -25,23 +30,49 @@ impl Screen {
     pub fn is_real(&self) -> bool {
         self.id != FAKE_ID
     }
+
+    fn in_points(self, unit: f32) -> Screen {
+        Screen { rect: self.rect / unit, ..self }
+    }
 }
 
 /// The screens the show can go to: all except the one the main window is on, as far as they can be told. Must run
 /// on the main thread.
 pub fn others(ctx: &egui::Context) -> Vec<Screen> {
+    let unit = unit(ctx);
     let mut out = others_of(&all(), main_window_center(ctx));
-    if let Some(fake) = fake_screen() {
-        out.push(fake);
-    }
+    out.extend(fake_screen());
+    out.into_iter().map(|s| s.in_points(unit)).collect()
+}
+
+/// Every screen in units of the desktop, the test screen last.
+pub fn desktop() -> Vec<Screen> {
+    let mut out = all();
+    out.extend(fake_screen());
     out
 }
 
-/// The screens except the one holding `main_center` (the middle of the main window); without a position, or when it
-/// lies on no screen, the first (the one with the menu bar) counts as the main one.
+/// The screen of the main window.
+pub fn main_screen(ctx: &egui::Context) -> Option<u32> {
+    let all = all();
+    main_of(&all, main_window_center(ctx)).map(|i| all[i].id)
+}
+
+/// Units of the desktop per point of the main window.
+pub fn unit(ctx: &egui::Context) -> f32 {
+    if cfg!(target_os = "macos") { ctx.zoom_factor() } else { ctx.input_for(egui::ViewportId::ROOT, |i| i.pixels_per_point()) }
+}
+
+/// The screens except the one holding `main_center` (the middle of the main window).
 pub fn others_of(all: &[Screen], main_center: Option<Pos2>) -> Vec<Screen> {
-    let main = main_center.and_then(|c| all.iter().position(|s| s.rect.contains(c))).unwrap_or(0);
-    all.iter().enumerate().filter(|(i, _)| *i != main).map(|(_, s)| s.clone()).collect()
+    let main = main_of(all, main_center);
+    all.iter().enumerate().filter(|(i, _)| Some(*i) != main).map(|(_, s)| s.clone()).collect()
+}
+
+/// Which one holds `center`; without a position, or when it lies on no screen, the first (the one with the menu bar)
+/// counts as the main one.
+fn main_of(all: &[Screen], center: Option<Pos2>) -> Option<usize> {
+    center.and_then(|c| all.iter().position(|s| s.rect.contains(c))).or((!all.is_empty()).then_some(0))
 }
 
 /// "Name", "Name (2)", "Name (3)": equal names told apart, in the order of the list.
@@ -62,9 +93,13 @@ pub fn unique_names(names: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// Where the main window is (its middle, in points on the desktop).
+/// Where the main window is (its middle on the desktop).
 fn main_window_center(ctx: &egui::Context) -> Option<Pos2> {
-    ctx.input(|i| i.raw.viewports.get(&egui::ViewportId::ROOT).and_then(|v| v.outer_rect)).map(|r| r.center())
+    let known = ctx.input(|i| i.raw.viewports.get(&egui::ViewportId::ROOT).and_then(|v| v.outer_rect)).map(|r| (r.center().to_vec2() * unit(ctx)).to_pos2());
+    // Wayland tells no window where it is, only on which screen
+    #[cfg(not(any(target_os = "macos", target_family = "wasm")))]
+    let known = known.or_else(|| crate::native_window::Which::Main.frame().map(|r| r.center()));
+    known
 }
 
 /// Every screen of the machine (real ones), the main screen first.
@@ -77,14 +112,21 @@ fn all() -> Vec<Screen> {
     list
 }
 
+/// Does this run have the test screen (perhaps unplugged right now)?
+pub(crate) fn fake_configured() -> bool {
+    engine::env::var_os("GRAINEO_DATA_DIR").is_some() && engine::env::var_os("GRAINEO_FAKE_SCREEN").is_some()
+}
+
 /// `GRAINEO_FAKE_SCREEN="x,y,w,h"`, only with an own data folder; `GRAINEO_FAKE_SCREEN_GONE=<s>` takes it away s
-/// seconds after the first look (a cable pulled during the show).
-fn fake_screen() -> Option<Screen> {
+/// seconds after the first look (a cable pulled during the show), `GRAINEO_FAKE_SCREEN_BACK=<s>` brings it back.
+pub(crate) fn fake_screen() -> Option<Screen> {
     engine::env::var_os("GRAINEO_DATA_DIR")?;
     let v = engine::env::var("GRAINEO_FAKE_SCREEN").ok()?;
-    if let Some(after) = engine::env::var("GRAINEO_FAKE_SCREEN_GONE").ok().and_then(|g| g.trim().parse::<f64>().ok()) {
+    let seconds = |name: &str| engine::env::var(name).ok().and_then(|g| g.trim().parse::<f64>().ok());
+    if let Some(after) = seconds("GRAINEO_FAKE_SCREEN_GONE") {
         static FIRST: std::sync::OnceLock<sysdirs::clock::Instant> = std::sync::OnceLock::new();
-        if FIRST.get_or_init(sysdirs::clock::Instant::now).elapsed().as_secs_f64() >= after {
+        let now = FIRST.get_or_init(sysdirs::clock::Instant::now).elapsed().as_secs_f64();
+        if now >= after && seconds("GRAINEO_FAKE_SCREEN_BACK").is_none_or(|back| now < back) {
             return None;
         }
     }
@@ -108,11 +150,11 @@ pub fn find_named(ctx: &egui::Context, name: &str) -> Option<Screen> {
 }
 
 /// The screen still there, wherever the main window is now (it can be unplugged while the show runs).
-pub fn still_there(id: u32) -> Option<Screen> {
-    if id == FAKE_ID { fake_screen() } else { all().into_iter().find(|s| s.id == id) }
+pub fn still_there(ctx: &egui::Context, id: u32) -> Option<Screen> {
+    desktop().into_iter().find(|s| s.id == id).map(|s| s.in_points(unit(ctx)))
 }
 
-/// Window options for a borderless window covering `screen`.
+/// Window options for a borderless window covering `screen` (one of [`others`]).
 pub fn cover(screen: &Screen) -> egui::ViewportBuilder {
     let b = egui::ViewportBuilder::default().with_title("graineo").with_decorations(false).with_taskbar(false).with_position(screen.rect.min).with_inner_size(screen.rect.size());
     if screen.is_real() {
@@ -163,7 +205,76 @@ fn platform_list() -> Vec<Screen> {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+/// winit's list (Windows, X11, Wayland), the primary screen first; in the frame of the main window's event loop only.
+#[cfg(not(any(target_os = "macos", target_family = "wasm")))]
+fn platform_list() -> Vec<Screen> {
+    let Some(window) = crate::native_window::Which::Main.window() else { return Vec::new() };
+    let primary = window.primary_monitor();
+    let mut list: Vec<_> = window.available_monitors().collect();
+    list.sort_by_key(|m| Some(m) != primary.as_ref());
+    list.iter()
+        .enumerate()
+        .map(|(i, m)| {
+            let output = m.name().unwrap_or_default();
+            let name = Some(friendly_name(&output).unwrap_or_else(|| output.clone())).filter(|n| !n.is_empty()).unwrap_or_else(|| format!("{}", i + 1));
+            Screen { id: monitor_id(m), name, rect: crate::native_window::monitor_rect(m) }
+        })
+        .collect()
+}
+
+/// Identity of a monitor of winit: its output (`\\\\.\\DISPLAY2`, `HDMI-1`), without a name its place.
+#[cfg(not(any(target_os = "macos", target_family = "wasm")))]
+pub(crate) fn monitor_id(m: &winit::monitor::MonitorHandle) -> u32 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    match m.name() {
+        Some(n) => n.hash(&mut h),
+        None => (m.position().x, m.position().y).hash(&mut h),
+    }
+    (h.finish() as u32).min(FAKE_ID - 1)
+}
+
+/// The name on the monitor's case ("DELL U2723QE") for a Windows output.
+#[cfg(windows)]
+fn friendly_name(output: &str) -> Option<String> {
+    use windows_sys::Win32::Devices::Display::*;
+    let text = |t: &[u16]| String::from_utf16_lossy(&t[..t.iter().position(|c| *c == 0).unwrap_or(t.len())]);
+    // SAFETY: plain queries; the arrays are as long as Windows asked for, each header names its own size and kind
+    unsafe {
+        let (mut paths, mut modes) = (0u32, 0u32);
+        if GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut paths, &mut modes) != 0 {
+            return None;
+        }
+        let mut path: Vec<DISPLAYCONFIG_PATH_INFO> = vec![std::mem::zeroed(); paths as usize];
+        let mut mode: Vec<DISPLAYCONFIG_MODE_INFO> = vec![std::mem::zeroed(); modes as usize];
+        if QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &mut paths, path.as_mut_ptr(), &mut modes, mode.as_mut_ptr(), std::ptr::null_mut()) != 0 {
+            return None;
+        }
+        path.iter().take(paths as usize).find_map(|p| {
+            let mut source: DISPLAYCONFIG_SOURCE_DEVICE_NAME = std::mem::zeroed();
+            source.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+            source.header.size = std::mem::size_of_val(&source) as u32;
+            source.header.adapterId = p.sourceInfo.adapterId;
+            source.header.id = p.sourceInfo.id;
+            if DisplayConfigGetDeviceInfo(&mut source.header) != 0 || text(&source.viewGdiDeviceName) != output {
+                return None;
+            }
+            let mut target: DISPLAYCONFIG_TARGET_DEVICE_NAME = std::mem::zeroed();
+            target.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
+            target.header.size = std::mem::size_of_val(&target) as u32;
+            target.header.adapterId = p.targetInfo.adapterId;
+            target.header.id = p.targetInfo.id;
+            (DisplayConfigGetDeviceInfo(&mut target.header) == 0).then(|| text(&target.monitorFriendlyDeviceName)).filter(|n| !n.is_empty())
+        })
+    }
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn friendly_name(_output: &str) -> Option<String> {
+    None
+}
+
+#[cfg(target_family = "wasm")]
 fn platform_list() -> Vec<Screen> {
     Vec::new()
 }

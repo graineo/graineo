@@ -38,7 +38,11 @@ fn e(x: rusqlite::Error) -> String {
 /// ISO fixed, steps ≥ 0.7 EV) may take up to [`MANUAL_BRACKET_GAP`] s per frame.
 /// 4: a series never spans folders, a Sigma SFD file (X3I, which holds a bracket itself) never joins single frames;
 /// the cover of an exposure bracket is its middle exposure.
-pub const ALGO: i64 = 4;
+/// 5: the cover of an automatic series is its newest photo (owner, 23.12.2026), no longer its first one: latest
+/// capture time, among equal times the file changed last (an edit saved beside its original), then the higher id.
+/// Untouched automatic series are formed again so they get the new cover; a cover chosen by the user, series the
+/// user touched, stacks and the middle exposure of a bracket stay.
+pub const ALGO: i64 = 5;
 /// SQL condition of a stack row: an automatic series the user never touched (the background grouping owns it).
 const UNTOUCHED: &str = "origin = 'auto' AND reviewed IS NULL";
 /// Version of the image signature (`image_quality.signature`).
@@ -245,6 +249,9 @@ pub struct Item {
     pub iso: Option<i64>,
     /// already rated by the user (picked / stars): preferred as cover of a new series
     pub rank: i32,
+    /// modification time of the file in seconds (0 unknown): among photos of the same capture time the one changed
+    /// last is the newer one (an edit carries the capture time of its original)
+    pub mtime: i64,
     /// a Sigma SFD file (X3I): it holds a whole bracket itself and is never grouped with single frames
     pub sfd: bool,
 }
@@ -554,6 +561,11 @@ fn split_large(items: &[Item], links: &[Link], chain: Vec<usize>, sim: &SimFn) -
     out
 }
 
+/// Order of "newer": capture time, then the file changed last, then the photo that came later (higher id).
+fn newest_key(it: &Item) -> (i64, i64, i64) {
+    (it.secs, it.mtime, it.image)
+}
+
 fn make_group(items: &[Item], links: &[Link], part: &[usize], sim: &SimFn) -> Group {
     let images: Vec<i64> = part.iter().flat_map(|&l| links[l].items.iter().map(|&i| items[i].image)).collect();
     let mut sims = Vec::new();
@@ -588,8 +600,8 @@ fn make_group(items: &[Item], links: &[Link], part: &[usize], sim: &SimFn) -> Gr
         }
         None => Kind::Series,
     };
-    // cover: the photo the user already rated best, otherwise the middle exposure of a bracket (its brightest or
-    // darkest frame says little about the scene), otherwise the first one
+    // cover: the photo the user already rated best (the newest of the equally rated), otherwise the middle exposure
+    // of a bracket (its brightest or darkest frame says little about the scene), otherwise the newest one
     let middle = || {
         if kind != Kind::Bracket {
             return None;
@@ -601,15 +613,9 @@ fn make_group(items: &[Item], links: &[Link], part: &[usize], sim: &SimFn) -> Gr
         by_ev.sort_by(|a, b| a.0.total_cmp(&b.0));
         Some(by_ev[(by_ev.len() - 1) / 2].1)
     };
-    let cover = part
-        .iter()
-        .flat_map(|&l| links[l].items.iter())
-        .map(|&i| &items[i])
-        .max_by_key(|it| (it.rank, std::cmp::Reverse(it.secs)))
-        .filter(|it| it.rank > 0)
-        .map(|it| it.image)
-        .or_else(middle)
-        .unwrap_or(images[0]);
+    // unrated photos all have rank 0: `best` is then simply the newest photo of the group
+    let best = part.iter().flat_map(|&l| links[l].items.iter()).map(|&i| &items[i]).max_by_key(|it| (it.rank, newest_key(it))).expect("a group has photos");
+    let cover = if best.rank > 0 { best.image } else { middle().unwrap_or(best.image) };
     Group { images, kind, reason, cover }
 }
 
@@ -712,6 +718,8 @@ fn fingerprint(d: &DayItems) -> i64 {
         // the shooting data is read after the import, often after a first grouping: once it is there the day is
         // grouped again (an exposure bracket is recognized only with it; without, it fell apart into small series)
         fnv(&mut h, &[i.aperture.is_some() as u8, i.exposure.is_some() as u8]);
+        // the file changed last decides the cover among photos of the same capture time
+        fnv(&mut h, &i.mtime.to_le_bytes());
     }
     fnv(&mut h, &ALGO.to_le_bytes());
     h as i64
@@ -729,7 +737,8 @@ fn load_days(conn: &Connection, filter: Option<&str>) -> R<BTreeMap<String, DayI
     let mut st = conn
         .prepare(&format!(
             "SELECT b.id, d.id, d.folder, d.name, d.format, coalesce(d.camera, ''), d.capture_time, d.aperture, d.time, d.iso,
-                    b.stars + 10 * (b.flag = 1), q.signature IS NOT NULL, v.file IS NOT NULL, d.exif = 0 AND d.status = 0
+                    b.stars + 10 * (b.flag = 1), q.signature IS NOT NULL, v.file IS NOT NULL, d.exif = 0 AND d.status = 0,
+                    coalesce(d.mtime, 0)
              FROM file d CROSS JOIN image b ON b.file = d.id AND b.copy IS NULL
              LEFT JOIN image_quality q ON q.file = d.id
              LEFT JOIN image_vector v ON v.file = d.id
@@ -761,6 +770,7 @@ fn load_days(conn: &Connection, filter: Option<&str>) -> R<BTreeMap<String, DayI
             exposure: r.get(8).map_err(e)?,
             iso: r.get(9).map_err(e)?,
             rank: r.get::<_, i64>(10).map_err(e)? as i32,
+            mtime: r.get(14).map_err(e)?,
         };
         let d = days.entry(capture[..10].to_string()).or_insert_with(|| DayItems { items: Vec::new(), sig: HashSet::new(), vec: HashSet::new(), unread: false });
         d.unread |= r.get::<_, bool>(13).map_err(e)?;
@@ -888,7 +898,8 @@ fn write_day_in(tx: &Connection, day: &str, groups: &[Group], images: &HashSet<i
     for g in groups {
         if let Some(id) = by_members.remove(&g.images) {
             // same photos: keep the stack (its collapsed state); refresh the explanation, and the cover while the
-            // grouping chose it (a new version picks another one: the middle exposure of a bracket)
+            // grouping chose it (a new version picks another one: the middle exposure of a bracket, the newest
+            // photo of a series; so does a file changed since)
             tx.execute(
                 "UPDATE stack SET reason = ?2, kind = ?3, day = ?4, algo = ?5, cover = CASE WHEN coalesce(cover_by, 'auto') = 'auto' THEN ?6 ELSE cover END WHERE id = ?1",
                 params![id, g.reason.to_json(), g.kind.as_str(), day, ALGO, g.cover],
@@ -1099,6 +1110,8 @@ pub struct Stack {
     pub day: Option<String>,
     /// images in stack order
     pub images: Vec<i64>,
+    /// the user put the photos into an order of their own ([`set_order`]): `images` is that order, whatever the names
+    pub ordered: bool,
 }
 
 impl Stack {
@@ -1112,12 +1125,21 @@ impl Stack {
     }
 }
 
+/// `stack_image.pinned` of a photo that stands where the user's own order put it ([`set_order`]). A stack is ordered
+/// while it holds such a photo; what joins it later (an export, a merged photo) has another value and no say in that.
+/// Versions before 1.13 read any value as "in this stack" and show the stack in the order of the file names.
+/// (3: came as a frame of a merged photo, [`crate::merge_stack`].)
+const PLACED: i64 = 2;
+
+/// SQL: is the stack `stack.id` in an order of the user?
+const ORDERED: &str = "EXISTS (SELECT 1 FROM stack_image o WHERE o.stack = stack.id AND o.pinned = 2)";
+
 /// All stacks with their members (one query each; ~25,000 rows for a large library, a few milliseconds).
 pub fn load(conn: &Connection) -> R<Vec<Stack>> {
     // automatic series of an older grouping version are not shown: the next run regroups them (shown until then,
     // they put photos together the current rules keep apart: an X3I with the frames of another folder)
     let mut st = conn
-        .prepare(&format!("SELECT id, kind, origin, cover, cover_by, collapsed, reviewed, reason, day FROM stack WHERE NOT (origin = 'auto' AND reviewed IS NULL AND algo < {ALGO})"))
+        .prepare(&format!("SELECT id, kind, origin, cover, cover_by, collapsed, reviewed, reason, day, {ORDERED} FROM stack WHERE NOT (origin = 'auto' AND reviewed IS NULL AND algo < {ALGO})"))
         .map_err(e)?;
     let mut stacks: HashMap<i64, Stack> = st
         .query_map([], |r| {
@@ -1132,6 +1154,7 @@ pub fn load(conn: &Connection) -> R<Vec<Stack>> {
                 reason: r.get::<_, Option<String>>(7)?.map(|s| Reason::from_json(&s)).unwrap_or_default(),
                 day: r.get(8)?,
                 images: Vec::new(),
+                ordered: r.get(9)?,
             })
         })
         .map_err(e)?
@@ -1154,7 +1177,7 @@ pub fn load(conn: &Connection) -> R<Vec<Stack>> {
 /// One stack by id.
 pub fn get(conn: &Connection, id: i64) -> R<Option<Stack>> {
     let s = conn
-        .query_row("SELECT id, kind, origin, cover, cover_by, collapsed, reviewed, reason, day FROM stack WHERE id = ?1", [id], |r| {
+        .query_row(&format!("SELECT id, kind, origin, cover, cover_by, collapsed, reviewed, reason, day, {ORDERED} FROM stack WHERE id = ?1"), [id], |r| {
             Ok(Stack {
                 id: r.get(0)?,
                 kind: Kind::parse(&r.get::<_, String>(1)?),
@@ -1166,6 +1189,7 @@ pub fn get(conn: &Connection, id: i64) -> R<Option<Stack>> {
                 reason: r.get::<_, Option<String>>(7)?.map(|s| Reason::from_json(&s)).unwrap_or_default(),
                 day: r.get(8)?,
                 images: Vec::new(),
+                ordered: r.get(9)?,
             })
         })
         .optional()
@@ -1277,6 +1301,17 @@ pub fn restore(db: &Db, c: &Change) -> R<()> {
     tx.commit().map_err(e)
 }
 
+/// [`restore`] that can be taken back itself: returns the change that does it again (⇧⌘Z). Only for changes that
+/// neither made a stack nor split photos apart ([`set_order`], [`reset_order`]).
+pub fn restore_with_redo(db: &Db, c: &Change) -> R<Change> {
+    let tx = begin(db)?;
+    let stacks: Vec<i64> = c.before.stacks.iter().map(|s| s.0).collect();
+    let now = snapshot(&tx, &stacks, &[])?;
+    restore_in(&tx, c)?;
+    tx.commit().map_err(e)?;
+    Ok(Change::new(now))
+}
+
 /// [`restore`] inside a transaction the caller holds (and commits).
 pub fn restore_in(tx: &Connection, c: &Change) -> R<()> {
     let same = |id: i64, created: Option<i64>, kind: Option<&str>| -> R<bool> {
@@ -1377,18 +1412,22 @@ fn add_never(tx: &Connection, a: &[i64], b: &[i64], added: &mut Vec<(i64, i64)>)
 }
 
 /// The stack becomes the user's: the background grouping and a new Lightroom import leave it alone from now on.
-fn make_user(tx: &Connection, stack: i64) -> R<()> {
+pub(crate) fn make_user(tx: &Connection, stack: i64) -> R<()> {
     tx.execute("UPDATE stack SET origin = 'user' WHERE id = ?1 AND origin IN ('auto', 'lightroom')", [stack]).map_err(e)?;
     Ok(())
 }
 
-fn renumber(tx: &Connection, stack: i64) -> R<()> {
+pub(crate) fn renumber(tx: &Connection, stack: i64) -> R<()> {
     let m = members_of(tx, stack)?;
     let mut st = tx.prepare_cached("UPDATE stack_image SET position = ?2 WHERE image = ?1").map_err(e)?;
     for (p, i) in m.iter().enumerate() {
         st.execute(params![i, p as i64 + 1]).map_err(e)?;
     }
     Ok(())
+}
+
+fn is_ordered(conn: &Connection, stack: i64) -> R<bool> {
+    conn.query_row("SELECT EXISTS (SELECT 1 FROM stack_image WHERE stack = ?1 AND pinned = ?2)", params![stack, PLACED], |r| r.get(0)).map_err(e)
 }
 
 /// Bundle photos into one own stack (⌘G); `cover` on top, the others in the given order. Photos leave their
@@ -1407,8 +1446,20 @@ pub fn create_in(tx: &Connection, images: &[i64], cover: i64) -> R<(Change, i64)
     }
     let olds: Vec<i64> = images.iter().filter_map(|&i| stack_of(tx, i).ok().flatten()).collect::<HashSet<_>>().into_iter().collect();
     let before = snapshot(tx, &olds, images)?;
+    // a stack in an order of its own that goes in as a whole keeps that order, what is new comes behind it
+    let mut kept_order: Vec<i64> = Vec::new();
+    for &o in &olds {
+        let m = members_of(tx, o)?;
+        if is_ordered(tx, o)? && m.iter().all(|i| images.contains(i)) {
+            kept_order.extend(m);
+        }
+    }
     let mut order: Vec<i64> = vec![cover];
-    order.extend(images.iter().copied().filter(|&i| i != cover));
+    for &i in kept_order.iter().chain(images) {
+        if !order.contains(&i) {
+            order.push(i);
+        }
+    }
     for i in &order {
         tx.execute("DELETE FROM stack_image WHERE image = ?1", [i]).map_err(e)?;
     }
@@ -1422,8 +1473,9 @@ pub fn create_in(tx: &Connection, images: &[i64], cover: i64) -> R<(Change, i64)
     )
     .map_err(e)?;
     let id = tx.last_insert_rowid();
+    let pin = if kept_order.is_empty() { 1 } else { PLACED };
     for (p, i) in order.iter().enumerate() {
-        tx.execute("INSERT INTO stack_image(image, stack, position, pinned) VALUES(?1, ?2, ?3, 1)", params![i, id, p as i64 + 1]).map_err(e)?;
+        tx.execute("INSERT INTO stack_image(image, stack, position, pinned) VALUES(?1, ?2, ?3, ?4)", params![i, id, p as i64 + 1, pin]).map_err(e)?;
     }
     remove_broken(tx)?;
     let change = Change::with_created(before, tx, &[id])?;
@@ -1553,10 +1605,69 @@ pub fn split_at(db: &Db, image: i64) -> R<Option<Change>> {
 pub fn set_cover(db: &Db, stack: i64, image: i64) -> R<Change> {
     let tx = begin(db)?;
     let before = snapshot(&tx, &[stack], &[])?;
-    tx.execute("UPDATE stack SET cover = ?2, cover_by = 'user' WHERE id = ?1", params![stack, image]).map_err(e)?;
+    let n = tx.execute("UPDATE stack SET cover = ?2, cover_by = 'user' WHERE id = ?1 AND EXISTS (SELECT 1 FROM stack_image WHERE stack = ?1 AND image = ?2)", params![stack, image]).map_err(e)?;
+    if n == 0 {
+        return Err("the photo is not in this stack".into());
+    }
+    make_user(&tx, stack)?;
+    // in an order of the user the cover stands first
+    if is_ordered(&tx, stack)? {
+        tx.execute("UPDATE stack_image SET position = (SELECT min(position) - 1 FROM stack_image WHERE stack = ?1) WHERE image = ?2", params![stack, image]).map_err(e)?;
+        renumber(&tx, stack)?;
+    }
+    tx.commit().map_err(e)?;
+    Ok(Change::new(before))
+}
+
+/// Put the photos of a stack into the user's own order, `cover` on top, as one change: the stack becomes the user's,
+/// the grouping leaves it alone from now on. `order`: the photos as they shall stand (the cover's picture first);
+/// photos of the stack missing in it (joined meanwhile, not shown) follow behind, others in it are ignored.
+pub fn set_order(db: &Db, stack: i64, order: &[i64], cover: i64) -> R<Change> {
+    let tx = begin(db)?;
+    let before = snapshot(&tx, &[stack], &[])?;
+    let members = members_of(&tx, stack)?;
+    if !members.contains(&cover) {
+        return Err("the photo is not in this stack".into());
+    }
+    let mut seen = HashSet::new();
+    let full: Vec<i64> = order.iter().filter(|i| members.contains(i)).chain(&members).copied().filter(|i| seen.insert(*i)).collect();
+    place(&tx, &full, PLACED)?;
+    tx.execute("UPDATE stack SET cover = ?2, cover_by = 'user' WHERE id = ?1", params![stack, cover]).map_err(e)?;
     make_user(&tx, stack)?;
     tx.commit().map_err(e)?;
     Ok(Change::new(before))
+}
+
+/// Give up the user's own order of a stack ("Reihenfolge zurücksetzen"): its photos stand in file order again
+/// ([`file_order`]). The stack stays the user's and keeps its cover.
+pub fn reset_order(db: &Db, stack: i64) -> R<Change> {
+    let tx = begin(db)?;
+    let before = snapshot(&tx, &[stack], &[])?;
+    let names: Vec<(bool, String, i64)> = {
+        let mut st = tx.prepare_cached("SELECT d.status, d.name, si.image FROM stack_image si JOIN image b ON b.id = si.image JOIN file d ON d.id = b.file WHERE si.stack = ?1").map_err(e)?;
+        let v = st.query_map([stack], |r| Ok((r.get::<_, i64>(0)? == crate::merge::STATUS_VIRTUAL, r.get(1)?, r.get(2)?))).map_err(e)?.collect::<Result<_, _>>().map_err(e)?;
+        v
+    };
+    place(&tx, &file_order(names), 1)?;
+    tx.commit().map_err(e)?;
+    Ok(Change::new(before))
+}
+
+/// Number the photos in this order, each with the mark `pinned`.
+fn place(tx: &Connection, order: &[i64], pinned: i64) -> R<()> {
+    let mut st = tx.prepare_cached("UPDATE stack_image SET position = ?2, pinned = ?3 WHERE image = ?1").map_err(e)?;
+    for (p, i) in order.iter().enumerate() {
+        st.execute(params![i, p as i64 + 1, pinned]).map_err(e)?;
+    }
+    Ok(())
+}
+
+/// The order a stack is shown in while the user gave it none: merged results (HDR) first, then the files by name – the
+/// order of the camera, whatever the sort direction of the grid (QA 1.5.0-test.5: "01, 03, 02" with the cover first and
+/// the rest turned round in a grid sorted newest first). `(merged, name, id)` per member; returns the ids in order.
+pub fn file_order(mut v: Vec<(bool, String, i64)>) -> Vec<i64> {
+    v.sort_by_cached_key(|a| (!a.0, a.1.to_lowercase(), a.2));
+    v.into_iter().map(|x| x.2).collect()
 }
 
 /// Collapse or open one stack (no change of ownership: an automatic series stays automatic).
@@ -1952,6 +2063,7 @@ mod tests {
             exposure: Some(time),
             iso: Some(200),
             rank: 0,
+            mtime: 0,
             sfd: false,
         };
         let items = vec![gx7(107, 2, 2.8, 0.004), gx7(108, 3, 2.2, 0.005), gx7(109, 1, 3.2, 0.0025)];
@@ -2010,8 +2122,37 @@ mod tests {
         items[1].rank = 13;
         let g = group(&items, &no_sim, &HashSet::new());
         assert_eq!(g[0].cover, 2);
+        // equally rated: the newest of them
+        items[0].rank = 13;
+        items[2].rank = 3;
+        assert_eq!(group(&items, &no_sim, &HashSet::new())[0].cover, 2);
+        // nothing rated: the newest photo
         let g = group(&[it(1, 0), it(2, 1)], &no_sim, &HashSet::new());
-        assert_eq!(g[0].cover, 1);
+        assert_eq!(g[0].cover, 2);
+    }
+
+    /// Owner, 23.12.2026: the automatic cover of a series is its newest photo.
+    #[test]
+    fn cover_is_the_newest_photo() {
+        let g = group(&[it(1, 0), it(2, 1), it(3, 2)], &no_sim, &HashSet::new());
+        assert_eq!((g[0].images.clone(), g[0].cover), (vec![1, 2, 3], 3));
+        // whatever the order the photos come in
+        let g = group(&[it(3, 2), it(1, 0), it(2, 1)], &no_sim, &HashSet::new());
+        assert_eq!(g[0].cover, 3);
+    }
+
+    /// An edit saved beside its original carries the same capture time: the file changed last is in front, and
+    /// without that the photo that came later.
+    #[test]
+    fn cover_among_equal_capture_times_is_the_file_changed_last() {
+        let mk = |i: i64, secs: i64, mtime: i64| Item { mtime, ..it(i, secs) };
+        let g = group(&[mk(1, 0, 500), mk(2, 1, 900), mk(3, 1, 100)], &no_sim, &HashSet::new());
+        assert_eq!((g[0].images.len(), g[0].cover), (3, 2));
+        let g = group(&[mk(1, 0, 500), mk(2, 1, 100), mk(3, 1, 100)], &no_sim, &HashSet::new());
+        assert_eq!(g[0].cover, 3);
+        // the capture time counts before the file time
+        let g = group(&[mk(1, 0, 900), mk(2, 1, 100)], &no_sim, &HashSet::new());
+        assert_eq!(g[0].cover, 2);
     }
 
     fn pattern(seed: u32, shift: u32) -> RgbImage {
@@ -2065,6 +2206,67 @@ mod tests {
             .execute("INSERT INTO file(id, folder, name, format, camera, capture_time) VALUES(?1, 1, ?2, 'JPG', 'Cam', ?3)", params![id, format!("IMG_{id}.JPG"), time])
             .unwrap();
         db.conn.execute("INSERT INTO image(id, file) VALUES(?1, ?1)", [id]).unwrap();
+    }
+
+    fn cover_of(db: &Db, image: i64) -> i64 {
+        get(&db.conn, stack_of(&db.conn, image).unwrap().unwrap()).unwrap().unwrap().top()
+    }
+
+    /// The background grouping: a newer photo joining an untouched automatic series moves to the front, a file
+    /// changed later too; a cover the user chose stays, and so does a series of the previous grouping version.
+    #[test]
+    fn regroup_puts_the_newest_photo_in_front() {
+        let db = test_db("newest");
+        for i in 1..=3 {
+            add(&db, i, &format!("2024-05-11T14:00:0{i}"));
+        }
+        regroup(&db, false, &never_cancel).unwrap();
+        assert_eq!(cover_of(&db, 1), 3);
+        // the sync finds an edit of photo 3 (same capture time, written later)
+        add(&db, 4, "2024-05-11T14:00:03");
+        db.conn.execute("UPDATE file SET mtime = 100 WHERE id = 3", []).unwrap();
+        db.conn.execute("UPDATE file SET mtime = 900 WHERE id = 4", []).unwrap();
+        regroup(&db, false, &never_cancel).unwrap();
+        assert_eq!(stacks(&db), vec![vec![1, 2, 3, 4]]);
+        assert_eq!(cover_of(&db, 1), 4);
+        // photo 3 is saved again: same members, the stack stays and its cover follows
+        let id = stack_of(&db.conn, 1).unwrap().unwrap();
+        db.conn.execute("UPDATE file SET mtime = 1000 WHERE id = 3", []).unwrap();
+        let s = regroup(&db, false, &never_cancel).unwrap();
+        assert_eq!((s.regrouped_days, s.stacks_kept), (1, 1));
+        assert_eq!((stack_of(&db.conn, 1).unwrap(), cover_of(&db, 1)), (Some(id), 3));
+        // a later photo joins: in front
+        add(&db, 5, "2024-05-11T14:00:04");
+        regroup(&db, false, &never_cancel).unwrap();
+        assert_eq!(cover_of(&db, 1), 5);
+        // the user chooses the cover: it stays, also when the series is grouped again and newer photos arrive
+        let id = stack_of(&db.conn, 1).unwrap().unwrap();
+        set_cover(&db, id, 2).unwrap();
+        add(&db, 6, "2024-05-11T14:00:05");
+        regroup(&db, true, &never_cancel).unwrap();
+        let s = get(&db.conn, id).unwrap().unwrap();
+        assert_eq!((s.top(), s.cover_by_user, s.images.clone()), (2, true, vec![1, 2, 3, 4, 5]));
+    }
+
+    /// A library grouped by the previous version (cover = first photo): the next run gives untouched automatic
+    /// series the newest photo, keeps their ids, and leaves a cover of the user and a reviewed series alone.
+    #[test]
+    fn older_grouping_version_gets_the_new_cover() {
+        let db = test_db("algo5");
+        for (i, t) in [(1, "2024-05-11T14:00:01"), (2, "2024-05-11T14:00:02"), (3, "2024-05-12T09:00:01"), (4, "2024-05-12T09:00:02"), (5, "2024-05-13T09:00:01"), (6, "2024-05-13T09:00:02")] {
+            add(&db, i, t);
+        }
+        regroup(&db, false, &never_cancel).unwrap();
+        let ids: Vec<i64> = [1, 3, 5].iter().map(|&i| stack_of(&db.conn, i).unwrap().unwrap()).collect();
+        // as version 4 left them
+        db.conn.execute("UPDATE stack SET algo = ?1, cover = (SELECT min(image) FROM stack_image WHERE stack = stack.id)", [ALGO - 1]).unwrap();
+        db.conn.execute("UPDATE stack_day_state SET algo = ?1", [ALGO - 1]).unwrap();
+        db.conn.execute("UPDATE stack SET cover_by = 'user', origin = 'user' WHERE id = ?1", [ids[1]]).unwrap();
+        db.conn.execute("UPDATE stack SET reviewed = 1 WHERE id = ?1", [ids[2]]).unwrap();
+        let s = regroup(&db, false, &never_cancel).unwrap();
+        assert_eq!(s.stacks_kept, 1);
+        assert_eq!([1, 3, 5].map(|i| stack_of(&db.conn, i).unwrap().unwrap()).to_vec(), ids);
+        assert_eq!([1, 3, 5].map(|i| cover_of(&db, i)), [2, 3, 5]);
     }
 
     fn stacks(db: &Db) -> Vec<Vec<i64>> {
@@ -2189,6 +2391,29 @@ mod tests {
     }
 
     #[test]
+    fn cover_is_a_member_and_keeps_the_order() {
+        let db = test_db("cover");
+        for i in 1..=5 {
+            add(&db, i, &format!("2024-05-11T14:03:1{i}"));
+        }
+        regroup(&db, false, &never_cancel).unwrap();
+        let id = stack_of(&db.conn, 1).unwrap().unwrap();
+        let members = get(&db.conn, id).unwrap().unwrap().images;
+        let c = set_cover(&db, id, 3).unwrap();
+        let s = get(&db.conn, id).unwrap().unwrap();
+        // the cover is a mark of the stack: the stored order of the members stays, the stack is the user's
+        assert_eq!((s.top(), s.cover_by_user, s.origin.as_str(), &s.images), (3, true, "user", &members));
+        // a photo outside the stack is refused and nothing changes
+        add(&db, 9, "2024-06-01T10:00:00");
+        assert!(set_cover(&db, id, 9).is_err());
+        assert_eq!(get(&db.conn, id).unwrap().unwrap().top(), 3);
+        // one step back
+        restore(&db, &c).unwrap();
+        let s = get(&db.conn, id).unwrap().unwrap();
+        assert_eq!((s.top(), s.cover_by_user, s.origin.as_str(), &s.images), (*members.last().unwrap(), false, "auto", &members));
+    }
+
+    #[test]
     fn switching_off_dissolves_only_untouched_series() {
         let db = test_db("untouched");
         // three series of one day (far apart), one stack of the user on another day
@@ -2249,7 +2474,7 @@ mod tests {
         restore(&db, &c2).unwrap();
         restore(&db, &c1).unwrap();
         let s = get(&db.conn, id).unwrap().unwrap();
-        assert_eq!((s.top(), s.reviewed, s.origin.as_str()), (1, None, "auto"));
+        assert_eq!((s.top(), s.reviewed, s.origin.as_str()), (4, None, "auto"));
         // own stack and dissolving
         let (c3, own) = create(&db, &[2, 4], 4).unwrap();
         assert_eq!(get(&db.conn, own).unwrap().unwrap().images, vec![4, 2]);
@@ -2291,16 +2516,16 @@ mod tests {
         assert_eq!(open_count(&db.conn), 0);
         let (sa, sb, sc) = (get(&db.conn, a).unwrap().unwrap(), get(&db.conn, b).unwrap().unwrap(), get(&db.conn, c).unwrap().unwrap());
         assert_eq!((sa.top(), sa.origin.as_str(), sa.collapsed), (3, "user", true));
-        assert_eq!((sb.top(), sb.origin.as_str()), (5, "user"));
-        assert_eq!((sc.top(), sc.reviewed), (8, reviewed_c), "reviewed before: untouched");
+        assert_eq!((sb.top(), sb.origin.as_str()), (7, "user"));
+        assert_eq!((sc.top(), sc.reviewed), (9, reviewed_c), "reviewed before: untouched");
         assert_eq!(stacks(&db), vec![vec![1, 2, 3, 4], vec![5, 6, 7], vec![8, 9]], "nobody leaves a series");
         let (_, n) = review_all(&db, &[(b, Some(99))]).unwrap();
         assert_eq!(n, 0);
         restore(&db, &change).unwrap();
         assert_eq!(open_count(&db.conn), 2);
         let (sa, sb) = (get(&db.conn, a).unwrap().unwrap(), get(&db.conn, b).unwrap().unwrap());
-        assert_eq!((sa.top(), sa.origin.as_str(), sa.reviewed), (1, "auto", None));
-        assert_eq!((sb.top(), sb.origin.as_str(), sb.reviewed), (5, "auto", None));
+        assert_eq!((sa.top(), sa.origin.as_str(), sa.reviewed), (4, "auto", None));
+        assert_eq!((sb.top(), sb.origin.as_str(), sb.reviewed), (7, "auto", None));
         assert!(get(&db.conn, c).unwrap().unwrap().reviewed.is_some());
     }
 
@@ -2327,7 +2552,7 @@ mod tests {
         assert_eq!((sb.top(), sb.reviewed.is_some()), (5, true), "the user's choice stays");
         restore(&db, &change).unwrap();
         let (sa, sb) = (get(&db.conn, a).unwrap().unwrap(), get(&db.conn, b).unwrap().unwrap());
-        assert_eq!((sa.top(), sa.cover_by_user, sa.reviewed), (1, false, None), "one ⌘Z: cover and reviewed back");
+        assert_eq!((sa.top(), sa.cover_by_user, sa.reviewed), (3, false, None), "one ⌘Z: cover and reviewed back");
         assert_eq!((sb.top(), sb.reviewed), (5, None));
     }
 
@@ -2397,5 +2622,80 @@ mod tests {
         assert_eq!(bracket_alike(&db.conn, &[1, 2, 4]).unwrap(), Some(false), "another subject in it");
         assert_eq!(bracket_alike(&db.conn, &[5, 1]).unwrap(), None, "no signature: nothing known");
     }
-}
 
+    /// One stack of photos 1..=n named by `names`, detected automatically; returns the library and the stack.
+    fn burst(tag: &str, names: &[&str]) -> (std::path::PathBuf, Db, i64) {
+        let p = sysdirs::temp_dir().join(format!("graineo-series-order-{tag}-{}.sqlite", sysdirs::process::id()));
+        let _ = sysdirs::vfs::remove_file(&p);
+        let db = Db::open(&p).unwrap();
+        db.conn.execute_batch("INSERT INTO root_folder(id, path, name, origin) VALUES(1,'/x/','x','own'); INSERT INTO folder(id, root, path) VALUES(1,1,'');").unwrap();
+        for (k, n) in names.iter().enumerate() {
+            db.conn.execute("INSERT INTO file(id, folder, name, format, camera, capture_time) VALUES(?1, 1, ?2, 'JPG', 'Cam', ?3)", params![k as i64 + 1, n, format!("2024-05-11T10:00:{:02}", k)]).unwrap();
+            db.conn.execute("INSERT INTO image(id, file) VALUES(?1, ?1)", [k as i64 + 1]).unwrap();
+        }
+        regroup(&db, false, &never_cancel).unwrap();
+        let id = stack_of(&db.conn, 1).unwrap().unwrap();
+        (p, db, id)
+    }
+
+    #[test]
+    fn an_own_order_is_the_users_and_one_step_each_way() {
+        let (p, db, id) = burst("steps", &["a.jpg", "b.jpg", "c.jpg", "d.jpg"]);
+        let get = |id: i64| get(&db.conn, id).unwrap().unwrap();
+        let was = get(id);
+        assert!(!was.ordered);
+        // a photo not named follows behind, a stranger is ignored
+        let c = set_order(&db, id, &[3, 1, 99, 4], 3).unwrap();
+        let s = get(id);
+        assert_eq!((s.images.clone(), s.top(), s.ordered, s.origin.as_str(), s.cover_by_user), (vec![3, 1, 4, 2], 3, true, "user", true));
+        assert_eq!(load(&db.conn).unwrap()[0].images, [3, 1, 4, 2]);
+        // the grouping leaves it alone, also forced
+        regroup(&db, true, &never_cancel).unwrap();
+        assert_eq!(get(id).images, [3, 1, 4, 2]);
+        // ⌘Z, ⇧⌘Z, ⌘Z
+        let redo = restore_with_redo(&db, &c).unwrap();
+        let s = get(id);
+        assert_eq!((s.images, s.cover, s.ordered, s.origin, s.cover_by_user), (was.images.clone(), was.cover, false, was.origin.clone(), was.cover_by_user));
+        let undo = restore_with_redo(&db, &redo).unwrap();
+        assert_eq!((get(id).images, get(id).ordered, get(id).top()), (vec![3, 1, 4, 2], true, 3));
+        restore(&db, &undo).unwrap();
+        assert_eq!((get(id).images, get(id).ordered), (was.images, false));
+        assert!(set_order(&db, id, &[1, 2], 99).is_err(), "the cover has to be a member");
+        assert!(set_order(&db, 999, &[1, 2], 1).is_err(), "no such stack");
+        drop(db);
+        let _ = sysdirs::vfs::remove_file(&p);
+    }
+
+    #[test]
+    fn what_changes_an_ordered_stack_keeps_its_order() {
+        let (p, db, id) = burst("changes", &["a.jpg", "b.jpg", "c.jpg", "d.jpg", "e.jpg"]);
+        let get = |id: i64| get(&db.conn, id).unwrap().unwrap();
+        set_order(&db, id, &[3, 1, 5, 4, 2], 3).unwrap();
+        // another cover goes to the front (⌥T)
+        set_cover(&db, id, 4).unwrap();
+        assert_eq!((get(id).images, get(id).top()), (vec![4, 3, 1, 5, 2], 4));
+        // the cover taken out: the next one is on top
+        let c = take_out(&db, 4).unwrap().unwrap();
+        assert_eq!((get(id).images, get(id).top(), get(id).ordered), (vec![3, 1, 5, 2], 3, true));
+        restore(&db, &c).unwrap();
+        // both parts of a split stay in order
+        let c = split_at(&db, 1).unwrap().unwrap();
+        let new = c.created[0];
+        assert_eq!((get(id).images, get(new).images, get(new).ordered), (vec![4, 3], vec![1, 5, 2], true));
+        restore(&db, &c).unwrap();
+        assert_eq!(get(id).images, [4, 3, 1, 5, 2]);
+        // a new photo bundled with the whole stack (⌘G, in capture order) comes last, however it is named
+        db.conn.execute_batch("INSERT INTO file(id, folder, name, format, capture_time) VALUES(6, 1, '0.jpg', 'JPG', '2024-05-11T09:00:00'); INSERT INTO image(id, file) VALUES(6, 6);").unwrap();
+        let (c, new) = create(&db, &[6, 1, 2, 3, 4, 5], 4).unwrap();
+        assert_eq!((get(new).images, get(new).ordered), (vec![4, 3, 1, 5, 2, 6], true));
+        restore(&db, &c).unwrap();
+        // reset: file order again, the cover and the owner stay
+        let c = reset_order(&db, id).unwrap();
+        let s = get(id);
+        assert_eq!((s.images.clone(), s.top(), s.ordered, s.origin.as_str()), (vec![1, 2, 3, 4, 5], 4, false, "user"));
+        restore(&db, &c).unwrap();
+        assert_eq!((get(id).images, get(id).ordered), (vec![4, 3, 1, 5, 2], true));
+        drop(db);
+        let _ = sysdirs::vfs::remove_file(&p);
+    }
+}

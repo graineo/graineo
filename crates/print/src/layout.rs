@@ -4,6 +4,7 @@
 
 use serde::Serialize;
 
+use crate::chapters::{self, Flow, PagePlan};
 use crate::template::{Background, InfoMode, Ink, Margins, Template};
 
 /// Millimetres per point.
@@ -44,6 +45,8 @@ pub struct PhotoSpec {
     pub caption: String,
     /// shift of the visible part with "fill", −1 … 1 per axis (0 = centred)
     pub offset: [f64; 2],
+    /// a chapter begins with this photo: its heading (empty: none), printed as [`crate::template::ChapterMode`] says
+    pub chapter: Option<String>,
 }
 
 /// Fields for the caption placeholders.
@@ -167,6 +170,9 @@ pub struct Layout {
     pub pages: Vec<Page>,
     /// a template value had to give way (e.g. cell larger than the page allows)
     pub notes: Vec<Note>,
+    /// the cells follow the chapters of the photos: no photo can be fixed to a cell
+    #[serde(skip)]
+    pub by_chapters: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -254,7 +260,8 @@ pub fn assign_cells(photos: usize, per_page: usize, repeat: bool, fixed: &[(usiz
     pages
 }
 
-/// [`layout`] with photos fixed to cells ([`assign_cells`]).
+/// [`layout`] with photos fixed to cells ([`assign_cells`]). An arrangement by hand wins over the chapters: with fixed
+/// cells the photos are laid out as without chapters.
 pub fn layout_fixed(t: &Template, photos: &[PhotoSpec], unprintable: Option<Margins>, page_info: &str, fixed: &[(usize, Option<usize>)]) -> Layout {
     let t = &t.effective();
     let (pw, ph) = t.paper.size_mm();
@@ -265,7 +272,12 @@ pub fn layout_fixed(t: &Template, photos: &[PhotoSpec], unprintable: Option<Marg
     }
     let g = &t.grid;
     let (cols, rows) = (g.columns.max(1), g.rows.max(1));
-    let (max_w, max_h) = max_cell(content.w, content.h, cols, rows, g.gap_mm);
+    let by_chapters = !t.page.chapters.is_off() && (fixed.is_empty() || t.image.repeat_one_per_page) && photos.iter().any(|p| p.chapter.is_some());
+    let info = &t.page.photo_info;
+    let heading = (by_chapters && !t.page.text_off).then_some(info.size_pt);
+    // by chapters every page keeps room for one heading, so the photos have the same size on all pages
+    let grid_room = (content.h - heading.map_or(0.0, chapters::heading_height)).max(0.0);
+    let (max_w, max_h) = max_cell(content.w, grid_room, cols, rows, g.gap_mm);
     let pick = |want: f64, max: f64| if want > 0.0 && want <= max + 1e-9 { want } else { max };
     let (mut cw, mut ch) = (pick(g.cell_mm[0], max_w), pick(g.cell_mm[1], max_h));
     // a print size too large for the content: smaller, but in its own aspect ratio (18 × 24 stays 3 : 4)
@@ -278,11 +290,11 @@ pub fn layout_fixed(t: &Template, photos: &[PhotoSpec], unprintable: Option<Marg
     }
     // with a user cell size the rest is spread as gap (6.2), otherwise the set gap; grid centred in the content
     let gx = if g.cell_mm[0] > 0.0 && g.cell_mm[0] <= max_w + 1e-9 && cols > 1 { gap_for_cell(content.w, cols, cw) } else { g.gap_mm[0] };
-    let gy = if g.cell_mm[1] > 0.0 && g.cell_mm[1] <= max_h + 1e-9 && rows > 1 { gap_for_cell(content.h, rows, ch) } else { g.gap_mm[1] };
+    let gy = if g.cell_mm[1] > 0.0 && g.cell_mm[1] <= max_h + 1e-9 && rows > 1 { gap_for_cell(grid_room, rows, ch) } else { g.gap_mm[1] };
     let grid_w = cols as f64 * cw + (cols - 1) as f64 * gx;
     let grid_h = rows as f64 * ch + (rows - 1) as f64 * gy;
     let x0 = content.x + (content.w - grid_w).max(0.0) / 2.0;
-    let y0 = content.y + (content.h - grid_h).max(0.0) / 2.0;
+    let y0 = content.y + (grid_room - grid_h).max(0.0) / 2.0;
     let cells: Vec<RectMm> = (0..rows)
         .flat_map(|r| (0..cols).map(move |c| (r, c)))
         .map(|(r, c)| RectMm { x: x0 + c as f64 * (cw + gx), y: y0 + r as f64 * (ch + gy), w: cw, h: ch })
@@ -295,7 +307,6 @@ pub fn layout_fixed(t: &Template, photos: &[PhotoSpec], unprintable: Option<Marg
     if stroke_mm > 0.0 && (cols > 1 && 2.0 * stroke_mm > gx || rows > 1 && 2.0 * stroke_mm > gy) {
         notes.push(Note::StrokeIntoNeighbour);
     }
-    let info = &t.page.photo_info;
     let cap_h = if info.mode == InfoMode::Off && info.exif.is_empty() { 0.0 } else { caption_height(info.size_pt) };
     let text_ink = match t.page.background {
         Background::White => Ink::Black,
@@ -304,13 +315,25 @@ pub fn layout_fixed(t: &Template, photos: &[PhotoSpec], unprintable: Option<Marg
 
     // which photo goes into which cell of which page
     let per_page = cells.len();
-    let assignment = if room { assign_cells(photos.len(), per_page, t.image.repeat_one_per_page, fixed) } else { Vec::new() };
-    let n_pages = assignment.len();
+    let plan: Vec<PagePlan> = if !room {
+        Vec::new()
+    } else if by_chapters {
+        let titles: Vec<Option<&str>> = photos.iter().map(|p| p.chapter.as_deref()).collect();
+        Flow { first: cells[0], gap: [gx, gy], columns: cols as usize, rows: rows as usize, bottom: content.bottom(), heading, mode: t.page.chapters, repeat: t.image.repeat_one_per_page }.pages(&titles)
+    } else {
+        let pages = assign_cells(photos.len(), per_page, t.image.repeat_one_per_page, fixed);
+        pages.into_iter().map(|slots| PagePlan { cells: cells.iter().copied().zip(slots).collect(), headings: Vec::new() }).collect()
+    };
+    let n_pages = plan.len();
     let mut pages = Vec::with_capacity(n_pages);
-    for (pi, slots) in assignment.into_iter().enumerate() {
+    for (pi, planned) in plan.into_iter().enumerate() {
         let mut page = Page::default();
-        for (k, (cell, slot)) in cells.iter().zip(slots).enumerate() {
-            let Some(i) = slot else {
+        for (y, i) in planned.headings {
+            let text = photos[i].chapter.clone().unwrap_or_default();
+            page.texts.push(TextItem { text, x: x0, y, size_pt: chapters::heading_pt(info.size_pt), align: Align::Left, max_w: grid_w, ink: text_ink });
+        }
+        for (k, (cell, slot)) in planned.cells.iter().enumerate() {
+            let Some(i) = *slot else {
                 page.empty_cells.push(*cell);
                 page.empty_slots.push(pi * per_page + k);
                 continue;
@@ -361,7 +384,7 @@ pub fn layout_fixed(t: &Template, photos: &[PhotoSpec], unprintable: Option<Marg
         }
         pages.push(page);
     }
-    Layout { width_mm: pw, height_mm: ph, margins, content, cell_w: cw, cell_h: ch, background: t.page.background, pages, notes }
+    Layout { width_mm: pw, height_mm: ph, margins, content, cell_w: cw, cell_h: ch, background: t.page.background, pages, notes, by_chapters }
 }
 
 /// Photo `p` in `area` (the cell without caption line): fitted or filled, turned if that makes it larger.
@@ -485,7 +508,7 @@ mod tests {
     use crate::template::{builtin, Orientation, Paper};
 
     fn photo(w: u32, h: u32) -> PhotoSpec {
-        PhotoSpec { width: w, height: h, caption: format!("IMG_{w}x{h}.CR3"), offset: [0.0, 0.0] }
+        PhotoSpec { width: w, height: h, caption: format!("IMG_{w}x{h}.CR3"), offset: [0.0, 0.0], chapter: None }
     }
 
     fn named(name: &str) -> Template {
@@ -751,7 +774,7 @@ mod tests {
     #[test]
     fn fixed_cells_in_the_layout() {
         let t = crate::template::builtin().into_iter().find(|t| t.name == "4 Fotos, A4").unwrap();
-        let p = PhotoSpec { width: 3000, height: 2000, caption: String::new(), offset: [0.0; 2] };
+        let p = PhotoSpec { width: 3000, height: 2000, caption: String::new(), offset: [0.0; 2], chapter: None };
         let l = layout_fixed(&t, &[p.clone(), p.clone()], None, "", &[(3, Some(0))]);
         assert_eq!(l.pages.len(), 1);
         let cells: Vec<(f64, f64)> = l.pages[0].photos.iter().map(|q| (q.cell.x, q.cell.y)).collect();

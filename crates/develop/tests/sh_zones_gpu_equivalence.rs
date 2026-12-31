@@ -46,7 +46,7 @@ fn check(standard: &Settings, vars: &[&str]) {
         let mut render = |s: &Settings, card: bool| {
             develop::sigma_out_gpu::suspend(!card);
             let before = develop::sigma_out_gpu::card_runs();
-            let r = (session.render_full(s), session.render_full_fine(s));
+            let r = (session.render_full(s).expect("exact base"), session.render_full_fine(s).expect("exact base"));
             let ran = develop::sigma_out_gpu::card_runs() - before;
             develop::sigma_out_gpu::suspend(false);
             assert!(card == (ran > 0), "{}: card {card} but {ran} card runs", path.display());

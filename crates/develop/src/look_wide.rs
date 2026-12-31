@@ -1,5 +1,6 @@
 //! Extended, encoded sRGB effects for wide-gamut exports. Shares scalar look helpers.
 //! No quantization or output-gamut clipping here; those happen after ICC conversion.
+use pools::compute_path::{self, Cause};
 use super::*;
 fn apply_local(data:&mut[f32],w:usize,h:usize,s:&Settings)->Result<(),String>{
  if !crate::local::active(s){return Ok(())}
@@ -65,9 +66,19 @@ pub fn apply(data: &mut [f32], width:usize, height:usize, s: &Settings, geo: Geo
     apply_local(data,width,height,s)?;
     // the rest of the stage on the card when it can: the same resident chain as the 16-bit look, on floats
     // ([`crate::look_chain`]); the processor below stays the reference and the fallback
-    if active(s) && crate::look_chain::Chain::plan(s, geo, width, height).is_some_and(|chain| chain.run_f32(data)) {
-        return Ok(());
-    }
+    let _step = if active(s) {
+        let mut refused = None;
+        let done = compute_path::on_card(pools::Stage::Look, || {
+            let chain = crate::look_chain::Chain::plan(s, geo, width, height).map_err(|c| refused = Some(c)).ok()?;
+            chain.run_f32(data).then_some(())
+        });
+        if done.is_some() {
+            return Ok(());
+        }
+        Some(compute_path::on_processor(pools::Stage::Look, refused))
+    } else {
+        crate::defringe::active(s).then(|| compute_path::on_processor(pools::Stage::Look, Some(Cause::Planned("colour fringes alone"))))
+    };
     // Remove colour fringes before all look steps (own detection on the output of the
     // Sigma tone curve, see there); no effect without an amount
     crate::defringe::wide::apply(data,width,height,s,geo);
@@ -166,7 +177,8 @@ pub fn apply_on_card(image: &pools::GpuImage, s: &Settings, geo: Geo) -> Option<
     let (w, h) = (image.width as usize, image.height as usize);
     let card_only = !crate::reveal::past_look(s) && !crate::local::active(s) && active(s);
     if card_only {
-        if let Some(data) = crate::look_chain::Chain::plan_resident(s, geo, w, h).and_then(|chain| chain.run_from_f32(&image.buffer)) {
+        let chain = crate::look_chain::Chain::plan_resident(s, geo, w, h).ok();
+        if let Some(data) = chain.and_then(|chain| compute_path::on_card(pools::Stage::Look, || chain.run_from_f32(&image.buffer))) {
             return Some(data);
         }
     }

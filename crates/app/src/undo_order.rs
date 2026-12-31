@@ -2,8 +2,8 @@
 //! the most recent one of all stacks – commands for several photos and turns (`library_turn.rs`), ratings
 //! (`library_ui.rs`), managing the library and moves of this session (collections, keywords, quick collection, faces
 //! named outside the people view, order …; in every view), deleted own presets and the develop history of the open
-//! photo (`history.rs`) and the snapshots of the open photo (`snapshots.rs`). Moves of earlier sessions are never taken back by ⌘Z. ⇧⌘Z does again what was taken back last (commands and the develop history; the
-//! other stacks have no redo). The people view keeps its own ⌘Z; text fields are not affected (they take ⌘Z before
+//! photo (`history.rs`) and the snapshots of the open photo (`snapshots.rs`). Moves of earlier sessions are never taken back by ⌘Z. ⇧⌘Z does again what was taken back last (commands, the order of a series and the
+//! develop history; the others have no redo). The people view keeps its own ⌘Z; text fields are not affected (they take ⌘Z before
 //! the menu).
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -38,6 +38,8 @@ pub enum Stack {
     Preset,
     /// snapshots of the open photo made, renamed, replaced or deleted (`snapshots.rs`; no redo)
     Snapshot,
+    /// series taken out of the list of the merge area (`merge_series.rs`; no redo)
+    Series,
 }
 
 /// The stack with the most recent action (`None`: nothing to take back). Equal times keep the order of the list.
@@ -68,6 +70,9 @@ impl crate::App {
         }
         if let Some(t) = self.preset_undo.last().map(|p| p.0) {
             v.push((Stack::Preset, t));
+        }
+        if let Some(t) = self.merge_area.series.removed_at() {
+            v.push((Stack::Series, t));
         }
         if let Some(i) = self.current.as_ref().map(|c| c.index) {
             let key = self.history_key(i);
@@ -128,6 +133,7 @@ impl crate::App {
             Some(Stack::Photo) => self.undo(false),
             Some(Stack::Preset) => self.undo_preset_delete(),
             Some(Stack::Snapshot) => self.snapshot_undo(),
+            Some(Stack::Series) => self.merge_series_restore(),
             None => {}
         }
     }
@@ -139,7 +145,7 @@ impl crate::App {
         }
         let p = self.presets.remove(i);
         crate::presets::save(&self.presets);
-        self.status = crate::trf!("Vorgabe „{a}“ gelöscht", a = p.name);
+        crate::recent_picks::preset_renamed(&p.name, None);
         self.preset_undo.push((tick(), i, p, false));
         self.lib.rating_not_recent();
     }
@@ -149,19 +155,18 @@ impl crate::App {
         let Some((_, i, p, replaced)) = self.preset_undo.pop() else { return };
         if replaced {
             // a recipe updated with the film of a photo: the old one takes its place again
-            self.status = crate::trf!("Rückgängig: Rezept „{a}“ aktualisiert", a = p.name);
             // the slot is only replaced while it still holds a preset of that name (it is the same recipe)
             if let Some(slot) = self.presets.get_mut(i).filter(|slot| slot.name == p.name) {
                 *slot = p;
             }
         } else {
-            self.status = crate::trf!("Rückgängig: Vorgabe „{a}“ gelöscht", a = p.name);
             self.presets.insert(i.min(self.presets.len()), p);
         }
         crate::presets::save(&self.presets);
     }
 
-    /// ⇧⌘Z: do again what was taken back last (a command for several photos, or a step of the open photo).
+    /// ⇧⌘Z: do again what was taken back last (a command for several photos, the order of a series, or a step of the open
+    /// photo).
     pub(crate) fn redo_latest(&mut self) {
         let mut v = Vec::new();
         if let Some((t, turn)) = self.turn_undo.redo_stamp() {
@@ -176,11 +181,15 @@ impl crate::App {
                 v.push((Stack::Photo, t));
             }
         }
+        if let Some(t) = self.lib.series_redo_stamp() {
+            v.push((Stack::Library, t));
+        }
         match pick(&v) {
             Some(Stack::Commands) => {
                 self.turn_undo.recent = true;
                 self.redo_turn();
             }
+            Some(Stack::Library) => self.lib.series_redo(),
             Some(_) => self.undo(true),
             None => {}
         }
@@ -262,7 +271,7 @@ mod tests {
         a.track_history(&ctx);
         a.entries[cur].settings.exposure = 0.3;
         a.track_history(&ctx);
-        assert!(a.lib.quick_toggle(&[image]).is_some());
+        assert!(a.lib.quick_toggle(&[image]).is_none());
         assert!(a.lib.in_quick(image));
         a.lib.moves.push((tick(), "999".into()));
         a.presets.push(crate::presets::Preset { name: "Test".into(), settings: develop::Settings::default(), scope: crate::presets::Scope::Look, hint: String::new() });

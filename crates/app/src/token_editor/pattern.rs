@@ -8,6 +8,7 @@
 use crate::lr::TokenGroup;
 use engine::export_names as en;
 use library::folder_pattern as fp;
+use library::name_pattern as np;
 
 /// What a pattern names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -18,6 +19,8 @@ pub enum Kind {
     ExportName,
     /// subfolder of an export (`/` separates folders)
     ExportFolder,
+    /// file name of an import or of a renamed photo (without extension, [`library::name_pattern`])
+    PhotoName,
     /// text of the watermark of an export (any characters; `{c}`, `{year}`, `{creator}` …, see `watermark::text`)
     Watermark,
 }
@@ -25,7 +28,7 @@ pub enum Kind {
 impl Kind {
     /// May the pattern make folders (`/` is a separator, not a replaced character)?
     pub fn folders(self) -> bool {
-        !matches!(self, Kind::ExportName | Kind::Watermark)
+        !matches!(self, Kind::ExportName | Kind::PhotoName | Kind::Watermark)
     }
 }
 
@@ -53,6 +56,21 @@ const IMPORT: [Placeholder; 9] = [
     ph("{Make}", "Hersteller", TokenGroup::Camera),
     ph("{Sensor}", "Sensor", TokenGroup::Camera),
     ph("{Serial}", "Seriennr.", TokenGroup::Camera),
+];
+
+const PHOTO_NAME: [Placeholder; 12] = [
+    ph("{name}", "Originalname", TokenGroup::Name),
+    ph("{YYYY}", "Jahr", TokenGroup::Date),
+    ph("{YY}", "Jahr kurz", TokenGroup::Date),
+    ph("{MM}", "Monat", TokenGroup::Date),
+    ph("{MMM}", "Monatsname", TokenGroup::Date),
+    ph("{DD}", "Tag", TokenGroup::Date),
+    ph("{hhmmss}", "Uhrzeit", TokenGroup::Date),
+    ph("{Camera}", "Kamera", TokenGroup::Camera),
+    ph("{Make}", "Hersteller", TokenGroup::Camera),
+    ph("{Sensor}", "Sensor", TokenGroup::Camera),
+    ph("{Serial}", "Seriennr.", TokenGroup::Camera),
+    ph("{n:3}", "Nummer", TokenGroup::Number),
 ];
 
 const EXPORT: [Placeholder; 14] = [
@@ -105,6 +123,7 @@ const WATERMARK: [Placeholder; 8] = [
 pub fn catalog(kind: Kind) -> &'static [Placeholder] {
     match kind {
         Kind::ImportFolder => &IMPORT,
+        Kind::PhotoName => &PHOTO_NAME,
         Kind::Watermark => &WATERMARK,
         Kind::ExportName | Kind::ExportFolder => &EXPORT,
     }
@@ -115,6 +134,7 @@ pub fn is_placeholder(kind: Kind, code: &str) -> bool {
     let Some(inner) = code.strip_prefix('{').and_then(|c| c.strip_suffix('}')) else { return false };
     match kind {
         Kind::Watermark => watermark::text::is_placeholder(code),
+        Kind::PhotoName => np::is_placeholder(code),
         Kind::ImportFolder => fp::PLACEHOLDERS.contains(&code) || fp::CAMERA_PLACEHOLDERS.iter().any(|t| t.eq_ignore_ascii_case(code)),
         Kind::ExportName | Kind::ExportFolder => {
             let (key, arg) = match inner.split_once(':') {
@@ -228,7 +248,7 @@ impl Pattern {
 
 /// Digits of a number mark (`{n}` = 1, `{n:3}` = 3); `None` for other marks.
 pub fn number_digits(code: &str) -> Option<usize> {
-    en::number_digits(code)
+    en::number_digits(code).or_else(|| np::number_digits(code))
 }
 
 /// A number mark with `digits` digits.
@@ -270,6 +290,9 @@ impl Sample {
         let known = self.camera.camera != library::camera_names::UNKNOWN;
         en::Info { stem: self.stem().into(), mono: self.mono, capture: self.capture.clone(), camera: known.then(|| self.camera.camera.clone()), title: self.title.clone(), chapter: self.chapter.as_ref().map(|c| c.1.clone()), chapter_no: self.chapter.as_ref().map(|c| c.0), folder: None, source_dir: None }
     }
+    fn name_source(&self, number: u32) -> np::Photo<'_> {
+        np::Photo { stem: self.stem(), capture: self.capture.as_deref(), camera: &self.camera, number: u64::from(number) }
+    }
     /// Does the photo lack what `pattern` needs? (German reason key: "ohne Aufnahmedatum", "ohne Kameranamen")
     pub fn unusual(&self, kind: Kind, pattern: &str) -> Option<&'static str> {
         let p = pattern.to_ascii_lowercase();
@@ -278,10 +301,12 @@ impl Sample {
         }
         let uses_date = match kind {
             Kind::ImportFolder => fp::PLACEHOLDERS.iter().any(|t| p.contains(&t.to_ascii_lowercase())),
+            Kind::PhotoName => np::uses_date(pattern),
             _ => p.contains("{date"),
         };
         let uses_camera = match kind {
             Kind::ImportFolder => fp::uses_camera(pattern),
+            Kind::PhotoName => np::uses_camera(pattern),
             _ => p.contains("{camera}"),
         };
         if uses_date && !self.capture.as_deref().is_some_and(|c| is_day(c.get(..10).unwrap_or(""))) {
@@ -305,6 +330,7 @@ pub fn value_of(kind: Kind, code: &str, sample: &Sample) -> String {
         Kind::ImportFolder => fp::parts_for(code, sample.day(), &sample.camera).join("/"),
         // as a folder part: an empty value stays empty (a name would fall back to the original name)
         Kind::ExportName | Kind::ExportFolder => en::render_folder(code, &sample.info(), 1).to_string_lossy().into_owned(),
+        Kind::PhotoName => np::value(code, &sample.name_source(1)).unwrap_or_default(),
         Kind::Watermark => watermark_text(code, sample),
     }
 }
@@ -341,7 +367,7 @@ pub fn current_year() -> i32 {
 }
 
 /// The resolved result of `pattern` at `sample` (`number` = its `{n}`): import "2026/2026-12-14/DP3M0454.X3F" relative
-/// to the target, export name "DP3M0454_001" (without extension) or export folder "Export/2026".
+/// to the target, export or photo name "DP3M0454_001" (without extension) or export folder "Export/2026".
 pub fn resolve(kind: Kind, pattern: &str, sample: &Sample, number: u32) -> String {
     match kind {
         Kind::ImportFolder => {
@@ -349,6 +375,7 @@ pub fn resolve(kind: Kind, pattern: &str, sample: &Sample, number: u32) -> Strin
             if folder.is_empty() { sample.file.clone() } else { format!("{folder}/{}", sample.file) }
         }
         Kind::ExportName => en::render(pattern, &sample.info(), number),
+        Kind::PhotoName => np::stem_for(pattern, &sample.name_source(number)),
         Kind::Watermark => watermark_text(pattern, sample),
         Kind::ExportFolder => en::render_folder(pattern, &sample.info(), number).to_string_lossy().replace('\\', "/"),
     }
@@ -412,8 +439,9 @@ pub fn check(kind: Kind, pattern: &str, samples: &[Sample]) -> Vec<Issue> {
     // the same name for several photos (case-insensitive, as on macOS and Windows)
     if samples.len() > 1 {
         let mut names: Vec<String> = samples.iter().enumerate().map(|(i, s)| resolve(kind, pattern, s, i as u32 + 1).to_lowercase()).collect();
-        if matches!(kind, Kind::ExportFolder | Kind::Watermark) {
-            // a folder shared by several photos is normal, and so is the same watermark text
+        if matches!(kind, Kind::ExportFolder | Kind::PhotoName | Kind::Watermark) {
+            // a folder shared by several photos is normal, and so is the same watermark text; for photo names only a
+            // few photos are known here (the batch rename counts the taken names itself)
             names.clear();
         }
         names.sort();

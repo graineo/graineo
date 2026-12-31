@@ -10,7 +10,7 @@
 //!   on plain threads: a worker waiting here could meanwhile pick up another job of its pool that wants the same
 //!   gate. A debug build asserts both rules.
 //!
-//! **Lock order** (left before right): `OPEN`/`PREFETCH` → `RENDER_REGION`/`RENDER_FULL`/`RENDER_WIDE`/`SPP_BASE` → Sigma
+//! **Lock order** (left before right): `OPEN`/`PREFETCH` → `RENDER_REGION`/`RENDER_FULL`/`RENDER_WIDE` → `SPP_BASE` → Sigma
 //! `Session` → `FILM` → GPU mutexes of the subsystems; the background pool's turn (`background_run`) is taken
 //! around whole pieces of work and never inside one of the gates above. While a gate is held, only gates further
 //! right may be taken.

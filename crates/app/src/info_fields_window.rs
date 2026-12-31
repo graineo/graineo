@@ -59,7 +59,7 @@ pub fn show(ctx: &egui::Context) {
         .constrain_to(content)
         .frame(egui::Frame::window(&ctx.global_style()).inner_margin(egui::Margin::symmetric(12, 10)).corner_radius(0.0))
         .show(ctx, |ui| done = body(ui, st, size.y));
-    if !open || done || ctx.input(|i| i.key_pressed(egui::Key::Escape)) && !ctx.egui_wants_keyboard_input() {
+    if !open || done || ctx.input(|i| i.key_pressed(egui::Key::Escape)) && !ctx.egui_wants_keyboard_input() && !crate::escape_guard::widget_took(ctx) {
         info_fields::set_window_open(false);
     }
 }

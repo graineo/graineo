@@ -328,6 +328,7 @@ fn fixed_values(id: &str) -> Vec<(String, String)> {
         "focal" => same(&["<=24", "20-35", "35-85", ">=100"]),
         "iso" => same(&["<=200", ">=800", ">=3200"]),
         "shutter" => same(&["<=1/500", ">=1/30", ">=1"]),
+        "date" => same(&["<7d", "<30d", "<1y"]),
         "edited" | "imported" => same(&["<1d", "<1w", "<1m", "<1y"]),
         _ => Vec::new(),
     }

@@ -147,7 +147,7 @@ pub fn run(args: &[String]) -> Result<()> {
                 pools::set_gpu_allowed(true);
                 let img = if f.to_ascii_lowercase().ends_with(".x3f") {
                     let mut session = develop::Session::open(f)?;
-                    let img = session.render_full(&s);
+                    let img = session.render_full(&s).expect("exact base");
                     develop::geometry::apply(img, &s, session.cal.orientation)
                 } else {
                     let doc = rawdev::RawDoc::open(Path::new(f), &|| true).map_err(|e| anyhow!(e))?.context("cancelled")?;

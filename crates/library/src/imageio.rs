@@ -16,6 +16,7 @@ use std::ffi::c_void;
 use std::path::Path;
 
 pub use crate::imageio_common::*;
+use photo_meta::capture_detail::{resolve, CaptureDetail, Stamp};
 
 type CFTypeRef = *const c_void;
 
@@ -80,7 +81,6 @@ extern "C" {
     static kCGImagePropertyPixelHeight: CFTypeRef;
     static kCGImagePropertyOrientation: CFTypeRef;
     static kCGImagePropertyExifDictionary: CFTypeRef;
-    static kCGImagePropertyExifDateTimeOriginal: CFTypeRef;
     static kCGImagePropertyTIFFDictionary: CFTypeRef;
     static kCGImagePropertyGPSDictionary: CFTypeRef;
     static kCGImagePropertyTIFFModel: CFTypeRef;
@@ -215,7 +215,16 @@ pub fn header_fields(path: &Path) -> HeaderFields {
     HeaderFields { properties: Some(properties_of(props.0)), texts: texts_of(props.0), gps: gps_of(props.0) }
 }
 
+/// DateTimeOriginal, DateTimeDigitized (`which` = "Original", "Digitized") with their SubSecTime and OffsetTime; for
+/// "" only the companions of the TIFF DateTime.
+fn exif_stamp(exif: CFTypeRef, which: &str) -> Stamp {
+    let get = |name: &str| text(exif, cf_text(&format!("{name}{which}")).0);
+    let time = if which.is_empty() { None } else { get("DateTime") };
+    Stamp { time: time.and_then(|t| exif_date(&t)), detail: CaptureDetail::from_exif(get("SubsecTime").as_deref(), get("OffsetTime").as_deref()) }
+}
+
 fn properties_of(p: CFTypeRef) -> Properties {
+    let mut stamps = <[Stamp; 3]>::default();
     let mut e = Properties {
         width: number(p, unsafe { kCGImagePropertyPixelWidth }).map(|v| v as u32),
         height: number(p, unsafe { kCGImagePropertyPixelHeight }).map(|v| v as u32),
@@ -224,7 +233,8 @@ fn properties_of(p: CFTypeRef) -> Properties {
     };
     let exif = unsafe { CFDictionaryGetValue(p, kCGImagePropertyExifDictionary) };
     if !exif.is_null() {
-        e.capture = text(exif, unsafe { kCGImagePropertyExifDateTimeOriginal }).and_then(|t| exif_date(&t));
+        stamps = ["Original", "Digitized", ""].map(|which| exif_stamp(exif, which));
+        e.capture = stamps[0].time.clone();
         e.aperture = float_of(exif, unsafe { kCGImagePropertyExifFNumber });
         e.focal = float_of(exif, unsafe { kCGImagePropertyExifFocalLength });
         e.iso = float_of(exif, unsafe { kCGImagePropertyExifISOSpeedRatings }).map(|v| v.round() as i64);
@@ -235,10 +245,12 @@ fn properties_of(p: CFTypeRef) -> Properties {
     if !tiff.is_null() {
         e.camera = text(tiff, unsafe { kCGImagePropertyTIFFModel }).filter(|t| !t.is_empty());
         e.maker = text(tiff, unsafe { kCGImagePropertyTIFFMake }).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+        stamps[2].time = text(tiff, unsafe { kCGImagePropertyTIFFDateTime }).and_then(|t| exif_date(&t));
         if e.capture.is_none() {
-            e.capture = text(tiff, unsafe { kCGImagePropertyTIFFDateTime }).and_then(|t| exif_date(&t));
+            e.capture = stamps[2].time.clone();
         }
     }
+    e.capture_detail = resolve(e.capture.as_deref(), &stamps);
     e
 }
 
@@ -541,6 +553,8 @@ pub fn original_shot(path: &Path) -> Option<crate::export_meta::Shot> {
     };
     let (tiff, exif, aux) = (sub("{TIFF}"), sub("{Exif}"), sub("{ExifAux}"));
     let shot = crate::export_meta::Shot {
+        // (same reading of the date tags as in the library)
+        date_detail: properties_of(props.0).capture_detail,
         make: txt(tiff, "Make"),
         model: txt(tiff, "Model"),
         lens_make: txt(exif, "LensMake"),

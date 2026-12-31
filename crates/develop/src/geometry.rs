@@ -7,6 +7,7 @@
 //! [`crate::wide_angle`]) corrected image → (fine angle, crop) crop 0 … 1. All paths (preview, 100 %, loupe, export, vignette) go through
 //! [`Frame::to_src`]/[`Frame::from_src`] and therefore see the same position.
 
+use pools::compute_path;
 use rayon::prelude::*;
 
 use crate::{Rgb16, Settings};
@@ -587,17 +588,23 @@ pub fn apply(img: Rgb16, s: &Settings, camera: u8) -> Rgb16 {
     }
     // the card when it may and can (rounded like the processor; in bands when the whole image does not fit its budget),
     // else the processor
-    crate::geometry_gpu::crop_u16(&f, &img).unwrap_or_else(|| crop_cpu(&f, &img))
+    if let Some(done) = compute_path::on_card(pools::Stage::Geometry, || crate::geometry_gpu::crop_u16(&f, &img)) {
+        return done;
+    }
+    let _step = compute_path::on_processor(pools::Stage::Geometry, None);
+    crop_cpu(&f, &img)
 }
 
 /// The output rectangle `rect` (x, y, w, h) of [`apply`] from the source window `src` (holding the rectangle's
 /// [`source_rect`]): on the card when it may and can (rounded like the processor), else [`resample_rect`].
 pub fn render_rect(f: &Frame, src: &Window, rect: [usize; 4]) -> Vec<u16> {
-    crate::geometry_gpu::resample_rect_u16(f, src, rect).unwrap_or_else(|| {
-        let mut out = vec![0u16; rect[2] * rect[3] * 3];
-        resample_rect(f, src, rect, &mut out);
-        out
-    })
+    if let Some(done) = compute_path::on_card(pools::Stage::Geometry, || crate::geometry_gpu::resample_rect_u16(f, src, rect)) {
+        return done;
+    }
+    let _step = compute_path::on_processor(pools::Stage::Geometry, None);
+    let mut out = vec![0u16; rect[2] * rect[3] * 3];
+    resample_rect(f, src, rect, &mut out);
+    out
 }
 
 /// The processor version of [`apply`] for frame `f` (reference of `geometry_gpu::crop_u16`).
@@ -707,7 +714,7 @@ pub fn apply_f32(img: crate::Linear, s: &Settings, camera: u8) -> crate::Linear 
         return img;
     }
     let host = pools::HostImage { width: img.width as u32, height: img.height as u32, channels: 3, data: img.data };
-    let (out, _) = pools::gpu_stage::run(&crate::geometry_gpu::Crop { frame: f }, &host);
+    let (out, _) = pools::gpu_stage::run(pools::Stage::Geometry, &crate::geometry_gpu::Crop { frame: f }, &host);
     crate::Linear { mono: false, haze: None, toneq: None, fog: None, highlights: None, width: out.width as usize, height: out.height as usize, data: out.data, detail: None }
 }
 
@@ -720,6 +727,7 @@ pub fn apply_plane(data: Vec<f32>, w: usize, h: usize, s: &Settings, camera: u8)
     if f.is_identity() {
         return (data, w, h);
     }
+    let _step = compute_path::on_processor(pools::Stage::Geometry, Some(compute_path::Cause::Planned("brightness plane of the gain map")));
     let (ow, oh, out) = resample_planes::<1>(&f, &data, w, h);
     (out, ow, oh)
 }

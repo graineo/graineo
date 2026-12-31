@@ -154,6 +154,13 @@
     "symbol": "checkmark.circle"
   },
   {
+    "action": "SelectPicked",
+    "text_id": "menu-select-picked",
+    "de": "Markierte auswählen",
+    "shortcut": null,
+    "symbol": "flag"
+  },
+  {
     "action": "SelectNone",
     "text_id": "menu-select-none",
     "de": "Auswahl aufheben",
@@ -194,6 +201,13 @@
     "de": "Metadaten einfügen",
     "shortcut": "paste_metadata",
     "symbol": "text.append"
+  },
+  {
+    "action": "MetadataTemplates",
+    "text_id": "menu-metadata-templates",
+    "de": "Metadaten-Vorlagen …",
+    "shortcut": null,
+    "symbol": "tag"
   },
   {
     "action": "TransferSettings",
@@ -259,6 +273,13 @@
     "symbol": "camera.aperture"
   },
   {
+    "action": "MergeFocus",
+    "text_id": "menu-merge-focus",
+    "de": "Fokus-Stapel zusammenfügen …",
+    "shortcut": null,
+    "symbol": "square.stack.3d.up"
+  },
+  {
     "action": "RereadMetadata",
     "text_id": "menu-reread-metadata",
     "de": "Metadaten neu einlesen …",
@@ -278,6 +299,13 @@
     "de": "Als Stapel bündeln",
     "shortcut": "stack_group",
     "symbol": "square.stack.3d.down.right"
+  },
+  {
+    "action": "StackCover",
+    "text_id": "menu-stack-cover",
+    "de": "Als Titelfoto",
+    "shortcut": "stack_cover",
+    "symbol": "square.stack.3d.up"
   },
   {
     "action": "StackDissolve",
@@ -522,6 +550,20 @@
     "text_id": "menu-background-pause",
     "de": "Hintergrundarbeit anhalten",
     "shortcut": null,
+    "symbol": null
+  },
+  {
+    "action": "SecondWindow",
+    "text_id": "menu-second-window",
+    "de": "Zweites Fenster",
+    "shortcut": "second_window",
+    "symbol": null
+  },
+  {
+    "action": "SecondWindowHold",
+    "text_id": "menu-second-window-hold",
+    "de": "Im zweiten Fenster festhalten",
+    "shortcut": "second_window_hold",
     "symbol": null
   },
   {

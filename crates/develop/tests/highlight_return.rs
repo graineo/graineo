@@ -72,9 +72,9 @@ fn card_equals_processor(session: &mut Session) {
     let mut failed = Vec::new();
     for (what, s) in &sets {
         let plain = Settings { highlight_return: own(0.0).highlight_return, ..s.clone() };
-        let before = on(false, || session.render_full(&plain));
-        let (cpu8, cpu16) = on(false, || (session.render_full(s), session.render_full_fine(s)));
-        let (card8, card16) = on(true, || (session.render_full(s), session.render_full_fine(s)));
+        let before = on(false, || session.render_full(&plain).expect("exact base"));
+        let (cpu8, cpu16) = on(false, || (session.render_full(s).expect("exact base"), session.render_full_fine(s).expect("exact base")));
+        let (card8, card16) = on(true, || (session.render_full(s).expect("exact base"), session.render_full_fine(s).expect("exact base")));
         eprintln!("{name} {what}: changes the picture by dE00 {:.3}", compare(&before, &cpu8).expect("comparison").de_mean);
         assert!(*what != "full" || before.data != cpu8.data, "{name} {what}: nothing changed");
         for (kind, a, b) in [("8 bit", &cpu8, &card8), ("16 bit", &cpu16, &card16)] {
@@ -108,10 +108,10 @@ fn reduced(img: &Rgb16, k: usize) -> Rgb16 {
 fn every_view_shows_the_same(session: &mut Session) {
     let name = session.path.display().to_string();
     let s = own(1.0);
-    let full = session.render_full(&s);
+    let full = session.render_full(&s).expect("exact base");
     let [w, h] = session.size();
     for region in [[w / 3, h / 4, 500, 400], [w - 300, 0, 300, 700]] {
-        let crop = session.render_region(&s, region);
+        let crop = session.render_region(&s, region).expect("exact base");
         let part = develop::local::crop(&full, region);
         let worst = crop.data.iter().zip(&part.data).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
         assert!(worst <= 257, "{name}: crop {region:?} differs from the whole picture by {worst}");
@@ -119,7 +119,7 @@ fn every_view_shows_the_same(session: &mut Session) {
     let base = session.ensure_spp(&s).expect("base");
     let p = Preview::from_spp(&base, base.matrix(&session.cal), 2400);
     let off = own(0.0);
-    let (with, without) = (compare(&p.render(&session.cal, &s), &reduced(&full, p.factor)), compare(&p.render(&session.cal, &off), &reduced(&session.render_full(&off), p.factor)));
+    let (with, without) = (compare(&p.render(&session.cal, &s), &reduced(&full, p.factor)), compare(&p.render(&session.cal, &off), &reduced(&session.render_full(&off).expect("exact base"), p.factor)));
     let (with, without) = (with.expect("comparison").de_mean, without.expect("comparison").de_mean);
     eprintln!("{name}: fitted view against the reduced whole picture dE00 {with:.3}, without the return {without:.3}");
     assert!(with < without + 0.15, "{name}: {with} against {without}");
@@ -133,12 +133,12 @@ fn a_film_takes_a_value_of_ones_own(session: &mut Session) {
         // without grain, so that the pictures compare
         let film = develop::film::FilmSettings { active: true, stock: stock.into(), grain: 0.0, ..Default::default() };
         let with = |s: Settings| Settings { film: film.clone(), ..s };
-        let off = session.render_full(&with(own(0.0)));
-        assert!(off.data == session.render_full(&with(Settings::default())).data, "{name} {stock}: the automatic acts under a film");
+        let off = session.render_full(&with(own(0.0))).expect("exact base");
+        assert!(off.data == session.render_full(&with(Settings::default())).expect("exact base").data, "{name} {stock}: the automatic acts under a film");
         develop::film::white_level(&film);
         let shown = hr::shown(&session.path, &session.cal, &with(own(0.0))).expect("known");
         assert_eq!(shown.auto, 0.0);
-        let (half, full) = (session.render_full(&with(own(0.5))), session.render_full(&with(own(1.0))));
+        let (half, full) = (session.render_full(&with(own(0.5))).expect("exact base"), session.render_full(&with(own(1.0))).expect("exact base"));
         let moved = |a: &Rgb16| compare(&off, a).expect("comparison").de_mean;
         let (half_moved, full_moved) = (moved(&half), moved(&full));
         eprintln!("{name} {stock}: too bright {}, changes dE00 {half_moved:.4} at 50, {full_moved:.4} at 100", shown.too_bright);
@@ -146,7 +146,7 @@ fn a_film_takes_a_value_of_ones_own(session: &mut Session) {
         assert!(!shown.too_bright || full.data != off.data, "{name} {stock}: usable without an effect");
         assert!(full_moved >= half_moved);
         let region = [w / 3, h / 4, 500, 400];
-        let part = compare(&session.render_region(&with(own(1.0)), region), &develop::local::crop(&full, region)).expect("comparison").de_mean;
+        let part = compare(&session.render_region(&with(own(1.0)), region).expect("exact base"), &develop::local::crop(&full, region)).expect("comparison").de_mean;
         let base = session.ensure_spp(&with(own(1.0))).expect("base");
         let p = Preview::from_spp(&base, base.matrix(&session.cal), 2400);
         let fitted = |s: Settings, whole: &Rgb16| compare(&p.render(&session.cal, &with(s)), &reduced(whole, p.factor)).expect("comparison").de_mean;
@@ -162,7 +162,7 @@ fn older_edits_stay(session: &mut Session) {
     let old = Settings { process: develop::process::V21, exposure: 0.4, highlight: -0.5, ..Settings::default() };
     let off = Settings { process: develop::process::CURRENT, highlight_return: own(0.0).highlight_return, ..old.clone() };
     assert_eq!(hr::choice(&old), None);
-    assert!(session.render_full(&old).data == session.render_full(&off).data, "{name}: an older edit changed");
+    assert!(session.render_full(&old).expect("exact base").data == session.render_full(&off).expect("exact base").data, "{name}: an older edit changed");
     let found = hr::known(&session.path).expect("measured");
     eprintln!("{name}: strength {:.3}, top 2^{:.2}, grey 2^{:.2}, guessed places {}", found.strength, found.top, found.grey_top, found.trust.is_some());
 }
@@ -179,7 +179,7 @@ fn the_picture_of_the_slider(session: &mut Session) {
         let n = img.data.len() as f32 / 300.0;
         [[1.0, 0.55, 0.08], [0.16, 0.5, 1.0], [1.0; 3]].map(|c| img.data.chunks(3).filter(|p| near(p, c)).count() as f32 / n)
     };
-    let before = session.render_full(&own(0.5));
+    let before = session.render_full(&own(0.5)).expect("exact base");
     // a black and white film of a Merrill is exposed from the layers, always on the processor
     let from_layers = !session.cal.is_quattro();
     for (what, wrap, card) in [("plain", None, true), ("colour film", Some("kodak_portra_400"), true), ("black and white film", Some("kodak_trix_400"), !from_layers)] {
@@ -187,11 +187,11 @@ fn the_picture_of_the_slider(session: &mut Session) {
         for value in [Some(0.0), None, Some(0.5), Some(1.0)] {
             let s = value.map_or_else(Settings::default, own);
             let s = shown(match wrap { Some(stock) => film(stock, s), None => s });
-            let cpu = on(false, || session.render_full(&s));
+            let cpu = on(false, || session.render_full(&s).expect("exact base"));
             let [orange, blue, white] = shares(&cpu);
             eprintln!("{name} {what} {value:?}: orange {orange:.2} %, blue {blue:.2} %, white {white:.2} %");
             if card && develop::quattro_hi::gpu::available_for_test() {
-                let gpu = on(true, || session.render_full(&s));
+                let gpu = on(true, || session.render_full(&s).expect("exact base"));
                 let off = cpu.data.iter().zip(&gpu.data).filter(|(a, b)| a.abs_diff(**b) > 257).count() as f32 / cpu.data.len() as f32;
                 assert!(off < 1e-4, "{name} {what} {value:?}: {off} of the values differ");
             }
@@ -208,5 +208,5 @@ fn the_picture_of_the_slider(session: &mut Session) {
             }
         }
     }
-    assert!(session.render_full(&own(0.5)).data == before.data, "{name}: looking changed the photo");
+    assert!(session.render_full(&own(0.5)).expect("exact base").data == before.data, "{name}: looking changed the photo");
 }

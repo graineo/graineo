@@ -56,7 +56,6 @@ pub fn tool_key(t: ToolTab) -> &'static str {
         ToolTab::Retouch => "retouch",
         ToolTab::Sensor => "sensor",
         ToolTab::Versions => "versions",
-        ToolTab::Merge => "merge",
         ToolTab::Activity => "activity",
         ToolTab::History => "history",
         ToolTab::Order => "order",
@@ -73,7 +72,6 @@ pub fn tool_from_key(k: &str) -> Option<ToolTab> {
         "retouch" => ToolTab::Retouch,
         "sensor" => ToolTab::Sensor,
         "versions" => ToolTab::Versions,
-        "merge" => ToolTab::Merge,
         "activity" => ToolTab::Activity,
         "history" => ToolTab::History,
         "order" => ToolTab::Order,
@@ -150,12 +148,15 @@ static PENDING: Mutex<BTreeMap<&'static str, Value>> = Mutex::new(BTreeMap::new(
 /// Writes `v` to `settings.json` on a helper thread (the interface never waits for the file).
 pub(crate) fn save(key: &'static str, v: Value) {
     PENDING.lock().unwrap_or_else(|e| e.into_inner()).insert(key, v);
-    sysdirs::thread::background("ui-memory", || {
-        let mut p = PENDING.lock().unwrap_or_else(|e| e.into_inner());
-        for (k, v) in std::mem::take(&mut *p) {
-            library::settings::set(k, v);
-        }
-    });
+    sysdirs::thread::background("ui-memory", flush);
+}
+
+/// Writes what waits to be written now (end of graineo).
+pub(crate) fn flush() {
+    let mut p = PENDING.lock().unwrap_or_else(|e| e.into_inner());
+    for (k, v) in std::mem::take(&mut *p) {
+        library::settings::set(k, v);
+    }
 }
 
 /// The value of `key` as it will be stored: a change still waiting for [`save`], else `settings.json`. For
@@ -266,7 +267,7 @@ mod tests {
         let text = serde_json::to_string_pretty(&json!({ KEY: s.to_json() })).unwrap();
         let back: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(BASE.merged(&back[KEY]), s);
-        for t in [ToolTab::Info, ToolTab::Edit, ToolTab::FilmLook, ToolTab::Crop, ToolTab::Masks, ToolTab::Retouch, ToolTab::Sensor, ToolTab::Versions, ToolTab::Merge] {
+        for t in [ToolTab::Info, ToolTab::Edit, ToolTab::FilmLook, ToolTab::Crop, ToolTab::Masks, ToolTab::Retouch, ToolTab::Sensor, ToolTab::Versions] {
             assert_eq!(tool_from_key(tool_key(t)), Some(t));
         }
     }

@@ -119,7 +119,6 @@ pub fn rows(level: u8, name: &str, camera: Option<&str>, exposure: Option<&str>,
 /// Laid-out bar: the galleys of each row (first and second part), the place, the arrow's rectangle.
 struct Layout {
     rows: Vec<(std::sync::Arc<egui::Galley>, Option<std::sync::Arc<egui::Galley>>, bool)>,
-    peek: bool,
     rect: egui::Rect,
 }
 
@@ -147,7 +146,8 @@ impl App {
     pub(crate) fn strip_visibility(&self) -> StripVisibility {
         let no_strip = self.in_grid() && !self.lib.compare_open();
         let image_only = self.darkroom_active() && self.darkroom.image_only;
-        let other = self.print_room.open || self.slideshow.takes_window();
+        // (looking into a merged photo has the ruler instead; the user's own choice of the strip stays untouched)
+        let other = self.print_room.open || self.slideshow.takes_window() || self.merge_area_active();
         let full = self.full_preview_on();
         StripVisibility {
             no_strip,
@@ -157,7 +157,7 @@ impl App {
     }
 
     /// The info bar's rows for the active photo at the current level (none when it is off or nothing is shown).
-    fn info_bar_rows(&self, ctx: &egui::Context) -> Option<(Vec<Row>, Option<String>)> {
+    fn info_bar_rows(&self, ctx: &egui::Context) -> Option<Vec<Row>> {
         if self.info_level == 0 {
             return None;
         }
@@ -168,7 +168,7 @@ impl App {
         // photo still loading: the exposure from the library, so the bar does not appear only later
         let exposure = match c {
             // the summary of other cameras comes from rawdev with a decimal point ("f/7.1", "1.3 s")
-            Some(c) if !c.loaded.summary.is_empty() => Some(c.loaded.summary.de_comma()),
+            Some(c) if !c.loaded.summary.is_empty() => Some(shown_summary(&c.loaded.summary).de_comma()),
             Some(_) => None,
             None => self.lib.exposure_line(e.image),
         };
@@ -199,13 +199,11 @@ impl App {
         for n in self.photo_notices(i) {
             v.push(Row { notice: true, ..Row::new(n.short, "") });
         }
-        // a single exposure of a merged photo is shown (held down in the tool): said first, thin gold frame
-        let peek = self.merge_info().and_then(|mi| crate::hdr_paint::peek_label(ctx, &mi));
         // nothing known yet and the name stands in the filmstrip header: no empty bar
-        if v.is_empty() && peek.is_none() {
+        if v.is_empty() {
             return None;
         }
-        Some((v, peek))
+        Some(v)
     }
 
     fn info_bar_layout(&self, ctx: &egui::Context, photo: egui::Rect, clip: egui::Rect) -> Option<Layout> {
@@ -213,7 +211,7 @@ impl App {
         if self.darkroom.card_open().is_some() || ctx.memory(|m| m.top_modal_layer().is_some()) || self.darkroom_covers_image() {
             return None;
         }
-        let (rows, peek) = self.info_bar_rows(ctx)?;
+        let rows = self.info_bar_rows(ctx)?;
         let area = photo.intersect(clip).shrink(lr::GAP);
         let max_text = (area.width() - PAD_L - PAD_R - PART_GAP - ARROW).max(40.0);
         let font = egui::FontId::proportional(FONT);
@@ -223,9 +221,6 @@ impl App {
             ctx.fonts_mut(|f| f.layout_job(j))
         };
         let mut laid = Vec::new();
-        if let Some(p) = &peek {
-            laid.push((job(p, lr::TEXT_STRONG(), max_text), None, false));
-        }
         for r in &rows {
             let mark = if r.notice { 12.0 } else { 0.0 };
             let a = job(&r.a, if r.strong { lr::TEXT_STRONG() } else { lr::TEXT() }, max_text - mark);
@@ -236,7 +231,7 @@ impl App {
         let text_w = laid.iter().map(|(a, b, n)| a.size().x + b.as_ref().map_or(0.0, |b| PART_GAP + b.size().x) + if *n { 12.0 } else { 0.0 }).fold(0.0, f32::max);
         let size = egui::vec2(PAD_L + text_w + PART_GAP + ARROW + PAD_R, PAD_T + LINE_H * laid.len() as f32 + PAD_B);
         let rect = place(photo, clip, size, &self.info_bar_avoid);
-        Some(Layout { rows: laid, peek: peek.is_some(), rect })
+        Some(Layout { rows: laid, rect })
     }
 
     /// Where the info bar lies, `None` when it is not shown: the film strip of the darkroom leaves this place free (no
@@ -248,7 +243,7 @@ impl App {
     /// Draw the info bar over `photo` (clipped to `clip`, the image area); the arrow at its right opens all rows.
     /// Not while the lights are dimmed (only the photo then) or a dialog is open.
     pub(crate) fn info_bar(&mut self, ctx: &egui::Context, photo: egui::Rect, clip: egui::Rect) {
-        if self.lights > 0 {
+        if self.lights > 0 || self.merge_area_active() {
             return;
         }
         let Some(l) = self.info_bar_layout(ctx, photo, clip) else { return };
@@ -260,9 +255,6 @@ impl App {
             let p = ui.painter();
             // a floating surface over the blurred photo (float_backdrop.rs)
             crate::float_backdrop::paint(p, rect, lr::RADIUS_SURFACE);
-            if l.peek {
-                p.rect_stroke(rect, lr::RADIUS_SURFACE, egui::Stroke::new(1.0, lr::GOLD()), egui::StrokeKind::Inside);
-            }
             let mut y = rect.top() + PAD_T;
             for (a, b, notice) in l.rows {
                 let mut x = rect.left() + PAD_L;
@@ -314,6 +306,11 @@ fn format_of(path: &std::path::Path) -> Option<String> {
         _ if ext == "JPG" => "JPEG".to_string(),
         _ => ext,
     })
+}
+
+/// The summary of a photo in the language of the interface: the kind of a merge in front of it is a word.
+fn shown_summary(summary: &str) -> String {
+    summary.strip_prefix("Fokus · ").map_or(summary.into(), |rest| format!("{} · {rest}", crate::tr("Fokus")))
 }
 
 #[cfg(test)]

@@ -748,7 +748,7 @@ fn outcome_ui(
             dialog::hint(ui, "Der Farbstich wird bei Nicht-Sigma-RAWs noch nicht angewandt; Verzeichnung, Farbsäume und Vignettierung wirken.");
         }
         if !e.cast.is_empty() && e.sensor == lensprof::own::SensorKind::Foveon {
-            dialog::hint(ui, "Der Farbstich wird bei Sigma-X3F noch nicht angewandt; Verzeichnung und Vignettierung wirken im Foveon-Pfad ebenfalls noch nicht.");
+            dialog::hint(ui, "Der Farbstich wird bei Sigma-X3F noch nicht angewandt; Verzeichnung, Farbsäume und Vignettierung wirken.");
         }
         for h in &e.notes {
             dialog::hint(ui, &format!("⚠  {h}"));

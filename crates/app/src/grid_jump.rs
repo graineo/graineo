@@ -7,14 +7,16 @@ use eframe::egui;
 pub use crate::grid_rows::SEP_H;
 use crate::grid_rows::RowTable;
 
-/// Is the whole cell (top `top`) inside the view (scroll position `y`, view height `view_h`)?
-pub fn in_view(top: f32, cell: f32, y: f32, view_h: f32) -> bool {
-    top >= y - 0.5 && top + cell <= y + view_h + 0.5
+/// Is the whole cell (top `top`) inside the view (scroll position `y`, view height `view_h`) and clear of the stuck
+/// group heading (`cover` = [`RowTable::head_cover`])?
+pub fn in_view(top: f32, cell: f32, y: f32, view_h: f32, cover: f32) -> bool {
+    top >= y + cover - 0.5 && top + cell <= y + view_h + 0.5
 }
 
-/// Scroll position that puts the cell (top `top`) in the middle of the view (never negative).
-pub fn center_offset(top: f32, cell: f32, view_h: f32) -> f32 {
-    (top - view_h / 2.0 + cell / 2.0).max(0.0)
+/// Scroll position that puts the cell (top `top`) in the middle of the view below the stuck group heading (`cover`), a
+/// cell too high for that at its top (never negative).
+pub fn center_offset(top: f32, cell: f32, view_h: f32, cover: f32) -> f32 {
+    (top - cover - ((view_h - cover - cell) / 2.0).max(0.0)).max(0.0)
 }
 
 /// Position of the first photo whose whole cell is in view; `None` when nothing is.
@@ -29,7 +31,7 @@ pub fn first_in_view(rows: &RowTable, cell: f32, y: f32, view_h: f32) -> Option<
             return None;
         }
         let Some((pos, _)) = rows.photos(row) else { continue };
-        if in_view(rows.top(row), cell, y, view_h) {
+        if in_view(rows.top(row), cell, y, view_h, rows.head_cover()) {
             return Some(pos);
         }
     }
@@ -37,8 +39,9 @@ pub fn first_in_view(rows: &RowTable, cell: f32, y: f32, view_h: f32) -> Option<
 }
 
 /// Like `ScrollArea::show_rows`, but each row has the pitch of the row table. The rows are added top-down by
-/// `add_contents` with the usual item spacing; each must take exactly its height (pitch minus the gap).
-pub fn show_rows<R>(area: egui::ScrollArea, ui: &mut egui::Ui, rows: &RowTable, add_contents: impl FnOnce(&mut egui::Ui, std::ops::Range<usize>) -> R) -> egui::scroll_area::ScrollAreaOutput<R> {
+/// `add_contents` with the usual item spacing; each must take exactly its height (pitch minus the gap). Its last argument
+/// is the scroll position these rows are drawn at.
+pub fn show_rows<R>(area: egui::ScrollArea, ui: &mut egui::Ui, rows: &RowTable, add_contents: impl FnOnce(&mut egui::Ui, std::ops::Range<usize>, f32) -> R) -> egui::scroll_area::ScrollAreaOutput<R> {
     let gap = ui.spacing().item_spacing.y;
     let total = rows.len();
     area.show_viewport(ui, |ui, viewport| {
@@ -50,7 +53,7 @@ pub fn show_rows<R>(area: egui::ScrollArea, ui: &mut egui::Ui, rows: &RowTable, 
         let rect = egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), y_min..=y_max.max(y_min));
         ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |viewport_ui| {
             viewport_ui.skip_ahead_auto_ids(min_row);
-            add_contents(viewport_ui, min_row..max_row)
+            add_contents(viewport_ui, min_row..max_row, viewport.min.y)
         })
         .inner
     })
@@ -81,17 +84,17 @@ mod tests {
     fn visibility_and_target() {
         let (pitch, cell, view_h) = (100.0, 98.0, 500.0);
         let flat = RowTable::for_list(400, None, 4, pitch, S);
-        assert!(in_view(flat.top(0), cell, 0.0, view_h));
-        assert!(in_view(flat.top(4), cell, 0.0, view_h));
-        assert!(!in_view(flat.top(5), cell, 0.0, view_h), "cut off at the bottom");
-        assert!(!in_view(flat.top(1), cell, 150.0, view_h), "cut off at the top");
-        let y = center_offset(flat.top(40), cell, view_h);
-        assert!(in_view(flat.top(40), cell, y, view_h));
+        assert!(in_view(flat.top(0), cell, 0.0, view_h, 0.0));
+        assert!(in_view(flat.top(4), cell, 0.0, view_h, 0.0));
+        assert!(!in_view(flat.top(5), cell, 0.0, view_h, 0.0), "cut off at the bottom");
+        assert!(!in_view(flat.top(1), cell, 150.0, view_h, 0.0), "cut off at the top");
+        let y = center_offset(flat.top(40), cell, view_h, 0.0);
+        assert!(in_view(flat.top(40), cell, y, view_h, 0.0));
         assert!((y + view_h / 2.0 - (40.0 * pitch + cell / 2.0)).abs() < 0.01);
-        assert_eq!(center_offset(flat.top(1), cell, view_h), 0.0);
+        assert_eq!(center_offset(flat.top(1), cell, view_h, 0.0), 0.0);
         let sep = RowTable::for_list(30, Some(10), 4, pitch, S);
         let row = sep.row_of_pos(12).unwrap();
         assert_eq!(row, 4);
-        assert!(in_view(sep.top(row), cell, center_offset(sep.top(row), cell, view_h), view_h));
+        assert!(in_view(sep.top(row), cell, center_offset(sep.top(row), cell, view_h, 0.0), view_h, 0.0));
     }
 }

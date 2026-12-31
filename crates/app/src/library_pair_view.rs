@@ -169,7 +169,7 @@ pub fn paint_pair_badge(p: &egui::Painter, photo: egui::Rect, mark: PairMark, ho
 
 impl LibraryView {
     /// The RAW (image) of the pair `image` belongs to; `None`: no pair, a virtual copy, or "RAW+JPEG einzeln".
-    pub(super) fn pair_raw(&self, image: i64) -> Option<i64> {
+    pub(crate) fn pair_raw(&self, image: i64) -> Option<i64> {
         if !self.stack {
             return None;
         }
@@ -311,6 +311,11 @@ impl LibraryView {
         self.series.by_image.extend(add);
     }
 
+    /// Room the badge takes at the bottom left of its tile, with the gap behind it.
+    pub(super) fn pair_badge_width(&self, ui: &egui::Ui, z: &Row) -> f32 {
+        self.pair.marks.get(&z.image).map_or(0.0, |m| (ui.painter().layout_no_wrap(m.look().0.to_string(), egui::FontId::proportional(10.0), lr::TEXT()).size().x + 10.0).round().max(16.0) + 3.0)
+    }
+
     /// The badge on a drawn tile (`photo`: the photo's rect); `true` when it was clicked.
     pub(super) fn pair_badge(&self, ui: &egui::Ui, photo: egui::Rect, z: &Row) -> bool {
         let Some(&mark) = self.pair.marks.get(&z.image) else { return false };
@@ -383,7 +388,6 @@ impl LibraryView {
         };
         self.manage.push(library_manage::Undo::Pair { label: label.clone(), before });
         self.last_was_rating = false;
-        actions.push(Action::Status(label.to_string()));
         actions.push(Action::Selection);
     }
 
@@ -466,10 +470,9 @@ impl LibraryView {
     pub(super) fn pair_menu(&self, ui: &mut egui::Ui, image: i64) -> Option<PairCmd> {
         let mark = self.pair.marks.get(&image)?;
         let behind = matches!(mark, PairMark::Half { shown: false, .. });
-        ui.separator();
         let label = if behind { crate::tr("Diese Fassung zeigen") } else { crate::tr("Beide Fassungen zeigen") };
         let key = if behind { crate::shortcuts::display("pair_switch") } else { String::new() };
-        lr::menu_item(ui, label, &key, true).then_some(if behind { PairCmd::ShowThis } else { PairCmd::Badge })
+        crate::photo_menu_rows::Row::new(lr::Icon::Images, label).key_text(key).show(ui).then_some(if behind { PairCmd::ShowThis } else { PairCmd::Badge })
     }
 
     /// Section "Paar" of the Info panel for the pair of `raw` (the active photo's): segment "Gezeigte Fassung:
@@ -656,7 +659,7 @@ mod tests {
     }
 
     fn stack(id: i64, images: Vec<i64>, collapsed: bool) -> Stack {
-        Stack { id, kind: StackKind::Series, origin: "auto".into(), cover: Some(images[0]), cover_by_user: false, collapsed, reviewed: None, reason: Default::default(), day: None, images }
+        Stack { id, kind: StackKind::Series, origin: "auto".into(), cover: Some(images[0]), cover_by_user: false, collapsed, reviewed: None, reason: Default::default(), day: None, images, ordered: false }
     }
 
     /// The grid after filtering: (name, pair badge, series number) per tile.

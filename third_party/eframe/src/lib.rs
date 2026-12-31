@@ -194,6 +194,10 @@ mod native;
 pub use native::macos::WindowChromeMetrics;
 
 #[cfg(not(target_arch = "wasm32"))]
+#[cfg(feature = "wgpu_no_default_features")]
+pub use native::viewport_windows::viewport_window;
+
+#[cfg(not(target_arch = "wasm32"))]
 #[cfg(any(feature = "glow", feature = "wgpu_no_default_features"))]
 pub use native::run::EframeWinitApplication;
 

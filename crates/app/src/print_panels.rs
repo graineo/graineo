@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use eframe::egui;
 use egui::{Color32, Rect};
 use print::layout::{Layout, Note};
-use print::template::{self as tpl, Background, ColorMode, InfoMode, Ink, Intent, Margins, Media, Orientation, Output, PageSpace, Paper, SharpenAmount, Template};
+use print::template::{self as tpl, Background, ChapterMode, ColorMode, InfoMode, Ink, Intent, Margins, Media, Orientation, Output, PageSpace, Paper, SharpenAmount, Template};
 
 use super::{fmt1, mm_field, row, switch_row};
 use crate::area_tray::{AreaTray, PartOptions, Parts, Tab};
@@ -89,6 +89,8 @@ struct Env<'a> {
     reveal_open: bool,
     /// pixels and size of one page, shown in the part Qualität
     page_size: String,
+    /// the print's photos come from a collection with chapters
+    chapters: bool,
 }
 
 /// What the foot shows, read before its card is drawn: the progress or the last message (empty when there is none), the
@@ -141,7 +143,7 @@ impl App {
         let menu: Vec<&'static str> = if crate::print_dialog::page_setup_available() { vec![MENU_SETUP, MENU_JPEG, MENU_TIFF] } else { vec![MENU_JPEG, MENU_TIFF] };
         // Test hook (own data folder): GRAINEO_SIDEBAR_SCROLL=<pt> scrolls the fach, as in Develop
         let scroll = engine::env::var_os("GRAINEO_DATA_DIR").and(engine::env::var("GRAINEO_SIDEBAR_SCROLL").ok()).and_then(|v| v.parse::<f32>().ok()).filter(|_| now < 8.0);
-        let env = Env { base: &base, layout: l, before: &before, unprintable, listed: listed.as_deref(), installed: &installed, reveal, reveal_open, page_size: foot_info.page_size.clone() };
+        let env = Env { base: &base, layout: l, before: &before, unprintable, listed: listed.as_deref(), installed: &installed, reveal, reveal_open, page_size: foot_info.page_size.clone(), chapters: self.lib.shows_chapters() };
         let mut foot_out = FootOut::default();
         let mut foot = |ui: &mut egui::Ui| draw_foot(ui, &foot_info, &mut foot_out);
         let mut pass = Pass { app: self, asked: Asked::default() };
@@ -312,9 +314,17 @@ impl App {
             self.print_room.t.margins_mm = base.margins_mm;
         }
         // Raster
-        let options = PartOptions { modified: self.print_room.t.grid != base.grid, ..Default::default() };
-        if parts.part(ui, "grid", "Raster", options, |ui| grid_rows(ui, &mut self.print_room.t)) {
+        let t = &self.print_room.t;
+        let options = PartOptions { modified: t.grid != base.grid || (e.chapters && t.page.chapters != base.page.chapters), ..Default::default() };
+        let rows = |ui: &mut egui::Ui| {
+            grid_rows(ui, &mut self.print_room.t);
+            if e.chapters {
+                chapter_row(ui, &mut self.print_room.t);
+            }
+        };
+        if parts.part(ui, "grid", "Raster", options, rows) {
             self.print_room.t.grid = base.grid;
+            self.print_room.t.page.chapters = base.page.chapters;
         }
         // Blatt
         let page = &self.print_room.t.page;
@@ -731,6 +741,20 @@ fn grid_rows(ui: &mut egui::Ui, t: &mut Template) {
         ui.label("×");
         mm_field(ui, &mut t.grid.gap_mm[0], 0.0..=100.0);
     });
+}
+
+/// Part Raster, only for a collection with chapters: how a chapter begins on the paper. Locked while photos are fixed to
+/// cells by hand (that arrangement wins, `print::layout_fixed`).
+fn chapter_row(ui: &mut egui::Ui, t: &mut Template) {
+    let by_hand = !t.cells.is_empty() && !t.image.repeat_one_per_page;
+    let r = ui.add_enabled_ui(!by_hand, |ui| {
+        let options = [(ChapterMode::Off, "Aus"), (ChapterMode::Heading, "Überschriften"), (ChapterMode::NewPage, "Neue Seite")];
+        lr::labeled_segmented(ui, "Kapitel", &mut t.page.chapters, &options, lr::SegRow { pad: 8.0, ..lr::SegRow::DEFAULT });
+    });
+    if by_hand {
+        let r = ui.interact(r.response.rect, ui.scope_id().with("print-chapters-locked"), egui::Sense::hover());
+        lr::hover_tip(ui, &r, crate::tr("Fotos sind Zellen fest zugeordnet"));
+    }
 }
 
 /// Part Mehr of the tab Layout: the cell size.

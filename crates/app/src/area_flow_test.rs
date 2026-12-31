@@ -253,6 +253,29 @@ fn the_selection_has_one_holder_per_area() {
     assert_eq!(r.a.chosen_entries().len(), 4);
 }
 
+/// "Markierte auswählen" takes the picked photos of the view and drops every other; without any it changes nothing.
+#[test]
+fn select_picked_takes_the_flagged_ones_only() {
+    let (mut r, _lock) = Rig::new(4, "picked");
+    let ctx = r.ctx.clone();
+    let ids: Vec<i64> = r.a.entries.iter().map(|e| e.image).collect();
+    r.a.lib.set_selection(ids[0], &[ids[0]]);
+    assert!(!r.a.shows_picked());
+    let before = r.a.lib.selection();
+    r.a.run_cmd(Cmd::SelectPicked, &ctx);
+    assert_eq!(r.a.lib.selection(), before);
+    r.a.lib.rate_images(&[ids[1], ids[3]], None, Some(1), None);
+    r.a.lib.rate_images(&[ids[2]], None, Some(-1), None);
+    assert!(r.a.shows_picked());
+    r.a.run_cmd(Cmd::SelectPicked, &ctx);
+    let mut chosen = r.a.lib.selection();
+    chosen.sort_unstable();
+    let mut picked = vec![ids[1], ids[3]];
+    picked.sort_unstable();
+    assert_eq!(chosen, picked);
+    assert_eq!(policy(Area::Print, Cmd::SelectPicked), Policy::Blocked);
+}
+
 /// ⌘Z in Print does nothing (nothing visible there to undo).
 #[test]
 fn undo_in_print_is_refused() {

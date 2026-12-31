@@ -93,6 +93,39 @@ pub fn park(ctx: &egui::Context) {
 #[cfg(target_family = "wasm")]
 pub fn park(_ctx: &eframe::egui::Context) {}
 
+/// The second window (`second_window.rs`) in a run with the hook: also without focus, below everything, and only a
+/// corner of it on the main screen – the bottom left one, the main window has the right. Without the hook unchanged.
+#[cfg(not(target_family = "wasm"))]
+pub fn second(viewport: egui::ViewportBuilder) -> egui::ViewportBuilder {
+    if !active() {
+        return viewport;
+    }
+    let width = viewport.inner_size.map_or(0.0, |s| s.x);
+    let v = apply(viewport, None, 0);
+    match main_screen_visible() {
+        Some(r) => v.with_position([r.min.x - width + VISIBLE[0], r.max.y - VISIBLE[1]]),
+        None => v,
+    }
+}
+
+#[cfg(target_family = "wasm")]
+pub fn second(viewport: eframe::egui::ViewportBuilder) -> eframe::egui::ViewportBuilder {
+    viewport
+}
+
+/// [`park`] for another window, opened at `since`: keeps it at `target` for its first seconds.
+pub fn park_other(ctx: &eframe::egui::Context, id: eframe::egui::ViewportId, target: Option<eframe::egui::Pos2>, since: f64) {
+    let Some(target) = target.filter(|_| active()) else { return };
+    let (now, at) = ctx.input(|i| (i.time, i.raw.viewports.get(&id).and_then(|v| v.outer_rect)));
+    if now - since > 4.0 {
+        return;
+    }
+    ctx.request_repaint_after(std::time::Duration::from_millis(100));
+    if at.is_some_and(|r| (r.min - target).length() >= 1.0) {
+        ctx.send_viewport_cmd_to(id, eframe::egui::ViewportCommand::OuterPosition(target));
+    }
+}
+
 /// The window options with the hook applied (pure, tested). `screen`: the visible area of the main screen in points
 /// (top-left origin); `None` leaves the place to the system. `slot`: how many corner widths further left the window
 /// sits (parallel test windows, 0 = the corner itself).

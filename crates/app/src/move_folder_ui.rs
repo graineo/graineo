@@ -130,6 +130,7 @@ pub fn resume_at_start() {
     }
     let open = library::relocate::journals().into_iter().any(|v| {
         (v.kind == move_folder::KIND && matches!(v.status.as_str(), "running" | "planned" | "rolling_back" | "cleanup"))
+            || (v.kind == library::batch_rename::KIND && library::batch_rename::is_open(&v.status))
             || (v.kind.is_empty() && matches!(v.status.as_str(), "running" | "planned" | "rolling_back" | "undoing"))
     });
     if !open {

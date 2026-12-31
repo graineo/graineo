@@ -6,6 +6,7 @@
 //! the image files all get exactly the same pixels. Nothing here knows the interface or the development of a
 //! photo; the app hands in the developed photos as 16-bit images already encoded in the page's colour space.
 
+pub mod chapters;
 pub mod icc;
 pub mod layout;
 pub mod output;

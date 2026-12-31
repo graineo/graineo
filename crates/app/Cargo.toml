@@ -34,6 +34,7 @@ raw = { path = "../raw" }
 rawdev = { path = "../rawdev", default-features = false, features = ["library"] }
 gainmap = { path = "../gainmap" }
 hdr = { path = "../hdr" }
+focus = { path = "../focus" }
 # own lens profiles: storage, assignment rules, exchange
 lensprof = { path = "../lensprof" }
 # sensor view for Bayer/X-Trans (analyses on the mosaic)
@@ -52,6 +53,8 @@ remote = { path = "../remote", optional = true }
 bytemuck = "1.25"
 half = { version = "2", features = ["bytemuck", "serde"] }
 eframe = "0.37"
+# the list of graphics adapters at the start (graphics_missing.rs)
+pollster = "0.4"
 egui = { version = "0.37", features = ["serde"] }
 # GRAINEO_WAKE_TRACE: eframe's own trace lines into the log (wake_trace.rs); already in the tree via eframe
 log = "0.4"
@@ -69,23 +72,24 @@ unic-langid = "0.9"
 muda = "0.17"
 raw-window-handle = "0.6"
 objc2 = "0.6"
-# activation policy of the test hook GRAINEO_BACKGROUND_WINDOW (background_window.rs); same winit as eframe's
-winit = { version = "0.30", default-features = false }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSObject", "NSArray", "NSString", "NSError", "NSURL", "NSData", "NSDate", "NSDictionary", "NSProgress", "NSValue"] }
 # Apple Photos (PhotoKit): completion blocks
 block2 = "0.6"
 objc2-quartz-core = { version = "0.3", default-features = false, features = ["std", "CALayer", "CAMetalLayer", "objc2-core-graphics", "objc2-core-foundation"] }
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes"] }
-objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGColorSpace", "CGImage"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGColorSpace", "CGDirectDisplay", "CGError", "CGImage"] }
 
 # system trash (crate::system::trash); none in the browser build
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
+# the app's windows and the monitors (native_window.rs, external_screen.rs), activation policy of the test hook
+# GRAINEO_BACKGROUND_WINDOW (background_window.rs); same winit as eframe's
+winit = { version = "0.30", default-features = false }
 trash = "5"
 
 # Windows: menu bar on the window (HWND); preferred UI languages of the user (i18n/locale.rs)
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6"
-windows-sys = { version = "0.61", features = ["Win32_Globalization", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_Foundation", "Win32_UI_Shell", "Win32_Graphics_Gdi", "Win32_UI_ColorSystem"] }
+windows-sys = { version = "0.61", features = ["Win32_Globalization", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_Foundation", "Win32_UI_Shell", "Win32_Graphics_Gdi", "Win32_UI_ColorSystem", "Win32_Devices_Display"] }
 
 # Linux: monitor profile (display_profile.rs) – X11 root property, colord over D-Bus; both already in the tree via winit/accesskit
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]

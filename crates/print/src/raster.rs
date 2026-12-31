@@ -322,7 +322,7 @@ mod tests {
 
     fn page(name: &str, photos: &[(usize, usize)], ppi: f64) -> (Layout, PageRaster) {
         let t = builtin().into_iter().find(|t| t.name == name).unwrap();
-        let specs: Vec<PhotoSpec> = photos.iter().enumerate().map(|(i, &(w, h))| PhotoSpec { width: w as u32, height: h as u32, caption: format!("photo-{i}.jpg"), offset: [0.0; 2] }).collect();
+        let specs: Vec<PhotoSpec> = photos.iter().enumerate().map(|(i, &(w, h))| PhotoSpec { width: w as u32, height: h as u32, caption: format!("photo-{i}.jpg"), offset: [0.0; 2], chapter: None }).collect();
         let l = layout(&t, &specs, None, "2026-11-17 · test");
         let sources: Vec<Image16> = photos.iter().enumerate().map(|(i, &(w, h))| gradient(w, h, 1000 * i as u16)).collect();
         let cells = targets(&l, 0, ppi)
@@ -389,7 +389,7 @@ mod tests {
         t.image.stroke.on = true;
         t.page.photo_info.mode = crate::template::InfoMode::Filename;
         t.page.page_numbers = true;
-        let specs: Vec<PhotoSpec> = (0..4).map(|i| PhotoSpec { width: 300, height: 200, caption: format!("IMG_000{i}.CR3"), offset: [0.0; 2] }).collect();
+        let specs: Vec<PhotoSpec> = (0..4).map(|i| PhotoSpec { width: 300, height: 200, caption: format!("IMG_000{i}.CR3"), offset: [0.0; 2], chapter: None }).collect();
         let l = layout(&t, &specs, None, "");
         let ppi = 150.0;
         let r = PageRaster::new(&l, 0, ppi, Vec::new());
@@ -428,7 +428,7 @@ mod tests {
 
     #[test]
     fn page_size_is_checked_before_anything_is_allocated() {
-        let photos = vec![PhotoSpec { width: 6000, height: 4000, caption: String::new(), offset: [0.0; 2] }];
+        let photos = vec![PhotoSpec { width: 6000, height: 4000, caption: String::new(), offset: [0.0; 2], chapter: None }];
         let mut t = builtin().into_iter().find(|t| t.name == "4 Fotos, A4").unwrap();
         let l = layout(&t, &photos, None, "");
         assert_eq!(check_size(&l, 300.0), Ok(()));

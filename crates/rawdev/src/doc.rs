@@ -8,6 +8,7 @@
 //! - Full resolution (demosaic RCD/Markesteijn, capture sharpening) only when zooming and
 //!   exporting ([`RawDoc::full_stage`]); [`RawDoc::release_memory`] releases it when switching images.
 
+use pools::compute_path;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
@@ -747,7 +748,7 @@ pub fn is_editable(p: &Path) -> bool {
 
 /// Info for a finished image: linear sRGB as "camera RGB" (matrix XYZ → sRGB, white balance
 /// neutral), so that the same chain (white balance by the DNG method, working space) applies.
-fn info_for_image(path: &Path, w: usize, h: usize, o: u32) -> raw::Info {
+pub(crate) fn info_for_image(path: &Path, w: usize, h: usize, o: u32) -> raw::Info {
     let e = crate::host::get().image_properties(path).unwrap_or_default();
     let xyz_srgb = color::inv(&color::srgb_to_xyz_d65()).expect("sRGB");
     let format = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_uppercase();
@@ -1088,9 +1089,12 @@ impl RawDoc {
 
     /// Open a merged photo ([`crate::merged`]): the reference RAW for camera, colour, looks and lens; the pixels from the
     /// merge (cache, computed again from the sources when the cache is gone).
-    fn open_merged(path: &Path, src: crate::merged::MergedSource, keep_going: &dyn Fn() -> bool) -> Result<Option<RawDoc>, String> {
+    pub fn open_merged(path: &Path, src: crate::merged::MergedSource, keep_going: &dyn Fn() -> bool) -> Result<Option<RawDoc>, String> {
         let reference = src.reference();
         let cached = crate::merged::read_meta(&src.key).and_then(|m| Some((m, crate::merged::read_preview(&src.key)?)));
+        if cached.is_some() {
+            crate::merged::used(&src);
+        }
         // the reference as an ordinary RAW: camera data, white balance, looks, lens. When it is not there (the source
         // was deleted, its drive is not connected) a result in the cache still opens, with the camera data stored
         // beside it – the finished picture does not depend on its sources.
@@ -1099,6 +1103,8 @@ impl RawDoc {
         } else if crate::foveon_frames::is_foveon(&reference) {
             // Foveon: the reference's camera data and colour; its pixels never stand in (they are not developed here)
             Self::foveon_reference(&reference).map(Some)
+        } else if src.focus.is_some() && is_image(&reference) {
+            Self::finished_reference(&reference).map(Some)
         } else {
             Self::open_engine(&reference, &Settings::default(), false, keep_going)
         };
@@ -1110,16 +1116,17 @@ impl RawDoc {
                 None => return Err(e),
             },
         };
-        if doc.apple.is_some() || doc.finished {
+        if doc.apple.is_some() || doc.finished && src.focus.is_none() {
             return Err("HDR: Referenzbild nicht als Mosaik lesbar".into());
         }
+        let label = merged_label(&src);
         let Some((meta, pv)) = cached else {
             // not computed yet (a merge just started, or the cache is gone): the reference stands in, never a wait here;
             // the app computes the merge and puts it in place (`hdr_live.rs`)
-            let meta = crate::merged::Meta { summary: hdr::Summary { reference: crate::merged::reference_index(src.settings.reference, || None, src.sources.len()), ev: Vec::new(), shift: Vec::new(), warnings: Vec::new() }, headroom: 1.0, algo: hdr::ALGO_VERSION, pattern: [[1; 6]; 6], base: None };
+            let meta = crate::merged::Meta { summary: hdr::Summary { reference: crate::merged::reference_index(src.settings.reference, || None, src.sources.len()), ev: Vec::new(), shift: Vec::new(), warnings: Vec::new() }, headroom: 1.0, algo: hdr::ALGO_VERSION, pattern: [[1; 6]; 6], base: None, focus: None };
             doc.path = path.to_path_buf();
             doc.logical_path = path.to_path_buf();
-            doc.summary = merged_summary(&doc.summary, src.sources.len());
+            doc.summary = merged_summary(label, &doc.summary, src.sources.len());
             if doc.preview.w == 0 || doc.preview.h == 0 {
                 // Foveon reference: no pixels of its own. A small neutral grey frame with the photo's aspect stands in
                 // until the merge arrives (an empty stage would break the preview, histograms and tone map).
@@ -1135,15 +1142,28 @@ impl RawDoc {
             // (kept beside the result for the day the reference is gone)
             crate::merged::write_camera(&src.key, &doc.camera_data());
         }
+        doc.full_size = meta.size().unwrap_or(doc.full_size);
+        // (a finished picture is opened with its pixels, those of the reference)
+        (doc.full, doc.encoded) = (Mutex::new(None), None);
         let profile = crate::merged::profile(&meta, &doc.info, pv.noise, pv.w, doc.full_size[0]);
         let wb = doc.info.wb.unwrap_or([1.0; 3]);
-        doc.auto_neutral = auto_neutral(&pv.px, wb).unwrap_or(doc.auto_neutral);
+        if !doc.finished {
+            doc.auto_neutral = auto_neutral(&pv.px, wb).unwrap_or(doc.auto_neutral);
+        }
         doc.preview = Arc::new(Stage::new(pv.px, pv.w, pv.h, Some(profile)));
         doc.path = path.to_path_buf();
         doc.logical_path = path.to_path_buf();
-        doc.summary = merged_summary(&doc.summary, src.sources.len());
+        doc.summary = merged_summary(label, &doc.summary, src.sources.len());
         doc.merged = Some(Arc::new(Merged { source: src, meta, pending: false, offline, asked: Default::default() }));
         Ok(Some(doc))
+    }
+
+    /// The reference of a stack of finished pictures: opened as such, but its gain map belongs to it alone.
+    fn finished_reference(reference: &Path) -> Result<RawDoc, String> {
+        let mut doc = Self::open_image(reference, true)?;
+        doc.hdr = SourceHdr::default();
+        doc.above_white = false;
+        Ok(doc)
     }
 
     /// The reference of a Foveon merge (X3F): camera data and colour as the general path reads them
@@ -1266,6 +1286,7 @@ impl RawDoc {
     /// pixels are set by the caller.
     fn from_camera(c: CameraData, reference: &Path) -> RawDoc {
         let region = |r: [usize; 4]| raw::Region { x: r[0], y: r[1], w: r[2], h: r[3] };
+        let finished = is_image(reference);
         let foveon = c.format == "X3F";
         let info = raw::Info {
             format: c.format,
@@ -1277,7 +1298,7 @@ impl RawDoc {
             channels: c.channels,
             bits: c.bits,
             // a Foveon reference (X3F) has no mosaic: three layers per pixel
-            sensor: if foveon {
+            sensor: if foveon || finished {
                 raw::Sensor::Linear
             } else if c.xtrans {
                 raw::Sensor::XTrans
@@ -1337,7 +1358,7 @@ impl RawDoc {
             std_look,
             info_rows: c.info_rows,
             summary: c.summary,
-            finished: false,
+            finished,
             hdr: SourceHdr::default(),
             above_white: false,
             file: Mutex::new(None),
@@ -1368,8 +1389,9 @@ impl RawDoc {
     /// `preview`: `None` keeps the preview of this document (only the full resolution is new).
     pub fn with_merged(&self, preview: Option<&hdr::Merged>, full: Option<&hdr::Merged>, source: crate::merged::MergedSource, meta: crate::merged::Meta) -> RawDoc {
         let wb = self.info.wb.unwrap_or([1.0; 3]);
+        let full_size = meta.size().unwrap_or(self.full_size);
         let stage = preview.map(|p| {
-            let prof = crate::merged::profile(&meta, &self.info, p.noise, p.w, self.full_size[0]);
+            let prof = crate::merged::profile(&meta, &self.info, p.noise, p.w, full_size[0]);
             Arc::new(Stage::new(p.px.clone(), p.w, p.h, Some(prof)))
         });
         let full = full.map(|f| {
@@ -1381,7 +1403,7 @@ impl RawDoc {
             logical_path: self.logical_path.clone(),
             info: self.info.clone(),
             orientation: self.orientation,
-            full_size: self.full_size,
+            full_size,
             preview: stage.unwrap_or_else(|| self.preview.clone()),
             picture_style: self.picture_style.clone(),
             auto_look: self.auto_look.clone(),
@@ -1395,7 +1417,7 @@ impl RawDoc {
             cam_xyz_shot: self.cam_xyz_shot,
             std_look: self.std_look.clone(),
             info_rows: self.info_rows.clone(),
-            summary: merged_summary(&self.summary, source.sources.len()),
+            summary: merged_summary(merged_label(&source), &self.summary, source.sources.len()),
             finished: self.finished,
             hdr: SourceHdr::default(),
             above_white: self.above_white,
@@ -1615,14 +1637,20 @@ impl RawDoc {
         }
         let res = key.lens.and_then(|(d, v, ca)| {
             let o = LensOptions { distortion: d as f32 / 100.0, vignette: v as f32 / 100.0, lateral_ca: ca, backup_enabled: false, pinned: pin_text(key.pin), manual: key.manual.map(|v| v as f32), ..Default::default() };
+            // a focus stack may show a part of the picture the lens drew
+            let part = self.merged.as_ref().and_then(|m| m.meta.focus.as_ref()).and_then(|f| f.part());
+            let [w, h] = part.map_or(self.full_size, |p| p.0);
             // (a merged photo whose reference file is gone: the lens data of the file is not there, lensfun stands in)
-            if self.finished || self.apple.is_some() || self.merged.as_ref().is_some_and(|m| m.offline) {
+            let k = if self.finished || self.apple.is_some() || self.merged.as_ref().is_some_and(|m| m.offline) {
                 let i = &self.info;
-                return raw::lens::lensfun_img(&i.maker, &i.model, i.exif.lens.as_deref(), i.exif.focal_length, i.exif.aperture, self.full_size[0], self.full_size[1], &o).map(|k| Arc::new(k.0));
-            }
-            let g = self.file_or_reopen()?;
-            let k = g.as_ref()?.lens_correction(self.full_size[0], self.full_size[1], &o)?;
-            Some(Arc::new(k))
+                raw::lens::lensfun_img(&i.maker, &i.model, i.exif.lens.as_deref(), i.exif.focal_length, i.exif.aperture, w, h, &o)?.0
+            } else {
+                self.file_or_reopen()?.as_ref()?.lens_correction(w, h, &o)?
+            };
+            Some(Arc::new(match part {
+                Some((_, r)) => k.part(r),
+                None => k,
+            }))
         });
         let source = res.as_ref().and_then(|k| k.geometry.as_ref().or(k.vignette.as_ref()).map(|t| t.kind.short()));
         *g = Some((key, res.clone(), source));
@@ -1816,6 +1844,12 @@ impl RawDoc {
             None => base.px.clone(),
         };
         lap_time("kopieren");
+        let work = (!card && (profile.is_some() || sharpen)) || key.lens.is_some();
+        let _step = work.then(|| {
+            use compute_path::Cause::Planned;
+            let cause = if !full { Some(Planned("fitted view")) } else if card { Some(Planned("lens correction of a picture too large for the card")) } else { None };
+            compute_path::on_processor(pools::Stage::RawDetail, cause)
+        });
         if let Some(p) = profile.as_ref().filter(|_| !card) {
             let _t = crate::timings::Stage::new(if full { "CPU Rauschminderung" } else { "CPU Rauschminderung (Vorschau)" });
             if banded {
@@ -2111,9 +2145,10 @@ impl RawDoc {
         // (December 2026): X100 12 MP 115 → 88 ms, GFX 50S II 51 MP 465–771 → 318–346 ms. The GPU RCD runs where
         // its result stays on the card (the mosaic path of `full_developed`).
         let gpu_demosaic = pools::exec::stage(pools::Stage::RawDemosaic) && crate::gpu::gpu().is_some();
+        let on_card = std::sync::atomic::AtomicBool::new(false);
         let hook = |m: &[f32], w: usize, h: usize, pat: [[u8; 6]; 6], d: Demosaic| -> Option<Vec<[f32; 3]>> {
             match d {
-                Demosaic::Markesteijn3 if gpu_demosaic => crate::gpu::xtrans::markesteijn(m, w, h, pat),
+                Demosaic::Markesteijn3 if gpu_demosaic => crate::gpu::xtrans::markesteijn(m, w, h, pat).inspect(|_| on_card.store(true, std::sync::atomic::Ordering::Relaxed)),
                 _ => None,
             }
         };
@@ -2126,6 +2161,7 @@ impl RawDoc {
         for (n, t) in &b.timings {
             crate::timings::lap(&format!("CPU {n}"), *t);
         }
+        self.note_demosaic(&b.timings, on_card.into_inner());
         let st = Arc::new(Stage::new(b.px, b.width, b.height, b.profile));
         *self.full.lock().unwrap() = Some(st.clone());
         Ok(st)
@@ -2176,6 +2212,21 @@ impl RawDoc {
         Ok(st)
     }
 
+    /// The demosaic of a full-resolution base in the list of computing steps, from the `timings` of the base: X-Trans only
+    /// when the card did not take it (the card counts its own), Bayer always (see [`Self::full_base`]).
+    fn note_demosaic(&self, timings: &[(&'static str, std::time::Duration)], on_card: bool) {
+        let stage = pools::Stage::RawDemosaic;
+        let cause = match self.info.sensor {
+            raw::Sensor::Bayer => compute_path::Cause::Planned("Bayer: the way back costs more than the card saves"),
+            raw::Sensor::XTrans if on_card => return,
+            raw::Sensor::XTrans => compute_path::cause(stage),
+            _ => return,
+        };
+        if let Some((_, t)) = timings.iter().find(|(n, _)| n.contains("emosa")) {
+            compute_path::ran(stage, Some(cause), *t);
+        }
+    }
+
     /// Full-resolution base with the highlight reconstruction for large blown areas (cached like [`RawDoc::full_base`]).
     fn seg_full(&self) -> Result<Arc<Stage>, String> {
         if let Some(st) = self.seg.full.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
@@ -2184,9 +2235,10 @@ impl RawDoc {
         let g = self.file_or_reopen().ok_or("Datei")?;
         let f = g.as_ref().ok_or("Datei nicht lesbar")?;
         let gpu_demosaic = pools::exec::stage(pools::Stage::RawDemosaic) && crate::gpu::gpu().is_some();
+        let on_card = std::sync::atomic::AtomicBool::new(false);
         let hook = |m: &[f32], w: usize, h: usize, pat: [[u8; 6]; 6], d: Demosaic| -> Option<Vec<[f32; 3]>> {
             if gpu_demosaic && d == Demosaic::Markesteijn3 {
-                crate::gpu::xtrans::markesteijn(m, w, h, pat)
+                crate::gpu::xtrans::markesteijn(m, w, h, pat).inspect(|_| on_card.store(true, std::sync::atomic::Ordering::Relaxed))
             } else {
                 None
             }
@@ -2587,7 +2639,7 @@ impl RawDoc {
 
     /// [`Self::render_region_gpu`] with a film: scene of the crop, film and look on the card.
     fn film_region_gpu(&self, s: &Settings, se: &Settings, region: [usize; 4], st: Option<&Stage>) -> Option<Rgb16> {
-        if !self.film_on_card(se, true) || std::env::var("GRAINEO_RAW_REGION_CARD").as_deref() == Ok("0") {
+        if std::env::var("GRAINEO_RAW_REGION_CARD").as_deref() == Ok("0") {
             return None;
         }
         let resident = self.full_resident(self.detail_key(s));
@@ -2598,6 +2650,9 @@ impl RawDoc {
         };
         // the same rectangle for the scene and the output without film (whose own margin would be smaller)
         let ([x, y, w, h], ext) = Self::region_extent(se, full, region);
+        if !self.film_on_card(se, ext[2] * ext[3], true) {
+            return None;
+        }
         let output = |s: &Settings, kind| {
             let od = self.region_out_data(s, full, kind, true)?;
             match (&resident, st) {
@@ -2665,7 +2720,7 @@ impl RawDoc {
         let se = &*eff;
         let geo = self.full_geo(se, st.w, st.h);
         let kind = if se.film.is_active() { crate::gpu::OutKind::Scene } else { crate::gpu::OutKind::Encoded };
-        let film_card = self.film_on_card(se, crate::render::full_resolution(geo));
+        let film_card = self.film_on_card(se, st.w * st.h, crate::render::full_resolution(geo));
         let mut developed = self.stage_developed(st, se, kind, film_card || self.look_on_card(se))?;
         if film_card {
             if let crate::gpu::Developed::Card(scene) = developed {
@@ -2742,12 +2797,12 @@ impl RawDoc {
 
     /// Can the film run on the scene on the card, with everything between output and look ([`develop::film::on_card`])?
     /// Not with the steps only the processor has: the texture of process 1 and the X-Trans false colours after the film.
-    fn film_on_card(&self, se: &Settings, full_resolution: bool) -> bool {
+    fn film_on_card(&self, se: &Settings, pixels: usize, full_resolution: bool) -> bool {
         let texture = se.raw.texture != 0.0 && !develop::process::modern(se);
         !texture
             && self.false_color_strength(se, full_resolution).is_none()
             && self.gpu_output_possible()
-            && develop::film::on_card::possible(&se.film)
+            && develop::film::on_card::possible(&se.film, pixels)
             && std::env::var("GRAINEO_RAW_LOOK_CARD").as_deref() != Ok("0")
     }
 
@@ -2770,7 +2825,6 @@ impl RawDoc {
         drop((film, base));
         let done = develop::look::apply_on_card(&image, se, geo, tail)?;
         crate::timings::lap("Ausgabe: Film und Look-Kette auf der Karte", t.elapsed());
-        // the film chain is only submitted, its errors show up by the time the picture is read back
         (pools::gpu_errors() == errors).then_some(done)
     }
 
@@ -2836,7 +2890,7 @@ impl RawDoc {
             return Ok(None);
         }
         let kind = if se.film.is_active() { crate::gpu::OutKind::Scene } else { crate::gpu::OutKind::Encoded };
-        let Some((developed, w, h)) = self.full_developed(s, se, kind, self.look_on_card(se) || self.film_on_card(se, true))? else { return Ok(None) };
+        let Some((developed, w, h)) = self.full_developed(s, se, kind, self.look_on_card(se) || self.film_on_card(se, self.full_size[0] * self.full_size[1], true))? else { return Ok(None) };
         let geo = self.full_geo(se, w, h);
         Ok(self.finish_fused(se, developed, w, h, geo, tail))
     }
@@ -3092,6 +3146,10 @@ impl RawDoc {
     /// Automatic tone of a merged photo with linear output ([`hdr_auto_values`] at `strength`):
     /// `[exposure, highlights, shadows, whites, blacks]`, measured with the base exposure the photo is rendered with.
     pub fn auto_tone_hdr(&self, s: &Settings, strength: f32) -> Option<[f32; 5]> {
+        // (a focus stack has the range of its frames)
+        if self.merged.as_ref().is_some_and(|m| m.source.focus.is_some()) {
+            return None;
+        }
         let lum = self.lum();
         let g = self.base_ev_for(s).exp2();
         let mut y: Vec<f32> = self.preview.px.iter().step_by(7).map(|p| (lum[0] * p[0] + lum[1] * p[1] + lum[2] * p[2]) * g).collect();
@@ -3269,20 +3327,26 @@ fn lens_grid_step() -> usize {
     std::env::var("GRAINEO_LENS_GRID").ok().and_then(|v| v.parse().ok()).filter(|v| *v >= 1).unwrap_or(8)
 }
 
+/// What a merged photo is called in its summary line.
+fn merged_label(src: &crate::merged::MergedSource) -> &'static str {
+    if src.focus.is_some() { "Fokus" } else { "HDR" }
+}
+
 /// The summary line of a merged photo: "HDR · <frames> · <summary of the reference>". An existing "HDR · n · " prefix
-/// is replaced (before: after a frame was left out the line still said "HDR · 7").
-fn merged_summary(summary: &str, frames: usize) -> String {
-    let rest = summary.strip_prefix("HDR · ").and_then(|s| s.split_once(" · ")).filter(|(n, _)| n.parse::<usize>().is_ok()).map_or(summary, |(_, r)| r);
-    format!("HDR · {frames} · {rest}")
+/// is replaced (QA 1.5.0-test.5: after a frame was left out the line still said "HDR · 7").
+fn merged_summary(label: &str, summary: &str, frames: usize) -> String {
+    let rest = summary.strip_prefix(label).and_then(|s| s.strip_prefix(" · ")).and_then(|s| s.split_once(" · ")).filter(|(n, _)| n.parse::<usize>().is_ok()).map_or(summary, |(_, r)| r);
+    format!("{label} · {frames} · {rest}")
 }
 
 #[cfg(test)]
 mod merged_summary_tests {
     #[test]
     fn frame_count_follows_the_sources() {
-        assert_eq!(super::merged_summary("1/20 s · f/18", 7), "HDR · 7 · 1/20 s · f/18");
-        assert_eq!(super::merged_summary("HDR · 7 · 1/20 s · f/18", 6), "HDR · 6 · 1/20 s · f/18");
-        assert_eq!(super::merged_summary("", 3), "HDR · 3 · ");
+        assert_eq!(super::merged_summary("HDR", "1/20 s · f/18", 7), "HDR · 7 · 1/20 s · f/18");
+        assert_eq!(super::merged_summary("HDR", "HDR · 7 · 1/20 s · f/18", 6), "HDR · 6 · 1/20 s · f/18");
+        assert_eq!(super::merged_summary("HDR", "", 3), "HDR · 3 · ");
+        assert_eq!(super::merged_summary("Fokus", "Fokus · 40 · f/8", 38), "Fokus · 38 · f/8");
     }
 }
 

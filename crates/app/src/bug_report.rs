@@ -324,8 +324,15 @@ fn system_info() -> Vec<(String, String)> {
     #[cfg(not(any(target_os = "macos", windows)))]
     let _ = out;
     v.push(("GPU".into(), gpu_line()));
+    v.push(("On the processor".into(), processor_steps()));
     v.push(("Language".into(), format!("{:?}", crate::menu::i18n::language())));
     v
+}
+
+/// The computing steps the processor took over in this session although the card was meant to, with the reasons.
+fn processor_steps() -> String {
+    let steps: Vec<String> = pools::compute_path::all().iter().filter(|s| s.way == pools::compute_path::Way::Evaded).map(|s| s.line()).collect();
+    if steps.is_empty() { "only what is planned there".into() } else { steps.join("; ") }
 }
 
 /// The state of the graphics card for the report: why it is off, or its state from the card's own book

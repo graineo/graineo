@@ -110,6 +110,9 @@ pub static SECTIONS: &[SectionDef] = &[
     s("info", "rating", "Bewertung"),
     // only for a RAW+JPEG pair (library_pair_view.rs)
     s("info", "pair", "Paar"),
+    // only for a frame of a merged photo, and for a merged photo (library_merge_marks.rs)
+    s("info", "part_of", "Teil von"),
+    s("info", "merged", "Zusammengefügt"),
     s("info", "metadata", "Metadaten"),
     c("info", "capture_details", "Aufnahmedetails"),
     s("info", "ai", "KI"),
@@ -354,6 +357,8 @@ mod tests {
             "Verlauf" => "history",
             "Bewertung" => "rating",
             "Paar" => "pair",
+            "Teil von" => "part_of",
+            "Zusammengefügt" => "merged",
             "Metadaten" => "metadata",
             "Aufnahmedetails" => "capture_details",
             "KI" => "ai",

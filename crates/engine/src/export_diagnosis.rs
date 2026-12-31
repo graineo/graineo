@@ -82,6 +82,9 @@ impl Photo {
         let outcome = self.outcome.clone().unwrap_or_else(|| self.watch.finish());
         let total = self.started.elapsed();
         log(line(&self, ok, bytes, total, &outcome));
+        for step in outcome.steps.iter().filter(|s| s.way != pools::compute_path::Way::Card) {
+            log(format!("export step photo={}/{} {}", self.index, self.total, step.line()));
+        }
         batch.add(ok, total, &outcome);
     }
 }

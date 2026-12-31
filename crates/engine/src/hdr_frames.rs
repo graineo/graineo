@@ -22,8 +22,8 @@ pub fn as_shot(px: &[[f32; 3]], k: f32) -> Vec<[f32; 3]> {
             let m = v[0].max(v[1]).max(v[2]);
             let t = ((v[1] - 0.85) / 0.12).clamp(0.0, 1.0);
             let t = t * t * (3.0 - 2.0 * t);
-            // (not a number: the frame does not cover the place)
-            v.map(|c| if c.is_finite() { c + t * (m - c) } else { 1.0 })
+            // (not a number: the frame does not cover the place; there is nothing)
+            v.map(|c| if c.is_finite() { c + t * (m - c) } else { 0.0 })
         })
         .collect()
 }
@@ -76,6 +76,12 @@ pub fn frame_pictures(doc: &rawdev::RawDoc, base_key: &str, n: usize, crop: Opti
         })
         .collect();
     Some((meta.preview, images))
+}
+
+/// The engine's part of `Job::MergeOrigin`: which frame each place of the merge `base_key` comes from.
+pub fn origin(doc: &rawdev::RawDoc, base_key: &str) -> Option<hdr::origin::Origin> {
+    let src = rawdev::merged::of_base(&doc.merged.as_ref()?.source, base_key)?;
+    rawdev::merged::origin(&src).map(|o| (*o).clone())
 }
 
 /// The engine's part of `Job::MergePeek`: frame `i` of the merge `base_key` (of `n` frames) as shot, developed with

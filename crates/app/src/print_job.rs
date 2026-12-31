@@ -472,7 +472,7 @@ mod tests {
             .map(|(n, (w, h))| {
                 let path = dir.join(format!("photo{n}.png"));
                 image::RgbImage::from_fn(w, h, |x, y| image::Rgb([(x * 255 / w) as u8, (y * 255 / h) as u8, 60 + 60 * n as u8])).save(&path).unwrap();
-                JobPhoto { path, settings: Settings::default(), image: 0, name: format!("photo{n}.png"), spec: PhotoSpec { width: w, height: h, caption: format!("photo{n}.png"), offset: [0.0; 2] }, preview_key: None }
+                JobPhoto { path, settings: Settings::default(), image: 0, name: format!("photo{n}.png"), spec: PhotoSpec { width: w, height: h, caption: format!("photo{n}.png"), offset: [0.0; 2], chapter: None }, preview_key: None }
             })
             .collect()
     }
@@ -596,7 +596,7 @@ mod tests {
         t.job.output = Output::Tiff;
         t.job.sharpen.amount = print::template::SharpenAmount::Off;
         t.job.color.space = PageSpace::Srgb;
-        let p = JobPhoto { path, settings: Settings::default(), image: 0, name: "square".into(), spec: PhotoSpec { width: 1000, height: 1000, caption: String::new(), offset: [0.0; 2] }, preview_key: None };
+        let p = JobPhoto { path, settings: Settings::default(), image: 0, name: "square".into(), spec: PhotoSpec { width: 1000, height: 1000, caption: String::new(), offset: [0.0; 2], chapter: None }, preview_key: None };
         let out = dir.join("mm.tif");
         run(Request { template: t, photos: vec![p], unprintable: None, page_info: String::new(), destination: Destination::File(out.clone()), previews: None, fixed: Vec::new() }, &AtomicBool::new(false), &|_, _| {}).unwrap();
         let img = image::open(&out).unwrap().to_rgb8();
@@ -659,7 +659,7 @@ mod tests {
         }).unwrap();
         for path in files {
             let name = path.file_name().unwrap().to_string_lossy().into_owned();
-            let p = JobPhoto { path, settings: Settings::default(), image: 0, name: name.clone(), spec: PhotoSpec { width: 3000, height: 2000, caption: String::new(), offset: [0.0; 2] }, preview_key: None };
+            let p = JobPhoto { path, settings: Settings::default(), image: 0, name: name.clone(), spec: PhotoSpec { width: 3000, height: 2000, caption: String::new(), offset: [0.0; 2], chapter: None }, preview_key: None };
             let t = builtin().into_iter().find(|t| t.name == "1 Foto, A4, 10 mm Rand").unwrap();
             let req = Request { template: t.clone(), photos: vec![p], unprintable: None, page_info: String::new(), destination: Destination::File(PathBuf::new()), previews: None, fixed: Vec::new() };
             let cache = SourceCache::default();
@@ -702,7 +702,7 @@ mod tests {
                 continue;
             }
             let name = path.file_name().unwrap().to_string_lossy().into_owned();
-            photos.push(JobPhoto { path, settings: settings.clone(), image: 0, name: name.clone(), spec: PhotoSpec { width: 3000, height: 2000, caption: name, offset: [0.0; 2] }, preview_key: None });
+            photos.push(JobPhoto { path, settings: settings.clone(), image: 0, name: name.clone(), spec: PhotoSpec { width: 3000, height: 2000, caption: name, offset: [0.0; 2], chapter: None }, preview_key: None });
         }
         photos.sort_by(|a, b| a.name.cmp(&b.name));
         let mut t = match engine::env::var("GRAINEO_PRINT_MEASURE_TEMPLATE") {
@@ -743,12 +743,12 @@ mod tests {
             }
             let name = path.file_stem().unwrap().to_string_lossy().into_owned();
             let src = engine::jobs::output_source(&path, Settings::default(), 0, false, false).unwrap();
-            for (tag, engine) in [("export-exact", develop::export::Engine::Spp), ("export-fast", develop::export::Engine::Own)] {
-                let img = engine::jobs::render_for_output(&src, engine, graineo_color::Space::Srgb, &|| true).unwrap();
+            for (tag, quality) in [("export-exact", engine::picture::Quality::Exact), ("export-fast", engine::picture::Quality::Draft)] {
+                let img = engine::picture::render_output(&src, engine::picture::Size::Full, quality, engine::picture::Output::Srgb16, &|| true).unwrap().into_rgb16().unwrap();
                 let buf: image::ImageBuffer<image::Rgb<u16>, _> = image::ImageBuffer::from_raw(img.width as u32, img.height as u32, img.data).unwrap();
                 buf.save(out.join(format!("{name}-{tag}.png"))).unwrap();
             }
-            let p = JobPhoto { path: path.clone(), settings: Settings::default(), image: 0, name: name.clone(), spec: PhotoSpec { width: 3000, height: 2000, caption: String::new(), offset: [0.0; 2] }, preview_key: None };
+            let p = JobPhoto { path: path.clone(), settings: Settings::default(), image: 0, name: name.clone(), spec: PhotoSpec { width: 3000, height: 2000, caption: String::new(), offset: [0.0; 2], chapter: None }, preview_key: None };
             let mut t = builtin().into_iter().find(|t| t.name == "1 Foto, A3+, 15 mm Rand").unwrap();
             t.job.ppi = 150;
             t.job.output = Output::Tiff;

@@ -6,9 +6,9 @@
 
 use std::path::Path;
 
-use develop::export::{Engine, Format};
+use develop::export::Format;
 use develop::size_fit::{self, Fit};
-use develop::{Rgb16, Session, Settings};
+use develop::{Rgb16, Settings};
 use crate::text::Text;
 
 /// Reserve for the metadata of the first photo of a batch (EXIF + XMP of "Aufnahmedaten" measured at about 3 KB; a
@@ -63,18 +63,8 @@ pub fn size_text(bytes: u64) -> Text {
 
 /// Settings for the base image: everything of the export except the output sharpening and the watermark, which [`size_fit::fit_image`]
 /// applies for the size actually written.
-fn base_settings(s: &Settings) -> Settings {
+pub(crate) fn base_settings(s: &Settings) -> Settings {
     Settings { output_sharpen: Default::default(), output_watermark: None, ..s.clone() }
-}
-
-/// Base image of a photo of another camera (rawdev), encoded in `space`.
-pub fn render_raw(doc: &rawdev::RawDoc, s: &Settings, space: graineo_color::Space) -> Result<Rgb16, String> {
-    rawdev::export::render_color(doc, &base_settings(s), space)
-}
-
-/// Base image of a Sigma photo, encoded in `space`; also whether Sigma's exact base was used.
-pub fn render_sigma(sess: &mut Session, s: &Settings, engine: Engine, space: graineo_color::Space) -> Result<(Rgb16, bool), String> {
-    develop::export::color::render(sess, &base_settings(s), engine, space).map_err(|e| e.to_string())
 }
 
 /// Search, write `out`, add the metadata with `metadata` (which returns its report and note), check the size.

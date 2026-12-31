@@ -231,7 +231,7 @@ fn hold_for_merge(ctx: &eframe::egui::Context) -> bool {
         return true;
     };
     drop(ask);
-    let title = if waiting { crate::tr("Warten auf die HDR-Berechnung …") } else { crate::tr("HDR wird noch berechnet") };
+    let title = if waiting { crate::tr("Warten auf das Zusammenfügen …") } else { crate::tr("Ein Foto wird noch zusammengefügt") };
     let (answer, cancel_quit) = crate::dialog::show_extra(
         ctx,
         "beenden-hdr",
@@ -267,7 +267,11 @@ fn hold_for_merge(ctx: &eframe::egui::Context) -> bool {
         return true;
     }
     match answer {
-        crate::dialog::Answer::Primary => *MERGE_ASK.lock().unwrap_or_else(|e| e.into_inner()) = Some(true),
+        crate::dialog::Answer::Primary => {
+            // (one that is held would never be done)
+            rawdev::merged::go_on();
+            *MERGE_ASK.lock().unwrap_or_else(|e| e.into_inner()) = Some(true)
+        }
         crate::dialog::Answer::Cancel => *MERGE_ASK.lock().unwrap_or_else(|e| e.into_inner()) = None,
         crate::dialog::Answer::Open => {}
     }
@@ -450,6 +454,8 @@ mod tests {
     /// Nothing runs and no question is open: closing is not held.
     #[test]
     fn no_merge_no_question() {
+        // (what runs is a state of the whole process: a stress test beside this one merges)
+        let _app_lock = crate::ui_test::app_lock();
         assert!(merge_running().is_none());
         let ctx = eframe::egui::Context::default();
         let _ = ctx.run_ui(Default::default(), |ui| assert!(!hold_for_merge(ui.ctx())));

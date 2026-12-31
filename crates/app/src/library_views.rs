@@ -85,6 +85,7 @@ impl LibraryView {
         if let Some(f) = &mut self.facets {
             f.reset();
         }
+        self.my_filter_values_cleared();
         self.leave_special_source();
         self.refilter = true;
     }

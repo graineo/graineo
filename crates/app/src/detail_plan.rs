@@ -24,6 +24,9 @@
 //! | zoom, output stage | crop with margin, then the whole image once the settings rest ([`decide`]) | crop; the rest of the image only on mains power, cool, memory permitting, after a rest without input ([`whole_after_crop`]), in the background | crop only |
 //! | zoom, base / detail stage | whole (computed once, every later crop draws from it) | the rectangle of the crop plus the margin its stages declare ([`stage_extent`]), nothing else | as W |
 //! | pan (zoomed) | nothing once the whole image is there | nothing once the rest is there (mains); else the part not computed yet, after the view rested ([`SETTLED`]); crops of the same settings stay and are drawn together ([`Facts::kept`]), panning back computes nothing | as W, never the rest |
+//! | second window zoomed ([`second_view`]), the photo of the main window | the whole image, once for both windows | the visible part, after the main window has its own | never |
+//! | second window zoomed, another photo | opened through the opening cache, its whole image once | opened likewise, the visible part only | never |
+//! | second window, saving state | nothing (what is there, enlarged) | nothing | nothing |
 //! | export | whole, exact | whole, exact | whole, exact |
 //! | next photo ahead | base / full resolution ahead | nothing at full resolution | nothing |
 //!
@@ -83,6 +86,8 @@ pub struct Plan {
     /// weak computers: zoomed in and no input for this long (s) on mains power, the rest of the photo follows
     /// ([`whole_after_crop`])
     pub mains_rest: Option<f64>,
+    /// the zoomed second window gets its own full resolution ([`second_view`]); else it enlarges what is there
+    pub second_view: bool,
 }
 
 /// The plan of a class (pure, tests). `memory_short`: the system reported memory pressure within the last minute –
@@ -105,6 +110,7 @@ pub fn plan_for(class: Class, small_memory: bool, memory_short: bool, saving: bo
         fitted_from_preview: [!strong && t.weak_preview_merrill, !strong && t.weak_preview_quattro],
         // on battery, in Low Power Mode, hot or with memory critical (the saving state): never
         mains_rest: (class == Class::Weak && !saving).then_some(t.weak_mains_rest),
+        second_view: class != Class::Browser && !saving,
     }
 }
 
@@ -461,6 +467,7 @@ pub struct Have<'a> {
 }
 
 /// The facts of one frame of the zoomed view.
+#[derive(Clone, Copy)]
 pub struct Facts<'a> {
     /// visible part of the image in source pixels
     pub region: [usize; 4],
@@ -492,7 +499,8 @@ pub struct Facts<'a> {
     pub class: Class,
     /// what the owner of the base / detail stage says about computing a part of it ([`stage_extent`])
     pub stage: StageFacts,
-    /// earlier crops still held (weak computers; factor 1): drawn below the newest, they count for what is covered
+    /// earlier crops still held (weak computers, or beside the zoomed second window; factor 1): drawn below the
+    /// newest, they count for what is covered
     pub kept: &'a [Have<'a>],
     /// the photo has a stage at half resolution (a large JPEG held as bytes, `RawDoc::half_possible`)
     pub half_possible: bool,
@@ -664,8 +672,9 @@ pub fn decide(f: &Facts) -> Decision {
         let request = if !have && settled && !f.detail_pending && !f.blocked { Request::Half } else { Request::Nothing };
         return Decision { stale: !have, request };
     }
-    // weak computers: the crops held for these settings together (factor 1; the grain loupe has its own slot)
-    let held: Vec<[usize; 4]> = if f.class != Class::Strong && f.factor == 1 {
+    // weak computers, and two windows zoomed to different places: the crops held for these settings together (factor 1;
+    // the grain loupe has its own slot)
+    let held: Vec<[usize; 4]> = if (f.class != Class::Strong || !f.kept.is_empty()) && f.factor == 1 {
         f.detail.iter().chain(f.kept).filter(|h| h.settings == s).map(|h| h.region).collect()
     } else {
         Vec::new()
@@ -711,6 +720,128 @@ pub fn decide(f: &Facts) -> Decision {
         Request::Nothing
     };
     Decision { stale, request }
+}
+
+/// What the zoomed second window asks for, with the facts of its own view (`f`): the same rules, slots and jobs as the
+/// main window, so a picture either of them has serves both. Nothing in the saving state and while the main window has
+/// something to wait for (`main_waits`: its visible part is not sharp, a photo is being opened, …). Only for settings at
+/// rest: a slider moves the enlarged preview. A strong computer goes straight to the whole image – a crop first would
+/// be computed twice –, where it is allowed and has room (`room`, asked last); a weak one gets the visible part.
+pub fn second_view(p: &Plan, f: &Facts, main_waits: bool, room: &dyn Fn() -> bool) -> Request {
+    if !p.second_view || main_waits || f.hover.is_some() || f.detail_pending || f.blocked {
+        return Request::Nothing;
+    }
+    let d = decide(&Facts { whole_after_crop: false, ..*f });
+    if !d.stale {
+        return Request::Nothing;
+    }
+    if f.settings_rest < SETTINGS_REST {
+        return Request::Later(SETTINGS_REST - f.settings_rest);
+    }
+    let whole_possible = f.class == Class::Strong && f.allow_full && f.factor == 1 && !f.has_gain_map && f.full[0] * f.full[1] * 5 <= BUDGET_BYTES && f.full_failed != Some(f.settings);
+    if !whole_possible || f.since_view_change <= SETTLED {
+        return d.request;
+    }
+    if f.full_job.is_some() || f.full_waiting {
+        return Request::Nothing;
+    }
+    if !(f.ready)(f.settings, None) {
+        return Request::WaitForSpp { stage: Extent::Whole };
+    }
+    if room() { Request::Full { nearly_all: false, quiet: false } } else { d.request }
+}
+
+#[cfg(test)]
+mod second_view_tests {
+    //! The rows "second window" of the module head, class by class.
+    use super::tests::facts_for;
+    use super::*;
+
+    fn plan(class: Class, saving: bool) -> Plan {
+        plan_for(class, false, false, saving, &Tuning::default())
+    }
+
+    const WHOLE: Request = Request::Full { nearly_all: false, quiet: false };
+
+    fn ask(class: Class, change: impl Fn(&mut Facts)) -> Request {
+        let s = Settings::default();
+        let mut f = Facts { class, ..facts_for(&s) };
+        change(&mut f);
+        second_view(&plan(class, false), &f, false, &|| true)
+    }
+
+    #[test]
+    fn each_class() {
+        assert_eq!(ask(Class::Strong, |_| ()), WHOLE);
+        assert!(matches!(ask(Class::Weak, |_| ()), Request::Region { hover: false, .. }));
+        assert_eq!(ask(Class::Browser, |_| ()), Request::Nothing);
+    }
+
+    #[test]
+    fn nothing_in_the_saving_state_and_while_the_main_window_waits() {
+        let s = Settings::default();
+        for class in [Class::Strong, Class::Weak, Class::Browser] {
+            let f = Facts { class, ..facts_for(&s) };
+            assert_eq!(second_view(&plan(class, true), &f, false, &|| true), Request::Nothing, "{class:?} saving");
+            assert_eq!(second_view(&plan(class, false), &f, true, &|| true), Request::Nothing, "{class:?} main window first");
+        }
+    }
+
+    #[test]
+    fn no_job_twice() {
+        let s = Settings::default();
+        for class in [Class::Strong, Class::Weak] {
+            assert_eq!(ask(class, |f| f.detail_pending = true), Request::Nothing, "a crop is on its way");
+            assert_eq!(ask(class, |f| f.blocked = true), Request::Nothing);
+            // the whole image is there, from either window
+            let whole = Have { region: [0, 0, 4704, 3136], settings: &s };
+            let f = Facts { class, detail: Some(whole), whole: Some(whole), ..facts_for(&s) };
+            assert_eq!(second_view(&plan(class, false), &f, false, &|| true), Request::Nothing);
+        }
+        let f = Facts { full_job: Some(&s), ..facts_for(&s) };
+        assert_eq!(second_view(&plan(Class::Strong, false), &f, false, &|| true), Request::Nothing);
+        assert_eq!(ask(Class::Strong, |f| f.full_waiting = true), Request::Nothing);
+    }
+
+    #[test]
+    fn a_slider_is_waited_for() {
+        for class in [Class::Strong, Class::Weak] {
+            assert_eq!(ask(class, |f| f.settings_rest = 0.2), Request::Later(SETTINGS_REST - 0.2));
+        }
+    }
+
+    #[test]
+    fn the_base_first() {
+        assert_eq!(ask(Class::Strong, |f| f.ready = &|_, _| false), Request::WaitForSpp { stage: Extent::Whole });
+        let part = |f: &mut Facts| {
+            f.ready = &|_, _| false;
+            f.stage = StageFacts { margin: 32, part_possible: true, on_card: false };
+        };
+        assert!(matches!(ask(Class::Weak, part), Request::WaitForSpp { stage: Extent::Rect(_) }));
+    }
+
+    #[test]
+    fn a_crop_where_the_whole_image_cannot_be() {
+        let s = Settings::default();
+        assert!(matches!(ask(Class::Strong, |f| f.has_gain_map = true), Request::Region { .. }));
+        assert!(matches!(ask(Class::Strong, |f| f.full = [9000, 6000]), Request::Region { .. }));
+        let f = Facts { full_failed: Some(&s), ..facts_for(&s) };
+        assert!(matches!(second_view(&plan(Class::Strong, false), &f, false, &|| true), Request::Region { .. }));
+        assert!(matches!(second_view(&plan(Class::Strong, false), &facts_for(&s), false, &|| false), Request::Region { .. }), "no room");
+    }
+
+    /// Both windows zoomed to different places of a photo too large for a whole image: the crops stay side by side.
+    #[test]
+    fn two_places_do_not_take_turns() {
+        let s = Settings::default();
+        let (a, b) = ([0, 0, 1500, 1000], [6000, 4000, 1500, 1000]);
+        let kept = [Have { region: a, settings: &s }];
+        for region in [a, b] {
+            let f = Facts { full: [9000, 6000], region, detail: Some(Have { region: b, settings: &s }), kept: &kept, ..facts_for(&s) };
+            assert!(!decide(&f).stale);
+            assert_eq!(second_view(&plan(Class::Strong, false), &f, false, &|| true), Request::Nothing);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -785,9 +916,9 @@ mod plan_tests {
         assert!(!s.base_ahead && !s.neighbours_behind && s.full_dwell.is_none() && s.idle_whole_rest.is_none());
         assert_eq!(s.cache_limit, t.saving_cache);
         let w = plan_for(Class::Weak, false, false, true, &t);
-        // a weak computer plans the same, only the rest on mains power is off
+        // a weak computer plans the same, only the rest on mains power and the second window's own resolution are off
         assert_eq!(w.mains_rest, None);
-        assert_eq!(Plan { mains_rest: Some(t.weak_mains_rest), ..w }, plan_for(Class::Weak, false, false, false, &t));
+        assert_eq!(Plan { mains_rest: Some(t.weak_mains_rest), second_view: true, ..w }, plan_for(Class::Weak, false, false, false, &t));
     }
 
     /// Row "fitted, Sigma".
@@ -1175,12 +1306,13 @@ mod plan_tests {
         let d = decide(&f);
         assert!(d.stale);
         assert!(matches!(d.request, Request::Region { hover: false, .. }));
-        // strong computers ignore held crops (they keep none; the whole image follows)
+        // strong computers hold none, but beside the zoomed second window: what is held counts there as well
         let mut f = super::tests::facts_for(&s);
-        f.kept = &kept;
         f.detail = Some(Have { region: [3000, 800, 1000, 1000], settings: &s });
         f.region = first;
         assert!(decide(&f).stale);
+        f.kept = &kept;
+        assert!(!decide(&f).stale);
     }
 
     /// Every zoom way, frame by frame (16 ms): a way with a known end asks for the crop of its end in its first frame;

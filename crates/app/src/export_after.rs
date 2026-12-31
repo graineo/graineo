@@ -222,7 +222,7 @@ fn open_in_background(ctx: &egui::Context, program: PathBuf, file: PathBuf) {
 fn fault(program: &Path, file: &Path, e: &open_with::Error) -> Fault {
     let name = open_with::display_name(program);
     let cause = match e {
-        open_with::Error::ProgramMissing => crate::trf!("„{a}“ ist nicht mehr da. Unter „Danach“ im Export ein anderes Programm wählen.", a = name),
+        open_with::Error::ProgramMissing => crate::trf!("„{a}“ ist nicht mehr da. Unter „Öffnen“ im Export ein anderes Programm wählen.", a = name),
         open_with::Error::FileMissing => crate::tr("Das exportierte Bild ist nicht mehr da.").to_string(),
         open_with::Error::NoCommand => crate::trf!("„{a}“ enthält keinen Befehl zum Starten.", a = name),
         open_with::Error::Start(m) => m.clone(),
@@ -249,7 +249,7 @@ impl crate::App {
                     Some(program) => open_in_background(ctx, program, file),
                     None => self.notes.fault(Fault {
                         title: crate::tr("Export: kein Programm zum Öffnen").into(),
-                        cause: crate::tr("Unter „Danach“ im Export ein Programm wählen.").into(),
+                        cause: crate::tr("Unter „Öffnen“ im Export ein Programm wählen.").into(),
                         subject: sysdirs::display_path(&file),
                         reveal: Some(file),
                         retry: None,

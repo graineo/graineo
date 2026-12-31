@@ -269,6 +269,8 @@ pub struct MenuExtra<'a> {
     pub entries: &'a [&'static str],
     /// an own block drawn above them (e.g. a size choice)
     pub block: Option<fn(&mut egui::Ui)>,
+    /// a click inside leaves the menu open (ticks); its commands close it themselves
+    pub stays: bool,
 }
 
 /// The entries of a section's menu ⋯, frequent first, resetting (destructive) after the layout entries.
@@ -390,10 +392,11 @@ fn menu(ui: &egui::Ui, rect: Rect, id: egui::Id, head: &egui::Response, title: &
     lr::hover_tip(ui, &r, crate::tr("Weitere Aktionen"));
     let mut cmd = None;
     let mut chosen = None;
-    if let Some(c) = egui::Popup::menu(&r).show(|ui| menu_items(ui, m, extra, &mut chosen)).and_then(|i| i.inner) {
+    let closing = if extra.stays { egui::PopupCloseBehavior::CloseOnClickOutside } else { egui::PopupCloseBehavior::CloseOnClick };
+    if let Some(c) = egui::Popup::menu(&r).close_behavior(closing).show(|ui| menu_items(ui, m, extra, &mut chosen)).and_then(|i| i.inner) {
         cmd = Some(c);
     }
-    if let Some(c) = egui::Popup::context_menu(head).show(|ui| menu_items(ui, m, extra, &mut chosen)).and_then(|i| i.inner) {
+    if let Some(c) = egui::Popup::context_menu(head).close_behavior(closing).show(|ui| menu_items(ui, m, extra, &mut chosen)).and_then(|i| i.inner) {
         cmd = Some(c);
     }
     (cmd, chosen, r)

@@ -37,6 +37,8 @@ struct Wish {
     shown: Shown,
     /// scorer chosen for the column "Ästhetik" (`None`: the one in use)
     aesthetic: Option<Choice>,
+    /// RAW+JPEG together: a pair counts once
+    together: bool,
 }
 
 #[derive(Default)]
@@ -87,7 +89,7 @@ pub(super) struct SmartCounts {
 
 impl SmartCounts {
     /// Every frame the list is drawn: take finished numbers over, tell the thread what to count. Never waits.
-    fn frame(&mut self, ctx: &egui::Context, path: &Path, shown: Shown, aesthetic: Option<Choice>) {
+    fn frame(&mut self, ctx: &egui::Context, path: &Path, shown: Shown, aesthetic: Option<Choice>, together: bool) {
         if !crate::ui_threads::available() {
             return;
         }
@@ -100,8 +102,8 @@ impl SmartCounts {
         if let Some(counts) = s.done.take() {
             self.counts = counts;
         }
-        if self.told.as_ref().is_none_or(|t| t.path != path || t.shown != shown || t.aesthetic != aesthetic) {
-            let wish = Wish { path: path.to_path_buf(), shown, aesthetic };
+        if self.told.as_ref().is_none_or(|t| t.path != path || t.shown != shown || t.aesthetic != aesthetic || t.together != together) {
+            let wish = Wish { path: path.to_path_buf(), shown, aesthetic, together };
             s.wish = Some(wish.clone());
             self.told = Some(wish);
             shared.wake.notify_one();
@@ -196,7 +198,7 @@ impl Watcher {
             }
         }
         self.moving = None;
-        let (counts, ages) = count(db, wish.shown, wish.aesthetic)?;
+        let (counts, ages) = count(db, wish.shown, wish.aesthetic, wish.together)?;
         self.counted = Some(Counted { wish: wish.clone(), number, ages, at: Instant::now() });
         Ok(Some(counts))
     }
@@ -206,7 +208,7 @@ impl LibraryView {
     /// Before the list SAMMLUNGEN is drawn: bring its smart numbers up to date.
     pub(super) fn smart_counts_frame(&mut self, ctx: &egui::Context) {
         if let Some(db) = &self.db {
-            self.smart_counts.frame(ctx, &db.path, crate::apple_photos_ui::shown(), self.best.choice);
+            self.smart_counts.frame(ctx, &db.path, crate::apple_photos_ui::shown(), self.best.choice, self.stack);
         }
     }
 

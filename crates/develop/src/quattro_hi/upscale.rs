@@ -316,7 +316,8 @@ pub fn upscale(denoised: &[Px], plain: &[Px], colour: &[Px], gw: usize, gh: usiz
     let mut clock = super::Clock::start();
     let sharp = clamp_spikes(top, w, h);
     clock.lap("upscale: spikes");
-    let mut up = match on_card(Data::Host(denoised), Data::Host(plain), Colour::Cells(colour), gw, gh, Data::Host(&sharp), p, polish.card_numbers().as_ref(), scale) {
+    let card = super::gpu::on_card(|| on_card(Data::Host(denoised), Data::Host(plain), Colour::Cells(colour), gw, gh, Data::Host(&sharp), p, polish.card_numbers().as_ref(), scale));
+    let mut up = match card {
         Some(OnCard::Polished(rgb, resident)) => {
             clock.lap("upscale and polish: graphics card");
             return Polished { rgb, detail: None, resident };
@@ -325,7 +326,10 @@ pub fn upscale(denoised: &[Px], plain: &[Px], colour: &[Px], gw: usize, gh: usiz
             clock.lap("upscale: graphics card");
             up
         }
-        None => on_processor(denoised, plain, colour, gw, gh, sharp, p, &mut clock),
+        None => {
+            let _step = super::gpu::on_processor(p.exec);
+            on_processor(denoised, plain, colour, gw, gh, sharp, p, &mut clock)
+        }
     };
     polish.apply(&mut up.rgb, w, h, &up.detail);
     if scale != 1.0 {
@@ -345,7 +349,7 @@ pub fn upscale_kept(denoised: &wgpu::Buffer, plain: &wgpu::Buffer, sharp: &wgpu:
     let card_polish = polish.card_numbers()?;
     let mut clock = super::Clock::start();
     let (cells, pixels) = (gw * gh, 4 * gw * gh);
-    match on_card(Data::Card(denoised, cells), Data::Card(plain, cells), Colour::Stage(tint_numbers), gw, gh, Data::Card(sharp, pixels), p, Some(&card_polish), scale)? {
+    match super::gpu::on_card(|| on_card(Data::Card(denoised, cells), Data::Card(plain, cells), Colour::Stage(tint_numbers), gw, gh, Data::Card(sharp, pixels), p, Some(&card_polish), scale))? {
         OnCard::Polished(rgb, resident) => {
             clock.lap("colour, upscale and polish: graphics card (kept inputs)");
             Some(Polished { rgb, detail: None, resident })

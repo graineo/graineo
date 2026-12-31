@@ -345,7 +345,7 @@ pub fn render(args: &[String]) -> Result<()> {
     let t0 = Instant::now();
     let mut s = develop::Session::open(input).map_err(|e| anyhow::anyhow!("{e}"))?;
     let t1 = t0.elapsed().as_secs_f64();
-    let img = s.render_full(&develop::Settings::default());
+    let img = s.render_full(&develop::Settings::default()).expect("exact base");
     eprintln!("x3i-render: open {t1:.1} s, render {:.1} s, {}x{}, peak memory {:.0} MB", t0.elapsed().as_secs_f64() - t1, img.width, img.height, peak_rss_mb());
     let f = std::io::BufWriter::new(std::fs::File::create(out)?);
     let mut enc = tiff::encoder::TiffEncoder::new(f)?;

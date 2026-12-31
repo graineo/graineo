@@ -201,6 +201,7 @@ fn merrill_base(path: &Path, request: &MerrillRequest<'_>, cancel: &std::sync::a
     crate::install_gpu_hooks();
     let mut r = open_meta(path)?;
     let mono = request.mono_mix.is_some();
+    let started = sysdirs::clock::Instant::now();
     // the monochrome path computes the reference way
     let engine = if mono { SppEngine::Reference } else { request.engine };
     let kept = crate::merrill_source::prepared(path, &mut r, engine, cancel)?;
@@ -238,12 +239,26 @@ fn merrill_base(path: &Path, request: &MerrillRequest<'_>, cancel: &std::sync::a
     if w.used_gpu {
         pools::compute_path::note_card_work();
     }
+    note_noise_reduction(w.used_gpu, mono, engine, started.elapsed());
     if !mono {
         if let Some(wt) = crate::merrill_highlights::weight_of(kept.prepared.source.highlight(), w.width, w.height) {
             crate::highlight_post::remember(path, wt);
         }
     }
     Ok(w)
+}
+
+/// The Merrill base in the list of computing steps: where its noise reduction ran, with the time of the whole base.
+fn note_noise_reduction(card: bool, mono: bool, engine: SppEngine, time: std::time::Duration) {
+    use pools::compute_path::{cause, ran, Cause};
+    let stage = pools::Stage::SigmaNoise;
+    let why = match (card, mono, engine) {
+        (true, ..) => None,
+        (_, true, _) => Some(Cause::Planned("black and white from Sigma's base")),
+        (_, _, SppEngine::Reference) => Some(Cause::Planned("exact way chosen")),
+        _ => Some(cause(stage)),
+    };
+    ran(stage, why, time);
 }
 
 /// SPP working image for a base key (colour mode + noise sliders, see

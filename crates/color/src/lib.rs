@@ -3,8 +3,10 @@
 //! no Adobe profile files are read, copied or bundled. ICC PCS matrices use D50.
 pub mod cube;
 pub mod display;
+pub mod embedded;
 pub mod gamut;
-use moxcms::{ColorProfile, DataColorSpace, ParsingOptions, ToneReprCurve};
+use moxcms::{ColorProfile, ToneReprCurve};
+#[cfg(test)]use moxcms::DataColorSpace;
 use rayon::prelude::*;
 use serde::{Deserialize,Serialize};
 
@@ -57,22 +59,9 @@ pub fn encode_rgb16(linear_srgb:&[f32],to:Space)->Result<Vec<u16>>{
 }
 /// Convert an existing encoded sRGB image. Does not claim to recover already-clipped colors.
 pub fn transcode_srgb16(data:&[u16],to:Space)->Result<Vec<u16>>{if to==Space::Srgb{return Ok(data.to_vec())}let linear:Vec<f32>=data.par_iter().map(|&v|srgb_decode(v as f32/65535.0)).collect();encode_rgb16(&linear,to)}
-/// Decode an embedded RGB ICC profile to extended linear sRGB. Missing ICC is a separate caller policy.
-pub fn decode_icc(data:&[f32],icc:&[u8])->Result<Vec<f32>>{
-    check(data)?;
-    let options=ParsingOptions{max_profile_size:16*1024*1024,max_allowed_clut_size:16*1024*1024,max_allowed_trc_size:1_000_000};
-    if icc.len()>options.max_profile_size{return Err("ICC profile exceeds 16 MiB".into())}
-    let src=ColorProfile::new_from_slice_with_options(icc,options).map_err(|e|format!("ICC: {e}"))?;
-    if src.color_space!=DataColorSpace::Rgb{return Err("Only RGB input profiles are supported".into())}
-    if src.lut_a_to_b_perceptual.is_some() || src.lut_a_to_b_colorimetric.is_some() || src.lut_a_to_b_saturation.is_some() { return Err("LUT input profiles use the native ImageIO color-management path".into()); }
-    let curves=[src.red_trc.as_ref(),src.green_trc.as_ref(),src.blue_trc.as_ref()];
-    if curves.iter().any(|c|c.is_none()) {return Err("RGB profile has no transfer curves".into())}
-    let matrix=mul(inv(pcs(&Space::Srgb.profile()))?,pcs(&src));
-    let mut out=Vec::with_capacity(data.len());
-    for p in data.chunks_exact(3){let mut l=[0.;3];for c in 0..3{l[c]=eval_curve(curves[c].ok_or("Missing transfer curve")?,p[c])?;}out.extend_from_slice(&pixel(matrix,l));}
-    check(&out)?;Ok(out)
-
-}
+/// Encoded RGB (0 … 1) with its embedded ICC profile to extended linear sRGB ([`embedded`]). Missing ICC is a separate
+/// caller policy.
+pub fn decode_icc(data:&[f32],icc:&[u8])->Result<Vec<f32>>{check(data)?;Ok(embedded::Embedded::of(icc)?.to_linear(data)?.concat())}
 
 /// Scene-linear working spaces for floating-point exports (TIFF 32 bit, OpenEXR). Values stay
 /// unclipped; ICC profiles have linear curves, EXR files carry the primaries as `chromaticities`.

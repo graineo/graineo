@@ -83,6 +83,12 @@ pub(crate) fn want_output(file: i64, shown_key: Option<String>) {
     *WANT.lock().unwrap_or_else(|e| e.into_inner()) = Some(Want { file, force: false, output: true, wait_for_other_than: shown_key, since: Instant::now() });
 }
 
+/// Nothing is to be tuned for `file` any more (the change that asked for it is taken back).
+pub(crate) fn unwant(file: i64) {
+    WANT.lock().unwrap_or_else(|e| e.into_inner()).take_if(|w| w.file == file);
+    TUNE.lock().unwrap_or_else(|e| e.into_inner()).take_if(|t| t.file == file);
+}
+
 /// ⌘Z, ⇧⌘Z or a jump in the history of the open photo: a merged photo's recipe follows the step (next frame).
 /// `from`: the step the cursor stood on before (`None`: history not in memory, nothing to follow).
 pub(crate) fn history_moved(from: Option<usize>) {
@@ -251,7 +257,8 @@ impl crate::App {
             }
         }
         let follow = FOLLOW.lock().unwrap_or_else(|e| e.into_inner()).take();
-        let Some((index, m)) = self.shown_merged() else { return };
+        // (a focus stack keeps the exposure of its frames: nothing to tune)
+        let Some((index, m)) = self.shown_merged().filter(|(_, m)| m.source.focus.is_none()) else { return };
         let m = m.clone();
         let Some(id) = self.current.as_ref().filter(|c| c.loaded.previews.foreign).map(|c| c.loaded.doc()) else { return };
         if index >= self.entries.len() {

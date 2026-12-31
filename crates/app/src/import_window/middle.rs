@@ -77,6 +77,10 @@ fn empty(ui: &mut egui::Ui, imp: &Import, pick: &mut side::Picks, h: f32) {
         if lr::secondary_button(ui, None, "Ordner wählen …").clicked() {
             pick.source = true;
         }
+        if let Some(m) = imp.cameras.missing() {
+            ui.add_space(24.0);
+            camera_install::show(ui, &m);
+        }
     });
 }
 

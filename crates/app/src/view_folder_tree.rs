@@ -84,6 +84,8 @@ pub(super) struct ViewTree {
     rx: Receiver<(String, Option<Vec<Child>>)>,
     /// photos of the root (last time it was listed) and whether that hit the limit
     pub root_count: (usize, bool),
+    /// the same as files (shown with RAW+JPEG "einzeln")
+    pub root_files: usize,
     refresh: Option<Receiver<Refreshed>>,
     /// manual refresh asked while one runs: say the result
     refresh_manual: bool,
@@ -110,6 +112,7 @@ impl ViewTree {
             tx,
             rx,
             root_count: (0, false),
+            root_files: 0,
             refresh: None,
             refresh_manual: false,
             last_check: Instant::now(),
@@ -180,6 +183,7 @@ pub(super) fn viewed_rows(dir: &Path, names: &[String], ids: &HashMap<PathBuf, i
             status: 0,
             camera: None,
             capture: None,
+            capture_detail: Default::default(),
             run: None,
             size: m.as_ref().map(|m| m.len() as i64),
             mtime: m.and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(sysdirs::clock::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64),
@@ -303,6 +307,7 @@ impl LibraryView {
         }
         if tree.sel.is_empty() {
             tree.root_count = (photo_count(&l.listing.names), l.listing.truncated);
+            tree.root_files = l.listing.names.len();
         }
         tree.last_check = Instant::now();
         self.viewed_listing = Some(l.listing);
@@ -465,6 +470,7 @@ impl LibraryView {
         let dir = tree.shown_dir();
         if tree.sel.is_empty() {
             tree.root_count = (photo_count(&r.listing.names), r.listing.truncated);
+            tree.root_files = r.listing.names.len();
         }
         let keep: HashSet<&str> = r.listing.names.iter().map(String::as_str).collect();
         let mut rows: Vec<Row> = self.viewed.as_ref().map(|(_, z)| z.clone()).unwrap_or_default();
@@ -607,7 +613,7 @@ impl LibraryView {
             }
             // second row (1.9 proposal): the count, "n neu" as the filter "Nicht in der Bibliothek" and the way in
             ui.add_space(4.0);
-            let (total, new) = (self.view_tree.as_ref().map(|t| t.root_count), self.view_new_count());
+            let (total, new) = (self.view_tree.as_ref().map(|t| (if self.stack { t.root_count.0 } else { t.root_files }, t.root_count.1)), self.view_new_count());
             let total = total.map_or_else(String::new, |(n, cut)| if cut { format!("{}+", super::thousands(n)) } else { super::thousands(n) });
             let r = summary_row(ui, &total, new, only_new_now, pick.len(), library::db::CATALOG);
             if r.filter {

@@ -36,6 +36,7 @@ use std::sync::{Arc, Mutex};
 use develop::export::{Engine, Format};
 use develop::session::Preview;
 use develop::{Session, Settings, View};
+use crate::picture::Refused;
 use crate::text::Text;
 use crate::docs::{Doc, Loaded, OpenedDoc, Origin, Previews};
 
@@ -69,6 +70,13 @@ pub enum Job {
     /// Frame `i` of the merged photo `id` as shot, developed with its settings (held in the tool's list,
     /// [`crate::hdr_frames::render_peek`]); answer [`JobResult::MergePeek`].
     MergePeek { id: crate::DocId, base_key: String, n: usize, i: usize, settings: Settings, settings_hash: u64 },
+    /// One frame of the focus stack `id` (its result `key`) as a small picture lying on the result, developed with the
+    /// photo's settings ([`rawdev::focus_frames::developed`]); `edge` = its longest edge, `ahead` = nobody looks at it
+    /// yet. Answer [`JobResult::StackFrame`].
+    StackFrame { id: crate::DocId, key: String, i: usize, edge: usize, settings: Settings, settings_hash: u64, ahead: bool },
+    /// Watch the stack that document `id` stands for while it is merged ([`rawdev::focus_build`]). `after`: what is
+    /// shown already. Answer [`JobResult::StackBuild`].
+    StackBuild { id: crate::DocId, after: Option<(u64, usize)>, settings: Settings, settings_hash: u64 },
     /// Every frame of the merged photo `id` at full resolution for `region` (zoomed in, rendered ahead,
     /// [`crate::hdr_frames::render_peek_detail`]); answers [`JobResult::MergePeekDetail`] per frame and at the end.
     MergePeekDetail { id: crate::DocId, base_key: String, n: usize, region: [usize; 4], settings: Settings, ticket: crate::live::Latest, held: crate::live::Choice },
@@ -76,9 +84,14 @@ pub enum Job {
     AiDenoise { id: crate::DocId, settings: Settings },
     /// Pictures of the frames of merge `base_key` (thumbnails, or the crops of one area), [`crate::hdr_frames::frame_pictures`]
     MergeFrames { id: crate::DocId, base_key: String, n: usize, crop: Option<[usize; 4]> },
+    /// Which frame each place of the merge `base_key` of document `id` comes from ([`crate::hdr_frames::origin`])
+    MergeOrigin { id: crate::DocId, base_key: String },
+    /// The depth of the focus stack `key` as it is looked at ([`rawdev::focus_merged::calm_depth`]); answer
+    /// [`JobResult::StackDepth`].
+    StackDepth { key: String },
     /// State of merge `file` for the HDR tool (`hdr_paint::MergeStatus`): its job, the cache, the stored recipe, the
     /// motion plane of `base_key` when `motion`
-    MergeStatus { file: i64, key: String, base_key: String, motion: bool, revision: u64 },
+    MergeStatus { file: i64, key: String, base_key: String, motion: bool, depth: bool, revision: u64 },
     /// Values of the automatic tone of a merged photo (`hdr_auto`) for result `key`, from the engine's document
     MergeAutoTone { id: crate::DocId, file: i64, key: String, settings: Settings, strength: f32 },
     ScanBounds { key: u64, image: i64, path: PathBuf, id: crate::DocId, settings: Settings },
@@ -249,6 +262,15 @@ fn damaged_text(plane: usize, first_row: Option<usize>, rows: usize) -> String {
         detail = detail
     )
     .untranslated()
+}
+
+/// Start of the error of a photo whose file is not there, before its state ([`gone`]).
+const GONE: &str = "original gone ";
+
+/// The state (1 missing, 2 not connected) of the original that `error` of [`JobResult::OpenFailed`] speaks of; `None`:
+/// the file is there and could not be read.
+pub fn gone(error: &str) -> Option<u8> {
+    error.strip_prefix(GONE)?.split_once(':')?.0.parse().ok()
 }
 
 /// Is `error` the message of a damaged Sigma file (also x3fuse-core's decoding errors of the exact base)?
@@ -582,8 +604,17 @@ pub enum JobResult {
     MergeBuilt { file: i64, key: String, loaded: Option<Box<OpenedDoc>>, with_full: bool },
     /// Answer to [`Job::MergePeek`] (`image: None`: not rendered)
     MergePeek { base_key: String, i: usize, settings_hash: u64, image: Option<crate::pixels::Pixels> },
+    /// Answer to [`Job::StackFrame`] (`image: None`: not there yet, or not rendered)
+    StackFrame { key: String, i: usize, edge: usize, settings_hash: u64, image: Option<crate::pixels::Pixels> },
+    /// Answer to [`Job::StackBuild`] (`stand: None`: nothing to watch; `image: None`: nothing new)
+    StackBuild { id: crate::DocId, settings_hash: u64, stand: Option<rawdev::focus_build::Stand>, image: Option<crate::pixels::Pixels> },
     /// Answer of `Job::MergeFrames`: size of the preview and the pictures (`None`: frames not in the cache)
     MergeFrames { base_key: String, n: usize, crop: Option<[usize; 4]>, pics: Option<([usize; 2], Vec<crate::pixels::Pixels>)> },
+    /// Answer of `Job::MergeOrigin` (`map: None`: a source is not there, or the photo shows another state by now)
+    MergeOrigin { base_key: String, map: Option<Box<hdr::origin::Origin>> },
+    /// Answer to [`Job::StackDepth`]: per place depth (first frame 0 … last 1), how much of it is shown, gap; width, height
+    /// (`None`: the stack has no map, or it was not computed)
+    StackDepth { key: String, map: Option<(Vec<[f32; 3]>, usize, usize)> },
     /// Answer of `Job::MergeStatus`
     MergeStatus(Box<crate::merge_status::MergeStatus>),
     /// Answer of `Job::MergeAutoTone` (`None`: no values, or the photo is gone)
@@ -777,7 +808,7 @@ impl JobResult {
     /// Index of the image in the list (for results bound to an image).
     pub fn index_mut(&mut self) -> Option<&mut usize> {
         match self {
-            JobResult::FilmProbe { .. } | JobResult::ToneCurve { .. } | JobResult::ScanBounds { .. } | JobResult::LutExported { .. } | JobResult::MatchedLook { .. } | JobResult::LensReport { .. } | JobResult::AppleTimes { .. } | JobResult::HdrPreview { .. } | JobResult::MergeBuilt { .. } | JobResult::MergePeek { .. } | JobResult::MergePeekDetail { .. } | JobResult::MergeAutoTone { .. } | JobResult::MergeFrames { .. } | JobResult::MergeStatus(_) => None,
+            JobResult::FilmProbe { .. } | JobResult::ToneCurve { .. } | JobResult::ScanBounds { .. } | JobResult::LutExported { .. } | JobResult::MatchedLook { .. } | JobResult::LensReport { .. } | JobResult::AppleTimes { .. } | JobResult::HdrPreview { .. } | JobResult::MergeBuilt { .. } | JobResult::MergePeek { .. } | JobResult::StackFrame { .. } | JobResult::StackBuild { .. } | JobResult::MergePeekDetail { .. } | JobResult::MergeAutoTone { .. } | JobResult::MergeFrames { .. } | JobResult::MergeOrigin { .. } | JobResult::StackDepth { .. } | JobResult::MergeStatus(_) => None,
             JobResult::Opened { index, .. }
             | JobResult::RegionRendered { index, .. }
             | JobResult::HalfRendered { index, .. }
@@ -916,10 +947,15 @@ pub fn terminal_result(job: &Job) -> Option<JobResult> {
         Job::MergePixels { source, full, .. } => Some(JobResult::MergeBuilt { file: source.file, key: source.key.clone(), loaded: None, with_full: *full }),
         // the tool waits for the single exposure and the sharp crops (`hdr_paint`: `busy`)
         Job::MergeFrames { base_key, n, crop, .. } => Some(JobResult::MergeFrames { base_key: base_key.clone(), n: *n, crop: *crop, pics: None }),
+        Job::MergeOrigin { base_key, .. } => Some(JobResult::MergeOrigin { base_key: base_key.clone(), map: None }),
+        // the view waits for it (`merge_depth.rs` of the app)
+        Job::StackDepth { key } => Some(JobResult::StackDepth { key: key.clone(), map: None }),
         // the tool asks again once its request is answered (`hdr_paint::send_status_request`)
         Job::MergeStatus { file, key, base_key, revision, .. } => Some(JobResult::MergeStatus(Box::new(crate::merge_status::MergeStatus { file: *file, key: key.clone(), base_key: base_key.clone(), revision: *revision, ..Default::default() }))),
         Job::MergeAutoTone { file, key, .. } => Some(JobResult::MergeAutoTone { file: *file, key: key.clone(), values: None }),
         Job::MergePeek { base_key, i, settings_hash, .. } => Some(JobResult::MergePeek { base_key: base_key.clone(), i: *i, settings_hash: *settings_hash, image: None }),
+        Job::StackBuild { id, settings_hash, .. } => Some(JobResult::StackBuild { id: *id, settings_hash: *settings_hash, stand: None, image: None }),
+        Job::StackFrame { key, i, edge, settings_hash, .. } => Some(JobResult::StackFrame { key: key.clone(), i: *i, edge: *edge, settings_hash: *settings_hash, image: None }),
         Job::MergePeekDetail { ticket, .. } => Some(JobResult::MergePeekDetail { ticket: ticket.key(), frame: None }),
         // the auto row waits for its answer (`App::auto_pending`)
         Job::ChartScene { index, image, .. } => Some(JobResult::ChartScene { index: *index, image: *image, result: Err("abgebrochen".into()) }),
@@ -1079,7 +1115,7 @@ pub fn lane(job: &Job) -> crate::threads::Lane {
         // the contact print is watched on screen, but its photos arrive one by one and nobody zooms into it meanwhile
         // (the sharp crops of the merge's frames are rendered ahead, as before in their own utility thread)
         // tiles on screen after an edit of several photos: the user looks at them, the photo being edited comes first
-        Job::PrepareFull { .. } | Job::Spp { prefetch: true, .. } | Job::MergePeekDetail { .. } | Job::Thumbnails { visible: true, .. } => Lane::Ahead,
+        Job::PrepareFull { .. } | Job::Spp { prefetch: true, .. } | Job::MergePeekDetail { .. } | Job::MergeOrigin { .. } | Job::StackFrame { ahead: true, .. } | Job::Thumbnails { visible: true, .. } => Lane::Ahead,
         // film tiles: the visible ones stay in front (as "Visible" at the film gate, taking turns with the test strip;
         // as "Soon" they waited behind it, measured 16.11.2026), the quiet fill of the others runs in the background
         Job::Thumbnails { .. } | Job::FilmThumbs { background: true, .. } | Job::FillAhead { .. } | Job::RawClip { .. } | Job::FilmCatalog => Lane::Back,
@@ -1132,24 +1168,16 @@ fn card_purpose(job: &Job) -> Option<pools::card::Purpose> {
     }
 }
 
-/// A crop of a Sigma photo comes from the exact base, never from the quick own pipeline while the settings use the base
-/// (that one has no highlight rebuild and other noise: a zoomed field looked like another development). The base may
-/// have been given back to save memory: it is then made here, as for the whole image. Only when it cannot be made does
-/// the crop fall back.
-fn base_for_crop(session: &Mutex<Session>, settings: &Settings, region: [usize; 4]) {
-    let s = settings.effective();
-    if s.view != develop::View::Developed || !Session::uses_spp(&s) {
-        return;
+/// A picture for a view was refused: is it only superseded? Otherwise the reason goes to the log, and a missing exact base
+/// to the interface, which then gives up on it for this photo ([`JobResult::SppFailed`]) instead of asking again and again.
+fn refused(what: &str, index: usize, e: &Refused, send: &(dyn Fn(JobResult) + Sync)) -> bool {
+    match e {
+        Refused::Superseded => return true,
+        Refused::NoBase(e) => send(JobResult::SppFailed { index, error: Text::message(e.clone()), prefetch: true }),
+        Refused::NoWay(_) | Refused::Failed(_) => {}
     }
-    let sess = timed_session_lock(session);
-    if sess.spp_ready_for(&s, region) {
-        return;
-    }
-    let t = sysdirs::clock::Instant::now();
-    match sess.ensure_spp(&s) {
-        Ok(_) => crate::log(&format!("crop: exact base was missing, made in {:.0} ms", t.elapsed().as_secs_f64() * 1000.0)),
-        Err(e) => crate::log(&format!("crop: exact base not possible, quick development instead: {e}")),
-    }
+    crate::log(&format!("{what} {index}: {e}"));
+    false
 }
 
 /// [`Job::RenderDetailWide`]: the zoomed view with preserved gamut, gates and answers as the plain jobs; where
@@ -1167,55 +1195,33 @@ fn render_detail_wide(index: usize, id: crate::DocId, settings: Settings, region
         return run_inner(plain(session, foreign, settings), send);
     }
     let t = sysdirs::clock::Instant::now();
+    let current = || generation.is_current() && edit.live();
     // extended sRGB-encoded whole image or crop; `None`: no wide output, the plain job takes over
-    let render = |session: &Option<Arc<Mutex<Session>>>, foreign: &Option<Arc<rawdev::RawDoc>>| -> Option<(usize, usize, Vec<f32>)> {
+    let render = |session: &Option<Arc<Mutex<Session>>>, foreign: &Option<Arc<rawdev::RawDoc>>| -> Result<Option<(usize, usize, Vec<f32>)>, Refused> {
         match (foreign, session) {
             (Some(doc), _) => {
                 let r = with_denoised(Some(doc), &settings, || match region {
                     Some(r) => rawdev::color::render_region_encoded_in(doc, &settings, r, part),
                     None => rawdev::color::render_full_encoded(doc, &settings),
                 });
-                match r {
+                Ok(match r {
                     Ok(b) => b.map(|b| (b.width, b.height, b.rgb)),
                     Err(e) => {
                         eprintln!("wide-gamut display: {e}");
                         None
                     }
-                }
+                })
             }
-            (None, Some(session)) => {
-                if let Some(r) = region {
-                    base_for_crop(session, &settings, r);
+            (None, Some(session)) => match crate::picture::sigma::wide(session, &settings, region, &current) {
+                Ok(img) => Ok(img.map(|i| (i.width, i.height, i.data))),
+                // (the plain job says it)
+                Err(Refused::Failed(e)) => {
+                    eprintln!("wide-gamut display: {e}");
+                    Ok(None)
                 }
-                // from the shared Sigma base without the session lock, else the session as the plain jobs do
-                // a crop: the whole base or a part of it that serves the crop (`Session::spp_for_region`)
-                let (cal, base) = {
-                    let sess = timed_session_lock(session);
-                    (sess.cal.clone(), match region {
-                        Some(r) => sess.spp_for_region(&settings, r),
-                        None => sess.spp_snapshot(),
-                    })
-                };
-                if !develop::session::wide_display_possible(&cal, &settings.effective()) {
-                    return None;
-                }
-                let img = match base.and_then(|b| develop::session::wide_from_base(&cal, &b, &settings, region)) {
-                    Some(img) => Some(img),
-                    None => {
-                        let mut sess = timed_session_lock(session);
-                        let r = match region {
-                            Some(r) => sess.render_region_wide(&settings, r),
-                            None => sess.render_full_wide(&settings, true),
-                        };
-                        r.unwrap_or_else(|e| {
-                            eprintln!("wide-gamut display: {e}");
-                            None
-                        })
-                    }
-                };
-                img.map(|i| (i.width, i.height, i.data))
-            }
-            _ => None,
+                Err(e) => Err(e),
+            },
+            _ => Ok(None),
         }
     };
     match region {
@@ -1234,9 +1240,17 @@ fn render_detail_wide(index: usize, id: crate::DocId, settings: Settings, region
                 send(JobResult::RegionFailed { index, superseded: true });
                 return;
             }
-            let Some((w, h, rgb)) = render(&session, &foreign) else {
-                drop(gate);
-                return run_inner(plain(session, foreign, settings), send);
+            let (w, h, rgb) = match render(&session, &foreign) {
+                Ok(Some(img)) => img,
+                Ok(None) => {
+                    drop(gate);
+                    return run_inner(plain(session, foreign, settings), send);
+                }
+                Err(e) => {
+                    let superseded = refused("crop", index, &e, send);
+                    send(JobResult::RegionFailed { index, superseded });
+                    return;
+                }
             };
             if !edit.live() && !crate::sharp_hold::keep_outdated_crop(crate::sharp_hold::enabled(), 1) {
                 // outdated while computing: neither converted nor shown (unless the view holds its newest sharp crop)
@@ -1269,9 +1283,17 @@ fn render_detail_wide(index: usize, id: crate::DocId, settings: Settings, region
                 return;
             }
             let origin = (foreign.is_some() || session.is_some()).then_some(Origin::Data(id));
-            let Some((w, h, rgb)) = render(&session, &foreign) else {
-                drop(_gate);
-                return run_inner(plain(session, foreign, settings), send);
+            let (w, h, rgb) = match render(&session, &foreign) {
+                Ok(Some(img)) => img,
+                Ok(None) => {
+                    drop(_gate);
+                    return run_inner(plain(session, foreign, settings), send);
+                }
+                Err(e) => {
+                    let superseded = refused("full resolution", index, &e, send);
+                    send(if superseded { outdated(settings) } else { JobResult::FullFailed { index, settings, outdated: false, sent: edit.sent(generation.sent()) } });
+                    return;
+                }
             };
             if !live() {
                 send(outdated(settings));
@@ -1377,7 +1399,7 @@ pub fn wide_job(index: usize, loaded: &Loaded, settings: &Settings) -> Option<Jo
 
 /// The Sigma preview a render of these settings starts from: sensor view, Sigma's exact base (once there and used),
 /// else the own pipeline.
-fn sigma_preview<'a>(previews: &'a Previews, settings: &Settings) -> &'a Arc<Preview> {
+pub(crate) fn sigma_preview<'a>(previews: &'a Previews, settings: &Settings) -> &'a Arc<Preview> {
     match settings.view {
         v if v != View::Developed => &previews.sensor,
         _ => developed_preview(previews, settings),
@@ -1452,7 +1474,7 @@ fn exact_base_if_rough(loaded: &mut Doc, settings: &Settings) {
 /// Renders `doc` with `f`, with its denoised image when that is there or on disk; one still computed is not waited for.
 /// An image that arrived while `f` ran without it: once more, so nothing made without it is handed out after its
 /// arrival was announced.
-fn with_denoised<T>(doc: Option<&rawdev::RawDoc>, s: &Settings, f: impl Fn() -> T) -> T {
+pub(crate) fn with_denoised<T>(doc: Option<&rawdev::RawDoc>, s: &Settings, f: impl Fn() -> T) -> T {
     let there = doc.is_none_or(|d| rawdev::ai_denoise::recall(d, s));
     let r = f();
     if !there && doc.is_some_and(|d| !rawdev::ai_denoise::pending(d, s)) { f() } else { r }
@@ -1559,6 +1581,10 @@ pub fn run(job: Job, send: &(dyn Fn(JobResult) + Sync)) {
         None => run_inner(job, send),
     }
     RUNNING.fetch_sub(1, Ordering::SeqCst);
+    // every step the processor computed instead of the card, once per reason and session (`pools::compute_path`)
+    for step in pools::compute_path::first_seen() {
+        crate::log(&format!("computing step on the processor, first time in {kind}: {}", step.line()));
+    }
     if crate::env::var_os("GRAINEO_LOG").is_some() {
         eprintln!("job {kind}: {:.0?} (concurrent {n})", t.elapsed());
     }
@@ -1649,7 +1675,7 @@ fn install_spp_with_preview(session: &Mutex<Session>, key: develop::SppKey, coun
 
 /// Lock the Sigma session and, with `GRAINEO_LOG`, report waits over 20 ms (`gate session: waited <ms> ms (lane
 /// <thread name>)`, like the gates themselves).
-fn timed_session_lock(m: &Mutex<Session>) -> std::sync::MutexGuard<'_, Session> {
+pub(crate) fn timed_session_lock(m: &Mutex<Session>) -> std::sync::MutexGuard<'_, Session> {
     let t = sysdirs::clock::Instant::now();
     let g = m.lock().unwrap_or_else(|e| e.into_inner());
     log_gate_wait("session", t);
@@ -1698,7 +1724,14 @@ pub fn run_inner(mut job: Job, send: &(dyn Fn(JobResult) + Sync)) {
                     send(JobResult::Opened { index, loaded: loaded.into_data(), prefetch: false })
                 }
                 Ok(None) => note_cancelled("open", &path, "photo changed while loading"),
-                Err(error) => send(JobResult::OpenFailed { index, error: Text::message(error) }),
+                Err(error) => {
+                    // the decoder's words do not tell a file that is not there from one it cannot read
+                    let error = match rawdev::host::get().original_gone(&path) {
+                        Some(state) => format!("{GONE}{state}: {error}"),
+                        None => error,
+                    };
+                    send(JobResult::OpenFailed { index, error: Text::message(error) })
+                }
             }
         }
         Job::Prefetch { index, path, settings, copy, cancel } => {
@@ -1895,7 +1928,15 @@ pub fn run_inner(mut job: Job, send: &(dyn Fn(JobResult) + Sync)) {
             let pics = crate::docs::get(id).and_then(|e| e.foreign).and_then(|doc| crate::hdr_frames::frame_pictures(&doc, &base_key, n, crop));
             send(JobResult::MergeFrames { base_key, n, crop, pics });
         }
-        Job::MergeStatus { file, key, base_key, motion, revision } => send(JobResult::MergeStatus(Box::new(crate::merge_status::read_status(file, key, base_key, motion, revision)))),
+        Job::MergeOrigin { id, base_key } => {
+            let map = crate::docs::get(id).and_then(|e| e.foreign).and_then(|doc| crate::hdr_frames::origin(&doc, &base_key)).map(Box::new);
+            send(JobResult::MergeOrigin { base_key, map });
+        }
+        Job::StackDepth { key } => {
+            let map = rawdev::focus_merged::calm_depth(&key).map(|m| (m.px, m.w, m.h));
+            send(JobResult::StackDepth { key, map });
+        }
+        Job::MergeStatus { file, key, base_key, motion, depth, revision } => send(JobResult::MergeStatus(Box::new(crate::merge_status::read_status(file, key, base_key, (motion, depth), revision)))),
         Job::MergeAutoTone { id, file, key, settings, strength } => {
             let values = crate::docs::get(id).and_then(|e| e.foreign).and_then(|doc| doc.auto_tone_hdr(&settings, strength));
             send(JobResult::MergeAutoTone { file, key, values });
@@ -1903,6 +1944,17 @@ pub fn run_inner(mut job: Job, send: &(dyn Fn(JobResult) + Sync)) {
         Job::MergePeek { id, base_key, n, i, settings, settings_hash } => {
             let image = crate::docs::get(id).and_then(|e| e.foreign).and_then(|doc| crate::hdr_frames::render_peek(&doc, &base_key, n, i, &settings));
             send(JobResult::MergePeek { base_key, i, settings_hash, image });
+        }
+        Job::StackBuild { id, after, settings, settings_hash } => {
+            let doc = crate::docs::get(id).and_then(|e| e.foreign);
+            let (stand, image) = doc.and_then(|doc| rawdev::focus_build::developed(&doc, after, &settings)).unzip();
+            let image = image.flatten().map(|m| crate::pixels::Pixels::from_rgb([m.width, m.height], &m.to_rgb8()));
+            send(JobResult::StackBuild { id, settings_hash, stand, image });
+        }
+        Job::StackFrame { id, key, i, edge, settings, settings_hash, .. } => {
+            let doc = crate::docs::get(id).and_then(|e| e.foreign);
+            let image = doc.and_then(|doc| rawdev::focus_frames::developed(&doc, i, edge, &settings)).map(|m| crate::pixels::Pixels::from_rgb([m.width, m.height], &m.to_rgb8()));
+            send(JobResult::StackFrame { key, i, edge, settings_hash, image });
         }
         Job::MergePeekDetail { id, base_key, n, region, settings, ticket: latest, held } => {
             let ticket = latest.key();
@@ -2030,35 +2082,14 @@ pub fn run_inner(mut job: Job, send: &(dyn Fn(JobResult) + Sync)) {
                     Ok(img) => (img, render_factor),
                     Err(e) => {eprintln!("grain loupe: {e}; full pixel view");match doc.render_region(&settings,region){Ok(img)=>(img,1),Err(e)=>{eprintln!("crop: {e}");send(JobResult::RegionFailed { index, superseded: false });return;}}}
                 },
-                (None, Some(session)) => {
-                    base_for_crop(session, &settings, region);
-                    // the Sigma base is shared: snapshot under the lock, rendering without it; the session itself
-                    // (own pipeline, under the lock) only when the settings do not use the base or it is not there
-                    let (cal, base) = {
-                        let sess = timed_session_lock(session);
-                        (sess.cal.clone(), sess.spp_for_region(&settings, region))
-                    };
-                    let shared = base.and_then(|b| match develop::session::grain_region_from_base(&cal, &b, &settings, region, render_factor) {
-                        Ok(img) => Some((img, render_factor)),
-                        Err(e) => develop::session::region_from_base(&cal, &b, &settings, region).map(|img| {
-                            eprintln!("grain loupe: {e}; full pixel view");
-                            (img, 1)
-                        }),
-                    });
-                    match shared {
-                        Some(r) => r,
-                        None => {
-                            let mut sess = timed_session_lock(session);
-                            match sess.render_grain_region(&settings, region, render_factor) {
-                                Ok(img) => (img, render_factor),
-                                Err(e) => {
-                                    eprintln!("grain loupe: {e}; full pixel view");
-                                    (sess.render_region(&settings, region), 1)
-                                }
-                            }
-                        }
+                (None, Some(session)) => match crate::picture::sigma::crop(session, &settings, region, render_factor, &|| generation.is_current() && edit.live()) {
+                    Ok(done) => done,
+                    Err(e) => {
+                        let superseded = refused("crop", index, &e, send);
+                        send(JobResult::RegionFailed { index, superseded });
+                        return;
                     }
-                }
+                },
                 _ => { send(JobResult::RegionFailed { index, superseded: false }); return }
             };
             if !edit.live() && !crate::sharp_hold::keep_outdated_crop(crate::sharp_hold::enabled(), factor) {
@@ -2113,29 +2144,14 @@ pub fn run_inner(mut job: Job, send: &(dyn Fn(JobResult) + Sync)) {
                         return;
                     }
                 },
-                (None, Some(session)) => {
-                    // from the shared Sigma base without the session lock; otherwise (own pipeline or base still
-                    // missing: the export path computes it) under the lock as before
-                    let (cal, base) = {
-                        let sess = timed_session_lock(session);
-                        (sess.cal.clone(), sess.spp_snapshot())
-                    };
-                    if !live() {
-                        send(outdated(settings));
+                (None, Some(session)) => match crate::picture::sigma::whole(session, &settings, &live) {
+                    Ok(img) => img,
+                    Err(e) => {
+                        let superseded = refused("full resolution", index, &e, send);
+                        send(if superseded { outdated(settings) } else { JobResult::FullFailed { index, settings, outdated: false, sent: edit.sent(generation.sent()) } });
                         return;
                     }
-                    match base.and_then(|b| develop::session::full_from_base(&cal, &b, &settings)) {
-                        Some(img) => img,
-                        None => {
-                            let mut sess = timed_session_lock(session);
-                            if !live() {
-                                send(outdated(settings));
-                                return;
-                            }
-                            sess.render_full(&settings)
-                        }
-                    }
-                }
+                },
                 _ => unreachable!("origin checked above"),
             };
             if !live() {
@@ -2744,21 +2760,6 @@ pub fn output_source(path: &std::path::Path, settings: Settings, image: i64, wit
     Ok(OutputSource { path: file, shot, stem, settings })
 }
 
-/// The developed photo of `src` in full resolution, encoded in `space` (crop, rotation, border, output size of its
-/// settings applied): the rendering of the export, shared with printing. Other cameras through `rawdev`, Sigma
-/// through a session. It waits for the neural denoising the settings ask for; `keep_going` ends the wait.
-pub fn render_for_output(src: &OutputSource, engine: Engine, space: graineo_color::Space, keep_going: &(dyn Fn() -> bool + Sync)) -> Result<develop::Rgb16, String> {
-    if crate::image_kind::of(&src.path) != crate::image_kind::ImageKind::Foveon {
-        let mut doc = rawdev::RawDoc::open_for_output(&src.path, &src.settings, keep_going)?.ok_or_else(|| "abgebrochen".to_string())?;
-        rawdev::lightroom::apply_orientation(&mut doc);
-        rawdev::export::render_color(&doc, &src.settings, space)
-    } else {
-        let mut sess = Session::open_for(&src.path, &src.settings).map_err(|e| e.to_string())?;
-        ensure_sigma_for(&sess, &src.settings, engine, keep_going)?;
-        develop::export::color::render(&mut sess, &src.settings, engine, space).map(|(img, _)| img).map_err(|e| e.to_string())
-    }
-}
-
 /// The neural denoising of a Sigma photo before its output with `engine` ([`rawdev::ai_denoise::ensure_sigma`]).
 pub(crate) fn ensure_sigma_for(sess: &Session, s: &Settings, engine: Engine, keep_going: &(dyn Fn() -> bool + Sync)) -> Result<(), String> {
     if develop::export::engine_for(sess, s, engine) != Engine::Spp {
@@ -2767,25 +2768,9 @@ pub(crate) fn ensure_sigma_for(sess: &Session, s: &Settings, engine: Engine, kee
     rawdev::ai_denoise::ensure_sigma(sess, s, keep_going)
 }
 
-/// Longest edge of the photo [`render_for_output_small`] develops from (before crop and rotation).
+/// Longest edge of the photo a small output ([`crate::picture::Size::Fitted`]) is developed from (before crop and
+/// rotation).
 pub const OUTPUT_SMALL_EDGE: usize = rawdev::PREVIEW_EDGE;
-
-/// [`render_for_output`] from the photo's preview stage (at most [`OUTPUT_SMALL_EDGE`] pixels long, a large JPEG
-/// decoded at a reduced size) instead of the full resolution, for outputs that need only a small image (print cells
-/// of a contact sheet): the stages of the full development at the size of the fitted view. `None`: this photo has no
-/// such way (Sigma photos, a merged photo whose result is not computed yet) – the caller develops it in full.
-pub fn render_for_output_small(src: &OutputSource, space: graineo_color::Space, keep_going: &dyn Fn() -> bool) -> Result<Option<develop::Rgb16>, String> {
-    if crate::image_kind::of(&src.path) == crate::image_kind::ImageKind::Foveon {
-        return Ok(None);
-    }
-    let mut doc = rawdev::RawDoc::open_preview_for(&src.path, &src.settings, keep_going)?.ok_or_else(|| "abgebrochen".to_string())?;
-    if doc.stands_in() {
-        return Ok(None);
-    }
-    rawdev::ai_denoise::ensure(&doc, &src.settings, keep_going)?;
-    rawdev::lightroom::apply_orientation(&mut doc);
-    rawdev::export::render_color_preview(&doc, &src.settings, space).map(Some)
-}
 
 /// Renames the finished side file `finished` to the destination name without overwriting anything. If the name
 /// is taken in the meantime, the next free one is used ("Name-2.jpg" …). Returns: the final path.
@@ -3429,12 +3414,14 @@ mod export_safety_tests {
         let source = root.join("camera.jpg");
         let data: Vec<u16> = (0..64 * 48).flat_map(|i| [(i * 11 % 65536) as u16, 30000, 20000]).collect();
         develop::export::write_jpeg(&develop::Rgb16 { width: 64, height: 48, data }, &source, 95).unwrap();
+        let detail = photo_meta::capture_detail::CaptureDetail { nanos: Some(370_000_000), utc_offset: Some(-90) };
         let shot = library::export_meta::Shot {
             make: Some("FUJIFILM".into()),
             model: Some("X-T5".into()),
             lens_make: Some("FUJIFILM".into()),
             lens: Some("XF23mmF1.4 R LM WR".into()),
             date: Some("2025:06:01 10:20:30".into()),
+            date_detail: detail,
             exposure_time: Some(1.0 / 250.0),
             f_number: Some(1.4),
             iso: Some(200),
@@ -3466,6 +3453,7 @@ mod export_safety_tests {
         assert_eq!(h.props.lens.as_deref(), Some("XF23mmF1.4 R LM WR"));
         assert_eq!(h.lens_make.as_deref(), Some("FUJIFILM"));
         assert_eq!(h.props.capture.as_deref(), Some("2025-06-01T10:20:30"));
+        assert_eq!(h.props.capture_detail, detail);
         assert_eq!(h.props.iso, Some(200));
         assert_eq!(h.props.aperture, Some(1.4));
         assert!(h.props.time.is_some_and(|t| (t - 1.0 / 250.0).abs() < 1e-9), "{:?}", h.props.time);
@@ -4441,7 +4429,7 @@ mod classic_first_picture_tests {
             let before = sigma_preview(&old, &settings).render(cal, &settings);
             let export = {
                 let mut s = Session::open_for(&path, &settings).unwrap();
-                s.render_full(&settings)
+                s.render_full(&settings).unwrap()
             };
             let r = fitted(&export, 1600);
             let (b, n) = (difference(&fitted(&before, 1600), &r), difference(&fitted(&first, 1600), &r));
@@ -4794,7 +4782,8 @@ mod auto_job_tests {
         let quick = {
             let mut g = sess.lock().unwrap();
             g.release_heavy();
-            g.render_region(&s, region).to_rgb8()
+            assert!(g.render_region(&s, region).is_err(), "a crop without its base");
+            develop::local::crop(&g.render_full_own(&s), region).to_rgb8()
         };
         let far = |a: &[u8], b: &[u8]| a.iter().zip(b).filter(|(a, b)| a.abs_diff(**b) > 20).count() * 100 / a.len();
         assert!(far(&want, &quick) >= 2, "the photo shows no difference between the two ways ({} %)", far(&want, &quick));
@@ -4853,9 +4842,13 @@ mod wire_tests {
             Job::HdrPreview { .. } => "HdrPreview",
             Job::MergePixels { .. } => "MergePixels",
             Job::MergePeek { .. } => "MergePeek",
+            Job::StackFrame { .. } => "StackFrame",
+            Job::StackBuild { .. } => "StackBuild",
             Job::MergePeekDetail { .. } => "MergePeekDetail",
             Job::AiDenoise { .. } => "AiDenoise",
             Job::MergeFrames { .. } => "MergeFrames",
+            Job::MergeOrigin { .. } => "MergeOrigin",
+            Job::StackDepth { .. } => "StackDepth",
             Job::MergeStatus { .. } => "MergeStatus",
             Job::MergeAutoTone { .. } => "MergeAutoTone",
             Job::ScanBounds { .. } => "ScanBounds",
@@ -4929,8 +4922,12 @@ mod wire_tests {
             JobResult::MergeBuilt { .. } => "MergeBuilt",
             JobResult::MergePeek { .. } => "MergePeek",
             JobResult::MergeFrames { .. } => "MergeFrames",
+            JobResult::MergeOrigin { .. } => "MergeOrigin",
+            JobResult::StackDepth { .. } => "StackDepth",
             JobResult::MergeStatus(_) => "MergeStatus",
             JobResult::MergeAutoTone { .. } => "MergeAutoTone",
+            JobResult::StackFrame { .. } => "StackFrame",
+            JobResult::StackBuild { .. } => "StackBuild",
             JobResult::MergePeekDetail { .. } => "MergePeekDetail",
             JobResult::Wide { .. } => "Wide",
             JobResult::DetailWide { .. } => "DetailWide",
@@ -5010,12 +5007,16 @@ mod wire_tests {
             Job::ExportLut { settings: Default::default(), name: "k".into(), path: PathBuf::from("/x/a.X3F") },
             Job::ExportLookLut { id: id, settings: s.clone(), name: "k".into(), path: PathBuf::from("/x/a.X3F") },
             Job::HdrPreview { index: 3, id: id, settings: s.clone(), w: 3, h: 3, rgb: Default::default(), glow: Default::default() },
-            Job::MergePixels { id: id, source: rawdev::merged::MergedSource::new(3, vec![PathBuf::from("/x/a.dng")], hdr::Settings::default(), "k".into(), "b".into()), preview: true, full: true, meta: rawdev::merged::Meta { summary: hdr::Summary { reference: 1, ev: vec![-1.0, 0.0], shift: vec![0.0, 0.5], warnings: Vec::new() }, headroom: 4.0, algo: 1, pattern: [[0; 6]; 6], base: Some("b".into()) }, path: PathBuf::from("/x/a.X3F"), settings: s.clone() },
+            Job::MergePixels { id: id, source: rawdev::merged::MergedSource::new(3, vec![PathBuf::from("/x/a.dng")], hdr::Settings::default(), "k".into(), "b".into()), preview: true, full: true, meta: rawdev::merged::Meta { summary: hdr::Summary { reference: 1, ev: vec![-1.0, 0.0], shift: vec![0.0, 0.5], warnings: Vec::new() }, headroom: 4.0, algo: 1, pattern: [[0; 6]; 6], base: Some("b".into()), focus: None }, path: PathBuf::from("/x/a.X3F"), settings: s.clone() },
             Job::MergePeek { id: id, base_key: "k".into(), n: 3, i: 3, settings: s.clone(), settings_hash: 7 },
+            Job::StackFrame { id: id, key: "k".into(), i: 3, edge: 320, settings: s.clone(), settings_hash: 7, ahead: true },
+            Job::StackBuild { id: id, after: Some((2, 5)), settings: s.clone(), settings_hash: 7 },
             Job::MergePeekDetail { id: id, base_key: "k".into(), n: 3, region: [1, 2, 3, 4], settings: s.clone(), ticket: crate::live::Latest::new(4, crate::live::Counter::new(4)), held: crate::live::Choice::default() },
             Job::AiDenoise { id: id, settings: s.clone() },
             Job::MergeFrames { id: id, base_key: "k".into(), n: 3, crop: Some([1, 2, 3, 4]) },
-            Job::MergeStatus { file: 7, key: "k".into(), base_key: "b".into(), motion: true, revision: 2 },
+            Job::MergeOrigin { id: id, base_key: "k".into() },
+            Job::StackDepth { key: "k".into() },
+            Job::MergeStatus { file: 7, key: "k".into(), base_key: "b".into(), motion: true, depth: true, revision: 2 },
             Job::MergeAutoTone { id: id, file: 9, key: "k".into(), settings: s.clone(), strength: 0.5 },
             Job::ScanBounds { key: 7, image: 9, path: PathBuf::from("/x/a.X3F"), id: id, settings: s.clone() },
             Job::ToneCurve { settings: Default::default(), key: "k".into() },
@@ -5085,8 +5086,12 @@ mod wire_tests {
             JobResult::MergeBuilt { file: 9, key: "k".into(), loaded: Some(Box::new(opened())), with_full: true },
             JobResult::MergePeek { base_key: "k".into(), i: 3, settings_hash: 7, image: Default::default() },
             JobResult::MergeFrames { base_key: "k".into(), n: 3, crop: Some([1, 2, 3, 4]), pics: Default::default() },
+            JobResult::MergeOrigin { base_key: "k".into(), map: Some(Box::new(hdr::origin::Origin { w: 1, h: 1, frame: vec![2], state: vec![1] })) },
+            JobResult::StackDepth { key: "k".into(), map: Some((vec![[0.5, 1.0, 0.0]], 1, 1)) },
             JobResult::MergeStatus(Box::new(crate::merge_status::MergeStatus { file: 7, job: Some((rawdev::merged::Phase::Full, 0.5, 0.9)), motion: Some(Some((vec![0.5], 1, 1))), ..Default::default() })),
             JobResult::MergeAutoTone { file: 9, key: "k".into(), values: Default::default() },
+            JobResult::StackFrame { key: "k".into(), i: 3, edge: 320, settings_hash: 7, image: Default::default() },
+            JobResult::StackBuild { id: id, settings_hash: 7, stand: Some(rawdev::focus_build::Stand { build: 2, done: vec![1, 0], share: vec![0.25, 0.75] }), image: Default::default() },
             JobResult::MergePeekDetail { ticket: 7, frame: Default::default() },
             JobResult::Wide { index: 3, settings: s.clone(), region: Some([1, 2, 3, 4]), image: wide() },
             JobResult::DetailWide { index: 3, settings: s.clone(), region: [1, 2, 3, 4], full: true, size: [5, 6], image: wide(), half: Some((1, 1, wide())), seconds: 0.5, sent: Default::default() },

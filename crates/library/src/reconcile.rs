@@ -104,6 +104,8 @@ pub struct Report {
     /// files whose state changed in this run (present / missing / volume missing): the views must reload even if
     /// no file was added or lost, e.g. after a network drive was connected again (state 2 → 0)
     pub status_changed: usize,
+    /// present files whose size or time differs from the last run (overwritten in place, saved again)
+    pub files_changed: usize,
     /// folders (root folders included) the system refused to read (macOS privacy: network volumes or files and folders
     /// not allowed for graineo); their files keep their state
     pub denied: Vec<String>,
@@ -154,6 +156,7 @@ impl Report {
             "folders_unchanged": self.folders_unchanged,
             "files_stat": self.files_stat,
             "status_changed": self.status_changed,
+            "files_changed": self.files_changed,
             "denied": self.denied,
             "held_folders": self.held_folders,
             "held_images": self.held_images,
@@ -264,15 +267,23 @@ pub fn folder_unchanged(last: Option<&(Option<i64>, i64)>, mtime_ns: Option<i64>
 /// although the sync takes in no new files there otherwise ([`crate::manage::PARTIAL`]): the photos chosen by an
 /// import ("Auswahl zur Bibliothek hinzufügen").
 pub fn reconcile_admitting(db: &Db, stem_only: Option<i64>, admit: &HashSet<String>, progress: &dyn Fn(&str)) -> Result<Report, String> {
-    run_admitting(db, stem_only, &Options { depth: Depth::Full, write_now: None, progress, count: &|_, _| {}, pause: &|| {}, ask_large: false, stop: None }, admit)
+    run_admitting(db, stem_only, &Options { depth: Depth::Full, write_now: None, progress, count: &|_, _| {}, pause: &|| {}, ask_large: false, stop: None }, admit, None)
 }
 
 /// Sync with the given [`Options`].
 pub fn run(db: &Db, stem_only: Option<i64>, o: &Options) -> Result<Report, String> {
-    run_admitting(db, stem_only, o, &HashSet::new())
+    run_admitting(db, stem_only, o, &HashSet::new(), None)
 }
 
-fn run_admitting(db: &Db, stem_only: Option<i64>, o: &Options, admit: &HashSet<String>) -> Result<Report, String> {
+/// Sync of the root folder `root` for "Ordner neu einlesen": below `rel` (relative path with '/' at the end, "" = the
+/// whole root folder) every file is checked whatever [`Options::depth`] says, so a file overwritten in place in an
+/// otherwise unchanged folder is noticed too. The folder model holds as in every sync: a selection takes in nothing
+/// new, an excluded folder stays out.
+pub fn run_folder(db: &Db, root: i64, rel: &str, o: &Options) -> Result<Report, String> {
+    run_admitting(db, Some(root), o, &HashSet::new(), Some(rel))
+}
+
+fn run_admitting(db: &Db, stem_only: Option<i64>, o: &Options, admit: &HashSet<String>, thorough: Option<&str>) -> Result<Report, String> {
     // compared in one form whatever the separators (Windows: root folder `D:\X\Rep/` + name against `D:\X\Rep\R2.JPG`)
     let admit: HashSet<String> = admit.iter().map(|p| crate::path_key(p)).collect();
     let admit = &admit;
@@ -298,6 +309,8 @@ fn run_admitting(db: &Db, stem_only: Option<i64>, o: &Options, admit: &HashSet<S
     if stem_only.is_none() && !crate::move_job::active() {
         crate::folder_model::merge_deferred(db);
     }
+    // a batch rename that stopped when its drive went away goes on now that the drive may be back
+    crate::batch_rename::resume_waiting(db);
     let stems = db.roots().map_err(error)?;
     let all_roots = stems.clone();
     let stems: Vec<&crate::db::Root> = stems.iter().filter(|s| stem_only.is_none_or(|n| n == s.id) && s.origin != crate::apple_photos::ORIGIN).collect();
@@ -311,6 +324,8 @@ fn run_admitting(db: &Db, stem_only: Option<i64>, o: &Options, admit: &HashSet<S
     // never loses its edits, and a restart continues with the folders not yet saved (quick sync).
     let mut steps: Vec<Step> = Vec::new();
     let mut tail: Vec<Step> = Vec::new();
+    // folders a batch rename changes from here on: what this run saw there is not written ([`RenamedFolders`])
+    let renames = RenamedFolders { since: crate::rename_watch::now(), roots: stems.iter().map(|s| (s.id, s.path.clone())).collect() };
     let mut last_flush = Instant::now();
     let mut new_files: Vec<(i64, i64, String)> = Vec::new();
     let mut missing_items: Vec<(i64, Option<i64>, String)> = Vec::new();
@@ -343,7 +358,7 @@ fn run_admitting(db: &Db, stem_only: Option<i64>, o: &Options, admit: &HashSet<S
     // the Photos library is synced by `apple_photos::reconcile` (many originals are only in iCloud)
     for s in stems {
         if o.stopped() {
-            return Err(stop_run(db, run, &mut b, &mut steps, &mut new_files));
+            return Err(stop_run(db, run, &mut b, &mut steps, &mut new_files, &renames));
         }
         let s_expected = last_scan.get(&s.id).map_or(0, |m| m.len()).max(folders_known.get(&s.id).copied().unwrap_or(0));
         let done_before = done;
@@ -416,9 +431,10 @@ fn run_admitting(db: &Db, stem_only: Option<i64>, o: &Options, admit: &HashSet<S
         let mut batch: Vec<String> = vec![String::new()];
         while let Some(rel) = batch.pop() {
             if o.stopped() {
-                return Err(stop_run(db, run, &mut b, &mut steps, &mut new_files));
+                return Err(stop_run(db, run, &mut b, &mut steps, &mut new_files, &renames));
             }
             if steps.len() >= FLUSH_STEPS || (!steps.is_empty() && last_flush.elapsed().as_secs() >= FLUSH_SECS) {
+                renames.drop_from(db, &mut steps, &mut b);
                 write_steps(db, &steps, run, &mut b, &mut new_files).map_err(error)?;
                 steps.clear();
                 last_flush = Instant::now();
@@ -507,7 +523,7 @@ fn run_admitting(db: &Db, stem_only: Option<i64>, o: &Options, admit: &HashSet<S
             visited.insert(rel.clone());
             let partial_here = crate::manage::is_partial(&excluded, &rel);
             let known = folder_id.and_then(|o| files.remove(&o)).unwrap_or_default();
-            let unchanged = o.depth == Depth::Quick && folder_unchanged(last.get(&rel), mtime_ns, entries);
+            let unchanged = o.depth == Depth::Quick && !thorough.is_some_and(|t| rel.starts_with(t)) && folder_unchanged(last.get(&rel), mtime_ns, entries);
             if unchanged {
                 b.folders_unchanged += 1;
             } else {
@@ -587,6 +603,9 @@ fn run_admitting(db: &Db, stem_only: Option<i64>, o: &Options, admit: &HashSet<S
                     Some(d) => {
                         b.existing += 1;
                         b.status_changed += usize::from(d.status != 0);
+                        if d.status == 0 && d.size.is_some() && (d.size != Some(size) || d.mtime != mtime) {
+                            b.files_changed += 1;
+                        }
                         if d.status != 0 || d.size != Some(size) || d.mtime != mtime {
                             steps.push(Step::Present { id: d.id, size, mtime });
                         }
@@ -659,7 +678,7 @@ fn run_admitting(db: &Db, stem_only: Option<i64>, o: &Options, admit: &HashSet<S
     b.pause_ms = paused.as_millis();
     // last point to stop: from here on the run writes (see [`Options::stop`])
     if o.stopped() {
-        return Err(stop_run(db, run, &mut b, &mut steps, &mut new_files));
+        return Err(stop_run(db, run, &mut b, &mut steps, &mut new_files, &renames));
     }
     (o.count)(total, total);
     b.held_folders = held.len();
@@ -667,6 +686,8 @@ fn run_admitting(db: &Db, stem_only: Option<i64>, o: &Options, admit: &HashSet<S
     b.held_unseen = crate::held_folders::store(db, &held_scanned, held, &lr_clean)?;
     progress("Änderungen eintragen …");
     steps.append(&mut tail);
+    let renamed = renames.drop_from(db, &mut steps, &mut b);
+    missing_items.retain(|m| !renamed.contains(&m.0));
     write_steps(db, &steps, run, &mut b, &mut new_files).map_err(error)?;
     drop(steps);
     // relink files moved/renamed in the Finder (instead of "missing" + "new"), also against the untouched new files
@@ -749,7 +770,8 @@ fn run_admitting(db: &Db, stem_only: Option<i64>, o: &Options, admit: &HashSet<S
 /// Closes the run entry of a stopped run and returns [`STOPPED`]. What was read but not written yet (except
 /// "missing", see [`run_admitting`]) is written first, so the next run continues; a run that entered new files is
 /// noted as unsettled ([`UNSETTLED_KEY`]).
-fn stop_run(db: &Db, run: i64, b: &mut Report, steps: &mut Vec<Step>, new_files: &mut Vec<(i64, i64, String)>) -> String {
+fn stop_run(db: &Db, run: i64, b: &mut Report, steps: &mut Vec<Step>, new_files: &mut Vec<(i64, i64, String)>, renames: &RenamedFolders) -> String {
+    renames.drop_from(db, steps, b);
     if let Err(e) = write_steps(db, steps, run, b, new_files) {
         eprintln!("sync: saving the stopped run failed: {e}");
     }
@@ -821,6 +843,47 @@ enum Step {
     Unscan { root: i64, rel: String },
 }
 
+/// Folders a batch rename changed while a run was on its way ([`crate::rename_watch`]).
+struct RenamedFolders {
+    since: u64,
+    roots: Vec<(i64, String)>,
+}
+
+impl RenamedFolders {
+    fn dir(&self, root: i64, rel: &str) -> Option<String> {
+        self.roots.iter().find(|r| r.0 == root).map(|r| format!("{}{rel}", r.1))
+    }
+
+    /// Remove what the run saw in such folders from `steps`: a listing made during the rename holds names the library
+    /// has not got yet, and no longer the ones it has. Their state is not noted either, so the next run looks again.
+    /// Returns the files that would have been marked missing.
+    fn drop_from(&self, db: &Db, steps: &mut Vec<Step>, b: &mut Report) -> HashSet<i64> {
+        let changed = |dir: &str| crate::rename_watch::changed_since(Path::new(dir), self.since);
+        let mut folders: HashMap<i64, Option<String>> = HashMap::new();
+        let mut files = HashSet::new();
+        steps.retain(|s| match s {
+            Step::New(n) => !self.dir(n.root, &n.rel).is_some_and(|d| changed(&d)),
+            Step::Scan { root, rel, .. } => !self.dir(*root, rel).is_some_and(|d| changed(&d)),
+            Step::Missing { id, folder, name } => {
+                let dir = folders.entry(*folder).or_insert_with(|| {
+                    let q = db.conn.query_row("SELECT s.path || o.path FROM folder o JOIN root_folder s ON s.id = o.root WHERE o.id = ?1", [folder], |r| r.get::<_, String>(0)).ok();
+                    q.filter(|d| changed(d))
+                });
+                let Some(dir) = dir else { return true };
+                files.insert(*id);
+                b.missing = b.missing.saturating_sub(1);
+                b.status_changed = b.status_changed.saturating_sub(1);
+                b.missing_per_folder.remove(dir.as_str());
+                b.missing_list.retain(|m| *m != format!("{dir}{name}"));
+                false
+            }
+            _ => true,
+        });
+        b.selection_new.retain(|dir, _| !changed(dir));
+        files
+    }
+}
+
 struct NewFile {
     root: i64,
     rel: String,
@@ -861,6 +924,7 @@ fn write_steps(db: &Db, steps: &[Step], run: i64, b: &mut Report, new_files: &mu
         noted: bool,
     }
     let mut new_folders: HashMap<(i64, String), i64> = HashMap::new();
+    let first_new = new_files.len();
     let mut done = 0;
     while done < steps.len() {
         // a short block, then the user's writes get in (and other background work)
@@ -937,6 +1001,15 @@ fn write_steps(db: &Db, steps: &[Step], run: i64, b: &mut Report, new_files: &mu
         new_files.extend(part.files);
         for format in part.formats {
             *b.new_per_format.entry(format.to_string()).or_default() += 1;
+        }
+    }
+    // photos that left the library and are back: at their places in collections again (`crate::collection_keep`)
+    let came: Vec<i64> = new_files[first_new..].iter().map(|n| n.0).collect();
+    if !came.is_empty() {
+        match crate::collection_keep::fill(db, Some(&came)) {
+            Ok(0) => {}
+            Ok(n) => eprintln!("collections: {n} kept places filled"),
+            Err(e) => eprintln!("collections: kept places not filled: {e}"),
         }
     }
     Ok(())
